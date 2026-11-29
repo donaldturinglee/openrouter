@@ -1,2 +1,27 @@
 @import '@gamecrafters/base-ui/main.css';
 @import 'tailwindcss';
+
+@theme inline {
+  --color-brand: var(--background-color-accent-emphasis);
+  --color-on-brand: var(--foreground-color-on-emphasis);
+  --color-surface: var(--background-color-default);
+  --color-canvas: var(--background-color-inset);
+  --color-line: var(--border-color-default);
+  --color-line-strong: var(--border-color-emphasis);
+  --color-ink: var(--foreground-color-default);
+  --color-ink-muted: var(--foreground-color-muted);
+  --color-ink-faint: var(--foreground-color-disabled);
+  --color-accent: var(--foreground-color-accent);
+  --color-accent-line: var(--border-color-accent-emphasis);
+  --color-accent-muted: var(--background-color-accent-muted);
+  --color-hover: var(--control-transparent-background-color-hover);
+  --color-selected: var(--control-transparent-background-color-selected);
+  --color-danger: var(--foreground-color-danger);
+  --color-danger-muted: var(--background-color-danger-muted);
+  --color-success: var(--foreground-color-success);
+  --color-success-muted: var(--background-color-success-muted);
+  --color-attention: var(--foreground-color-attention);
+  --color-attention-muted: var(--background-color-attention-muted);
+  --shadow-raised: var(--shadow-resting-small);
+  --shadow-floating: var(--shadow-floating-medium);
+}
