@@ -6,7 +6,35 @@ import express, {Router, type Express, type RequestHandler} from 'express';
 import {
   HybridCache,
   createJsonCodec,
+  stringCodec,
 } from './framework/database/hybrid_cache.js';
+import {
+  createDatabaseConnections,
+  createDatabasePinger,
+  ensureUserQuotaColumnsBigInt,
+  runDatabaseMigrations,
+  type DatabaseClient,
+  type DatabasePinger,
+} from './framework/database/postgresql.js';
+import {
+  closeValkeyClient,
+  createValkeyClient,
+  type ValkeyClientLike,
+} from './framework/database/valkey.js';
+import {
+  EmailService,
+  type SmtpSocketDialer,
+} from './framework/email/email_service.js';
+import {logText, setLogLanguage} from './framework/i18n/log_text.js';
+import {setUserLanguageLoader} from './framework/i18n/translator.js';
+import type {RequestActorResolver} from './framework/security/auth_middleware.js';
+import {
+  PasswordTransportCrypto,
+  generateLoginRsaPrivateKeyPem,
+} from './framework/security/password_transport_crypto.js';
+import type {Argon2Params} from './framework/security/passwords.js';
+import {createSessionCookieOriginGuard} from './framework/security/session_origin_guard.js';
+import {createTurnstileCheckMiddleware} from './framework/security/turnstile_middleware.js';
 import {
   cleanupOldCacheFiles,
   createBodyStorageCleanupMiddleware,
@@ -32,24 +60,9 @@ import {
   type ActiveConnectionsTracker,
 } from './framework/web/middleware.js';
 import {
-  createDatabaseConnections,
-  createDatabasePinger,
-  ensureUserQuotaColumnsBigInt,
-  runDatabaseMigrations,
-  type DatabaseClient,
-  type DatabasePinger,
-} from './framework/database/postgresql.js';
-import {
-  closeValkeyClient,
-  createValkeyClient,
-  type ValkeyClientLike,
-} from './framework/database/valkey.js';
-import {logText, setLogLanguage} from './framework/i18n/log_text.js';
-import {setUserLanguageLoader} from './framework/i18n/translator.js';
-import {
-  createDefaultActorResolver,
-  type RequestActorResolver,
-} from './framework/security/auth_middleware.js';
+  createRateLimiterSuite,
+  type RateLimiterSuite,
+} from './framework/web/rate_limit.js';
 import {
   parseCliArgs,
   runPluginSubcommand,
@@ -65,7 +78,15 @@ import {SetupManager} from './services/system_service/service/setup_service.js';
 import {createOptionRouter} from './services/system_service/transport/http/option_controller.js';
 import {createSetupRouter} from './services/system_service/transport/http/setup_controller.js';
 import {createStatusRouter} from './services/system_service/transport/http/status_controller.js';
+import {ensureActiveLoginEncryptionKey} from './services/user_service/repository/login_encryption_key_repository.js';
 import {findUserLanguageById} from './services/user_service/repository/user_repository.js';
+import {AuthCacheManager} from './services/user_service/service/auth_cache_service.js';
+import {AuthSessionService} from './services/user_service/service/auth_session_service.js';
+import {UserService} from './services/user_service/service/user_service.js';
+import {
+  createAnonymousUserPostRouter,
+  createUserAndSessionRouter,
+} from './services/user_service/transport/http/user_controller.js';
 
 /** Dependencies wired into `createApp` for production bootstrap and isolated integration tests. */
 export interface AppDependencies {
@@ -73,6 +94,15 @@ export interface AppDependencies {
   db: DatabaseClient;
   optionCenter: OptionCenter;
   setupManager: SetupManager;
+  valkeyClient?: ValkeyClientLike;
+  authCache?: AuthCacheManager;
+  authSession?: AuthSessionService;
+  emailService?: EmailService;
+  passwordCrypto?: PasswordTransportCrypto;
+  argon2Overrides?: Argon2Params;
+  fetchFn?: typeof fetch;
+  smtpDialer?: SmtpSocketDialer;
+  nowMs?: () => number;
   pinger?: DatabasePinger;
   resolveActor?: RequestActorResolver;
   startTimeSeconds?: number;
@@ -81,14 +111,19 @@ export interface AppDependencies {
   extraRelayRouter?: Router;
 }
 
-/** Constructed Express application alongside its active-connection tracker. */
+/** Constructed Express application alongside its active-connection tracker and disposable resources. */
 export interface CreatedApp {
   readonly app: Express;
   readonly statsTracker: ActiveConnectionsTracker;
+  readonly authCache: AuthCacheManager;
+  readonly authSession: AuthSessionService;
+  readonly rateLimiters: RateLimiterSuite;
+  dispose(): void;
 }
 
 /**
- * Builds the Express 5 HTTP gateway with exact `new-api` middleware ordering and compression boundaries.
+ * Builds the Express 5 HTTP gateway with exact `new-api` middleware ordering, rate limiters,
+ * anonymous body size limits, and response compression boundaries.
  */
 export function createApp(deps: AppDependencies): CreatedApp {
   const app = express();
@@ -96,11 +131,85 @@ export function createApp(deps: AppDependencies): CreatedApp {
   app.disable('etag');
 
   const {config, db, optionCenter, setupManager} = deps;
-  const startTimeSeconds =
-    deps.startTimeSeconds ?? Math.floor(Date.now() / 1000);
+  const nowMs = deps.nowMs ?? (() => Date.now());
+  const nowSeconds = () => Math.floor(nowMs() / 1000);
+  const startTimeSeconds = deps.startTimeSeconds ?? nowSeconds();
   const pinger = deps.pinger ?? createDatabasePinger(db, 10_000);
-  const resolveActor =
-    deps.resolveActor ?? createDefaultActorResolver(config.sessionSecret);
+
+  const authCache =
+    deps.authCache ??
+    new AuthCacheManager({
+      db,
+      valkey: deps.valkeyClient,
+      sessionSecret: config.sessionSecret,
+      cryptoSecret: config.cryptoSecret,
+      syncFrequencySeconds: config.syncFrequencySeconds,
+      memoryCacheEnabled: config.memoryCacheEnabled,
+      nowMs,
+    });
+
+  const authSession =
+    deps.authSession ??
+    new AuthSessionService({
+      db,
+      authCache,
+      config,
+      nowSeconds,
+    });
+
+  const resolveActor = deps.resolveActor ?? authSession.createActorResolver();
+
+  let ownedCodeCache: HybridCache<string> | undefined;
+  const emailService =
+    deps.emailService ??
+    (() => {
+      ownedCodeCache = new HybridCache<string>({
+        namespace: 'openrouter:verification',
+        codec: stringCodec,
+        valkey: deps.valkeyClient,
+        defaultTtlMs: 10 * 60 * 1000,
+        janitorIntervalMs: 0,
+      });
+      return new EmailService({
+        optionCenter,
+        codeCache: ownedCodeCache,
+        fetchFn: deps.fetchFn,
+        smtpDialer: deps.smtpDialer,
+        onLogError: deps.writeLogLine,
+      });
+    })();
+
+  const passwordCrypto =
+    deps.passwordCrypto ??
+    new PasswordTransportCrypto(config.passwordLoginEncryptionEnabled);
+
+  const userService = new UserService({
+    db,
+    optionCenter,
+    authCache,
+    authSession,
+    emailService,
+    passwordCrypto,
+    passwordHashAlgorithm: config.accountPasswordHashAlgorithm,
+    argon2Overrides: deps.argon2Overrides,
+    defaultLanguage: config.defaultLanguage,
+    onLogError: deps.writeLogLine,
+  });
+
+  const rateLimiters = createRateLimiterSuite({
+    settings: config.rateLimits,
+    valkey: deps.valkeyClient,
+    nowSeconds,
+    onLogError: deps.writeLogLine,
+  });
+
+  const turnstileMiddleware = createTurnstileCheckMiddleware({
+    optionCenter,
+    fetchFn: deps.fetchFn,
+    onLogError: deps.writeLogLine,
+  });
+
+  const originGuardMiddleware = createSessionCookieOriginGuard(config);
   const statsTracker = createStatsTracker();
 
   // 1. Trusted proxies client IP resolution
@@ -146,19 +255,31 @@ export function createApp(deps: AppDependencies): CreatedApp {
         : maxBodyLimit,
   });
 
-  // Console `/api/*` group: mounts BodyStorageCleanup + selective gzip (skipping SSE routes), skips StatsMiddleware.
+  // Console `/api/*` group: mounts BodyStorageCleanup + selective gzip + GlobalAPIRateLimit, skips StatsMiddleware.
   const apiRouter = Router();
   apiRouter.use(createRouteTagMiddleware('api'));
   apiRouter.use(bodyCleanup);
   apiRouter.use(createSelectiveGzipMiddleware({shouldSkip: isConsoleSseRoute}));
+  apiRouter.use(rateLimiters.globalApi);
 
-  // Setup routes mount AnonymousRequestBodyLimit BEFORE JSON parsing.
+  // Unauthenticated POST endpoints mount AnonymousRequestBodyLimit BEFORE JSON parsing.
   apiRouter.use(
     createSetupRouter({
       db,
       setupManager,
       anonymousBodyLimitMiddleware: anonymousBodyLimit,
       jsonBodyParser: setupJsonParser,
+    }),
+  );
+  apiRouter.use(
+    createAnonymousUserPostRouter({
+      userService,
+      rateLimiters,
+      turnstileMiddleware,
+      anonymousBodyLimitMiddleware: anonymousBodyLimit,
+      jsonBodyParser: setupJsonParser,
+      sessionCookieSecure: config.sessionCookieSecure,
+      onLogError: deps.writeLogLine,
     }),
   );
 
@@ -186,6 +307,19 @@ export function createApp(deps: AppDependencies): CreatedApp {
       db,
       optionCenter,
       resolveActor,
+    }),
+  );
+  apiRouter.use(
+    createUserAndSessionRouter({
+      userService,
+      authSession,
+      passwordCrypto,
+      resolveActor,
+      rateLimiters,
+      turnstileMiddleware,
+      originGuardMiddleware,
+      sessionCookieSecure: config.sessionCookieSecure,
+      onLogError: deps.writeLogLine,
     }),
   );
   apiRouter.use((req, res) => {
@@ -226,7 +360,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
   app.use(['/v1', '/v1beta', '/pg', '/mj'], relayGroupRouter);
 
   // Dynamic SPA & precompressed static asset fallback:
-  // mounts CORS + DecompressRequest + BodyStorageCleanup + StatsMiddleware.
+  // mounts CORS + DecompressRequest + BodyStorageCleanup + StatsMiddleware + GlobalStatic/GlobalWeb rate limiters.
   app.use(
     createRouteTagMiddleware('web'),
     relayCors,
@@ -240,6 +374,8 @@ export function createApp(deps: AppDependencies): CreatedApp {
       umamiWebsiteId: config.umamiWebsiteId,
       umamiScriptUrl: config.umamiScriptUrl,
       googleAnalyticsId: config.googleAnalyticsId,
+      staticRateLimit: rateLimiters.globalStatic,
+      webRateLimit: rateLimiters.globalWeb,
     }),
   );
 
@@ -254,7 +390,17 @@ export function createApp(deps: AppDependencies): CreatedApp {
     }),
   );
 
-  return {app, statsTracker};
+  return {
+    app,
+    statsTracker,
+    authCache,
+    authSession,
+    rateLimiters,
+    dispose() {
+      rateLimiters.dispose();
+      ownedCodeCache?.dispose();
+    },
+  };
 }
 
 /** Flush hook for buffered hourly `quota_data` rows (wired to Phase 10's analytics buffer). */
@@ -363,6 +509,7 @@ export async function runMain(argv: readonly string[]): Promise<number> {
 
   let valkeyClient: ValkeyClientLike | undefined;
   let setupCache: HybridCache<boolean> | undefined;
+  let verificationCache: HybridCache<string> | undefined;
 
   try {
     if (!config.skip64BitQuotaSchemaCheck) {
@@ -384,6 +531,12 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       valkey: valkeyClient,
       defaultTtlMs: 60_000,
     });
+    verificationCache = new HybridCache<string>({
+      namespace: 'openrouter:verification',
+      codec: stringCodec,
+      valkey: valkeyClient,
+      defaultTtlMs: 10 * 60 * 1000,
+    });
 
     const optionCenter = new OptionCenter();
     const setupManager = new SetupManager({
@@ -395,6 +548,23 @@ export async function runMain(argv: readonly string[]): Promise<number> {
 
     await setupManager.checkSetupAtStartup(dbConnections.primaryDb);
     await optionCenter.loadFromDatabase(dbConnections.primaryDb);
+
+    const passwordCrypto = new PasswordTransportCrypto(
+      config.passwordLoginEncryptionEnabled,
+    );
+    if (config.passwordLoginEncryptionEnabled) {
+      const keyRow = await ensureActiveLoginEncryptionKey(
+        dbConnections.primaryDb,
+        generateLoginRsaPrivateKeyPem,
+      );
+      passwordCrypto.loadPrivateKeyPem(keyRow.privateKeyPem);
+    }
+
+    const emailService = new EmailService({
+      optionCenter,
+      codeCache: verificationCache,
+      onLogError: (msg) => fileLogger.writeLine(msg),
+    });
 
     const removedCacheFiles = await cleanupOldCacheFiles(
       optionCenter.get('performance_setting.disk_cache_path'),
@@ -409,15 +579,18 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       findUserLanguageById(dbConnections.primaryDb, userId),
     );
 
-    const {app} = createApp({
+    const createdApp = createApp({
       config,
       db: dbConnections.primaryDb,
       optionCenter,
       setupManager,
+      valkeyClient,
+      emailService,
+      passwordCrypto,
       writeLogLine: (line) => fileLogger.writeLine(line),
     });
 
-    const server = http.createServer(app);
+    const server = http.createServer(createdApp.app);
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       if (config.host) {
@@ -440,7 +613,9 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       shuttingDown = true;
       void (async () => {
         try {
+          createdApp.dispose();
           setupCache?.dispose();
+          verificationCache?.dispose();
           await gracefulShutdown(signal, {
             server,
             shutdownTimeoutSeconds: config.shutdownTimeoutSeconds,
@@ -461,6 +636,7 @@ export async function runMain(argv: readonly string[]): Promise<number> {
     return 0;
   } catch (error) {
     setupCache?.dispose();
+    verificationCache?.dispose();
     await closeValkeyClient(valkeyClient);
     await dbConnections.close();
     const detail = error instanceof Error ? error.message : String(error);

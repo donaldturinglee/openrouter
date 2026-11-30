@@ -303,6 +303,48 @@ function injectAnalyticsIntoIndexHtml(
   return html;
 }
 
+function runSubMiddleware(
+  handler: RequestHandler,
+  req: Request,
+  res: Response,
+): Promise<boolean> {
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false;
+    const finish = (passed: boolean) => {
+      if (!settled) {
+        settled = true;
+        resolve(passed);
+      }
+    };
+    res.once('finish', () => finish(false));
+    res.once('close', () => finish(false));
+    try {
+      const maybePromise = handler(req, res, (err?: unknown) => {
+        if (err) {
+          settled = true;
+          reject(err instanceof Error ? err : new Error(String(err)));
+          return;
+        }
+        finish(true);
+      });
+      if (
+        maybePromise &&
+        typeof (maybePromise as Promise<void>).then === 'function'
+      ) {
+        (maybePromise as Promise<void>).catch((err: unknown) => {
+          if (!settled) {
+            settled = true;
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+      }
+    } catch (error) {
+      settled = true;
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
 /**
  * Creates the frontend static file + SPA fallback middleware with an in-memory gzip cache
  * populated once per static file on its first request (`ServeFrontendFiles`).
@@ -314,6 +356,8 @@ export function createFrontendStaticAndSpaHandler(options: {
   umamiWebsiteId?: string;
   umamiScriptUrl?: string;
   googleAnalyticsId?: string;
+  staticRateLimit?: RequestHandler;
+  webRateLimit?: RequestHandler;
 }): RequestHandler {
   const resolvedRoot = path.resolve(options.buildDir);
   const assetCache = new Map<string, Promise<CachedStaticAsset | undefined>>();
@@ -397,6 +441,16 @@ export function createFrontendStaticAndSpaHandler(options: {
         if (req.path === '/assets' || req.path.startsWith('/assets/')) {
           const asset = await loadStaticAsset(req.path);
           if (asset) {
+            if (options.staticRateLimit) {
+              const passed = await runSubMiddleware(
+                options.staticRateLimit,
+                req,
+                res,
+              );
+              if (!passed) {
+                return;
+              }
+            }
             res.setHeader('Cache-Control', 'max-age=604800');
             res.setHeader('Cache-Version', STATIC_CACHE_VERSION);
             res.setHeader('Content-Type', asset.contentType);
@@ -432,6 +486,16 @@ export function createFrontendStaticAndSpaHandler(options: {
       if (req.path !== '/' && req.path !== '/index.html') {
         const asset = await loadStaticAsset(req.path);
         if (asset) {
+          if (options.staticRateLimit) {
+            const passed = await runSubMiddleware(
+              options.staticRateLimit,
+              req,
+              res,
+            );
+            if (!passed) {
+              return;
+            }
+          }
           res.setHeader('Cache-Control', 'max-age=604800');
           res.setHeader('Cache-Version', STATIC_CACHE_VERSION);
           res.setHeader('Content-Type', asset.contentType);
@@ -452,6 +516,13 @@ export function createFrontendStaticAndSpaHandler(options: {
           } else {
             res.status(200).end(asset.raw);
           }
+          return;
+        }
+      }
+
+      if (options.webRateLimit) {
+        const passed = await runSubMiddleware(options.webRateLimit, req, res);
+        if (!passed) {
           return;
         }
       }

@@ -11,12 +11,15 @@ import {
   PersonRegular,
   SettingsRegular,
   ShieldLockRegular,
+  SignOutRegular,
   SparkleRegular,
   WalletRegular,
 } from '@gamecrafters/base-ui-icons';
 import {
   ActionList,
+  Avatar,
   Badge,
+  Button,
   Drawer,
   IconButton,
   Spinner,
@@ -25,10 +28,12 @@ import {
   type IconButtonProps,
 } from '@gamecrafters/base-ui/react';
 import {Suspense, useState, type ElementType, type ReactNode} from 'react';
-import {Link, Outlet, useLocation} from 'react-router';
+import {Link, Outlet, useLocation, useNavigate} from 'react-router';
 
 import {LanguageSwitcher} from '@/components/layout/LanguageSwitcher';
 import {ThemeSwitch} from '@/components/layout/ThemeSwitch';
+import {executeLogout} from '@/features/auth/api';
+import {useAuthStore} from '@/stores/auth';
 import {useLayoutStore} from '@/stores/layout';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
@@ -44,6 +49,7 @@ interface SidebarNavEntry {
 
 const SIDEBAR_GROUPS: ReadonlyArray<{
   groupKey: string;
+  adminOnly?: boolean;
   items: readonly SidebarNavEntry[];
 }> = [
   {
@@ -90,6 +96,7 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
   },
   {
     groupKey: 'System Settings',
+    adminOnly: true,
     items: [
       {
         key: 'channels',
@@ -116,38 +123,44 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
 
 function SidebarMenuContent(props: {
   collapsed: boolean;
+  isAdmin: boolean;
   onNavigate?: () => void;
 }) {
   const {t} = useTranslation();
   const location = useLocation();
+  const visibleGroups = SIDEBAR_GROUPS.filter(
+    (g) => !g.adminOnly || props.isAdmin,
+  );
 
   if (props.collapsed) {
     return (
       <div className="flex flex-col items-center gap-2 py-2">
-        {SIDEBAR_GROUPS.flatMap((group) => group.items).map((item) => {
-          const active =
-            location.pathname === item.to ||
-            location.pathname.startsWith(`${item.to}/`);
-          return (
-            <Tooltip key={item.key} text={t(item.labelKey)} direction="e">
-              <IconButton
-                as={Link}
-                to={item.to}
-                variant={active ? 'primary' : 'invisible'}
-                icon={item.icon}
-                aria-label={t(item.labelKey)}
-                onClick={props.onNavigate}
-              />
-            </Tooltip>
-          );
-        })}
+        {visibleGroups
+          .flatMap((group) => group.items)
+          .map((item) => {
+            const active =
+              location.pathname === item.to ||
+              location.pathname.startsWith(`${item.to}/`);
+            return (
+              <Tooltip key={item.key} text={t(item.labelKey)} direction="e">
+                <IconButton
+                  as={Link}
+                  to={item.to}
+                  variant={active ? 'primary' : 'invisible'}
+                  icon={item.icon}
+                  aria-label={t(item.labelKey)}
+                  onClick={props.onNavigate}
+                />
+              </Tooltip>
+            );
+          })}
       </div>
     );
   }
 
   return (
     <ActionList variant="full">
-      {SIDEBAR_GROUPS.map((group, groupIndex) => (
+      {visibleGroups.map((group, groupIndex) => (
         <ActionList.Group key={group.groupKey}>
           <ActionList.GroupHeading as="h3">
             {t(group.groupKey)}
@@ -172,17 +185,21 @@ function SidebarMenuContent(props: {
               </LinkItem>
             );
           })}
-          {groupIndex < SIDEBAR_GROUPS.length - 1 && <ActionList.Divider />}
+          {groupIndex < visibleGroups.length - 1 && <ActionList.Divider />}
         </ActionList.Group>
       ))}
     </ActionList>
   );
 }
 
-/** Console layout shell featuring collapsible sidebar, top bar, theme switch, and 7-locale switcher. */
+/** Console layout shell featuring collapsible sidebar, top bar, user menu, theme switch, and 7-locale switcher. */
 export function AuthenticatedLayout(props: {children?: ReactNode}) {
   const {t} = useTranslation();
+  const navigate = useNavigate();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  const user = useAuthStore((state) => state.user);
+  const isAdmin = (user?.role ?? 0) >= 10;
 
   const isSidebarCollapsed = useLayoutStore(
     (state) => state.isSidebarCollapsed,
@@ -191,6 +208,11 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
   const systemName = useSystemConfigStore((state) => state.systemName);
   const logo = useSystemConfigStore((state) => state.logo);
   const version = useSystemConfigStore((state) => state.version);
+
+  const handleSignOut = async () => {
+    await executeLogout();
+    await navigate('/sign-in', {replace: true});
+  };
 
   return (
     <div className="isolate flex min-h-dvh min-w-0 bg-canvas text-ink">
@@ -231,7 +253,10 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-2 py-2">
-          <SidebarMenuContent collapsed={isSidebarCollapsed} />
+          <SidebarMenuContent
+            collapsed={isSidebarCollapsed}
+            isAdmin={isAdmin}
+          />
         </div>
 
         {!isSidebarCollapsed && (
@@ -256,6 +281,7 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
           <Drawer.Body>
             <SidebarMenuContent
               collapsed={false}
+              isAdmin={isAdmin}
               onNavigate={() => setMobileDrawerOpen(false)}
             />
           </Drawer.Body>
@@ -301,6 +327,32 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
             <div className="flex items-center gap-2">
               <LanguageSwitcher />
               <ThemeSwitch />
+              {user && (
+                <div className="flex items-center gap-2 pl-1">
+                  <Link
+                    to="/profile"
+                    className="flex items-center gap-2 no-underline"
+                  >
+                    <Avatar size={28}>
+                      <Avatar.Fallback
+                        name={user.display_name || user.username}
+                      />
+                    </Avatar>
+                    <span className="hidden text-sm font-medium text-ink sm:inline">
+                      {user.display_name || user.username}
+                    </span>
+                  </Link>
+                  <Button
+                    type="button"
+                    variant="invisible"
+                    size="small"
+                    leadingVisual={SignOutRegular}
+                    onClick={() => void handleSignOut()}
+                  >
+                    {t('Sign out')}
+                  </Button>
+                </div>
+              )}
             </div>
           </header>
 

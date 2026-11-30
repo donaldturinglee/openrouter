@@ -28,6 +28,8 @@ import {SetupManager} from '../../services/system_service/service/setup_service.
 import {
   INITIAL_ROOT_USER_QUOTA,
   createRootUser,
+  findUserByLoginIdentifier,
+  insertUser,
 } from '../../services/user_service/repository/user_repository.js';
 import {users} from '../../services/user_service/domain/user.js';
 import {setups} from '../../services/system_service/domain/setup.js';
@@ -233,7 +235,7 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     });
     await setupManager.checkSetupAtStartup(db);
 
-    const {app} = createApp({
+    const {app, authSession} = createApp({
       config,
       db,
       optionCenter,
@@ -241,14 +243,27 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
       silentAccessLogs: true,
     });
 
-    const adminToken = await issueAccessToken(secret, {
-      userId: 2,
+    const rootUser = (await findUserByLoginIdentifier(db, 'rootadmin'))!;
+    const adminUser = await insertUser(db, {
+      username: 'phase0admin',
+      passwordHash: rootUser.password,
       role: USER_ROLE.ADMIN,
     });
-    const rootToken = await issueAccessToken(secret, {
-      userId: 1,
-      role: USER_ROLE.ROOT,
+    const adminBundle = await authSession.createLoginSession({
+      user: adminUser,
+      loginMethod: 'password',
+      ip: '127.0.0.1',
+      userAgent: 'vitest',
     });
+    const rootBundle = await authSession.createLoginSession({
+      user: rootUser,
+      loginMethod: 'password',
+      ip: '127.0.0.1',
+      userAgent: 'vitest',
+    });
+    const adminToken = adminBundle.accessToken;
+    const rootToken = rootBundle.accessToken;
+    void issueAccessToken;
 
     await request(app).get('/api/option/').expect(401);
     await request(app)
@@ -367,7 +382,7 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     });
 
     const loggedLines: string[] = [];
-    const {app} = createApp({
+    const {app, authSession} = createApp({
       config,
       db,
       optionCenter,
@@ -428,10 +443,14 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     expect(pngRes.headers['content-encoding']).toBeUndefined();
 
     // 5. Admin GET /api/status/test returns active_connections and throttles DB ping to 10s
-    const adminToken = await issueAccessToken(secret, {
-      userId: 10,
-      role: USER_ROLE.ADMIN,
+    const existingAdmin = (await findUserByLoginIdentifier(db, 'phase0admin'))!;
+    const adminSession = await authSession.createLoginSession({
+      user: existingAdmin,
+      loginMethod: 'password',
+      ip: '127.0.0.1',
+      userAgent: 'vitest',
     });
+    const adminToken = adminSession.accessToken;
     const health1 = await request(app)
       .get('/api/status/test')
       .set('Authorization', `Bearer ${adminToken}`)

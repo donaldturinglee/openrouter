@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
+import type {PasswordHashAlgorithm} from '../../framework/security/passwords.js';
 import {
   resolveTrustedProxies,
   type TrustedProxiesPolicy,
@@ -21,6 +22,22 @@ export interface CliConfigOverrides {
   logDir?: string;
 }
 
+/** Rate limit tier configuration resolved from environment variables. */
+export interface RateLimitTierConfig {
+  readonly enabled: boolean;
+  readonly limit: number;
+  readonly durationSeconds: number;
+}
+
+/** All configurable basic rate-limit tiers. */
+export interface RateLimitSettings {
+  readonly globalApi: RateLimitTierConfig;
+  readonly globalWeb: RateLimitTierConfig;
+  readonly globalStatic: RateLimitTierConfig;
+  readonly critical: RateLimitTierConfig;
+  readonly search: RateLimitTierConfig;
+}
+
 /** Validated runtime configuration for the backend service. */
 export interface AppConfig {
   readonly version: string;
@@ -36,6 +53,14 @@ export interface AppConfig {
   readonly cryptoSecret: string;
   readonly sessionCookieSecure: boolean;
   readonly sessionCookieTrustedUrls: readonly string[];
+  readonly accountPasswordHashAlgorithm: PasswordHashAlgorithm;
+  readonly passwordLoginEncryptionEnabled: boolean;
+  readonly userSessionActiveLimit: number;
+  readonly userSessionIssuanceLimit: number;
+  readonly userSessionIssuanceWindowSeconds: number;
+  readonly userSessionRevokedRetentionDays: number;
+  readonly userSessionHourlyAlertThreshold: number;
+  readonly rateLimits: RateLimitSettings;
   readonly nodeType: string;
   readonly isMasterNode: boolean;
   readonly nodeIdentity: NodeIdentity;
@@ -95,6 +120,22 @@ function parseIntOrDefault(
   return parsed;
 }
 
+function parsePositiveIntOrDefault(
+  env: NodeJS.ProcessEnv,
+  key: string,
+  fallback: number,
+  warnings: string[],
+): number {
+  const parsed = parseIntOrDefault(env, key, fallback, warnings);
+  if (parsed <= 0) {
+    warnings.push(
+      `${key}=${parsed} must be > 0; resetting to default value: ${fallback}`,
+    );
+    return fallback;
+  }
+  return parsed;
+}
+
 function parseBoolOrDefault(
   env: NodeJS.ProcessEnv,
   key: string,
@@ -119,6 +160,16 @@ function parseBoolOrDefault(
 }
 
 function normalizeTrustedOrigin(entry: string): string {
+  if (
+    !entry ||
+    entry.toLowerCase() === 'null' ||
+    entry.includes('\r') ||
+    entry.includes('\n')
+  ) {
+    throw new Error(
+      `invalid SESSION_COOKIE_TRUSTED_URL entry "${entry}": must be a valid HTTPS origin`,
+    );
+  }
   if (entry.includes('*')) {
     throw new Error(
       `invalid SESSION_COOKIE_TRUSTED_URL entry "${entry}": wildcards are not allowed`,
@@ -190,11 +241,15 @@ function resolveSessionCookiePolicy(env: NodeJS.ProcessEnv): {
   const trustedUrls =
     rawTrustedUrls === ''
       ? []
-      : rawTrustedUrls
-          .split(',')
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0)
-          .map(normalizeTrustedOrigin);
+      : rawTrustedUrls.split(',').map((item) => {
+          const trimmed = item.trim();
+          if (!trimmed) {
+            throw new Error(
+              'SESSION_COOKIE_TRUSTED_URL contains an empty entry',
+            );
+          }
+          return normalizeTrustedOrigin(trimmed);
+        });
 
   if (secure && trustedUrls.length === 0) {
     throw new Error(
@@ -203,6 +258,19 @@ function resolveSessionCookiePolicy(env: NodeJS.ProcessEnv): {
   }
 
   return {secure, trustedUrls};
+}
+
+function resolvePasswordHashAlgorithm(
+  env: NodeJS.ProcessEnv,
+): PasswordHashAlgorithm {
+  const raw = (env.ACCOUNT_PASSWORD_HASH_ALGORITHM ?? '').trim().toLowerCase();
+  if (raw === '' || raw === 'argon2id') {
+    return 'argon2id';
+  }
+  if (raw === 'bcrypt') {
+    return 'bcrypt';
+  }
+  throw new Error('Unsupported account password hashing configuration.');
 }
 
 function resolveNodeIdentity(env: NodeJS.ProcessEnv): NodeIdentity {
@@ -259,6 +327,150 @@ export function loadAppConfig(
       'SESSION_COOKIE_SECURE is false; enable SESSION_COOKIE_SECURE=true in HTTPS production deployments.',
     );
   }
+
+  const accountPasswordHashAlgorithm = resolvePasswordHashAlgorithm(env);
+  const passwordLoginEncryptionEnabled = parseBoolOrDefault(
+    env,
+    'PASSWORD_LOGIN_ENCRYPTION_ENABLED',
+    false,
+    warnings,
+  );
+
+  const userSessionActiveLimit = parsePositiveIntOrDefault(
+    env,
+    'USER_SESSION_ACTIVE_LIMIT',
+    50,
+    warnings,
+  );
+  const userSessionIssuanceLimit = parsePositiveIntOrDefault(
+    env,
+    'USER_SESSION_ISSUANCE_LIMIT',
+    100,
+    warnings,
+  );
+  const userSessionRevokedRetentionDays = parsePositiveIntOrDefault(
+    env,
+    'USER_SESSION_REVOKED_RETENTION_DAYS',
+    7,
+    warnings,
+  );
+  const maxIssuanceWindowSeconds = userSessionRevokedRetentionDays * 86_400;
+  let userSessionIssuanceWindowSeconds = parsePositiveIntOrDefault(
+    env,
+    'USER_SESSION_ISSUANCE_WINDOW_SECONDS',
+    86_400,
+    warnings,
+  );
+  if (userSessionIssuanceWindowSeconds > maxIssuanceWindowSeconds) {
+    warnings.push(
+      `USER_SESSION_ISSUANCE_WINDOW_SECONDS (${userSessionIssuanceWindowSeconds}) exceeds USER_SESSION_REVOKED_RETENTION_DAYS (${userSessionRevokedRetentionDays}d); clamping to ${maxIssuanceWindowSeconds}`,
+    );
+    userSessionIssuanceWindowSeconds = maxIssuanceWindowSeconds;
+  }
+  const userSessionHourlyAlertThreshold = parsePositiveIntOrDefault(
+    env,
+    'USER_SESSION_HOURLY_ALERT_THRESHOLD',
+    5000,
+    warnings,
+  );
+
+  const rateLimits: RateLimitSettings = {
+    globalApi: {
+      enabled: parseBoolOrDefault(
+        env,
+        'GLOBAL_API_RATE_LIMIT_ENABLE',
+        true,
+        warnings,
+      ),
+      limit: parsePositiveIntOrDefault(
+        env,
+        'GLOBAL_API_RATE_LIMIT',
+        360,
+        warnings,
+      ),
+      durationSeconds: parsePositiveIntOrDefault(
+        env,
+        'GLOBAL_API_RATE_LIMIT_DURATION',
+        180,
+        warnings,
+      ),
+    },
+    globalWeb: {
+      enabled: parseBoolOrDefault(
+        env,
+        'GLOBAL_WEB_RATE_LIMIT_ENABLE',
+        true,
+        warnings,
+      ),
+      limit: parsePositiveIntOrDefault(
+        env,
+        'GLOBAL_WEB_RATE_LIMIT',
+        120,
+        warnings,
+      ),
+      durationSeconds: parsePositiveIntOrDefault(
+        env,
+        'GLOBAL_WEB_RATE_LIMIT_DURATION',
+        180,
+        warnings,
+      ),
+    },
+    globalStatic: {
+      enabled: parseBoolOrDefault(
+        env,
+        'GLOBAL_STATIC_RATE_LIMIT_ENABLE',
+        false,
+        warnings,
+      ),
+      limit: parsePositiveIntOrDefault(
+        env,
+        'GLOBAL_STATIC_RATE_LIMIT',
+        1000,
+        warnings,
+      ),
+      durationSeconds: parsePositiveIntOrDefault(
+        env,
+        'GLOBAL_STATIC_RATE_LIMIT_DURATION',
+        180,
+        warnings,
+      ),
+    },
+    critical: {
+      enabled: parseBoolOrDefault(
+        env,
+        'CRITICAL_RATE_LIMIT_ENABLE',
+        true,
+        warnings,
+      ),
+      limit: parsePositiveIntOrDefault(
+        env,
+        'CRITICAL_RATE_LIMIT',
+        20,
+        warnings,
+      ),
+      durationSeconds: parsePositiveIntOrDefault(
+        env,
+        'CRITICAL_RATE_LIMIT_DURATION',
+        1200,
+        warnings,
+      ),
+    },
+    search: {
+      enabled: parseBoolOrDefault(
+        env,
+        'SEARCH_RATE_LIMIT_ENABLE',
+        true,
+        warnings,
+      ),
+      limit: parsePositiveIntOrDefault(env, 'SEARCH_RATE_LIMIT', 10, warnings),
+      durationSeconds: parsePositiveIntOrDefault(
+        env,
+        'SEARCH_RATE_LIMIT_DURATION',
+        60,
+        warnings,
+      ),
+    },
+  };
 
   const trustedProxies = resolveTrustedProxies(env.TRUSTED_PROXIES);
   if (trustedProxies.warning) {
@@ -424,6 +636,14 @@ export function loadAppConfig(
     cryptoSecret,
     sessionCookieSecure: sessionCookie.secure,
     sessionCookieTrustedUrls: sessionCookie.trustedUrls,
+    accountPasswordHashAlgorithm,
+    passwordLoginEncryptionEnabled,
+    userSessionActiveLimit,
+    userSessionIssuanceLimit,
+    userSessionIssuanceWindowSeconds,
+    userSessionRevokedRetentionDays,
+    userSessionHourlyAlertThreshold,
+    rateLimits,
     nodeType,
     isMasterNode,
     nodeIdentity,

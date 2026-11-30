@@ -11,6 +11,7 @@ import {
   ScrollRestoration,
   createBrowserRouter,
   redirect,
+  useLocation,
   useNavigate,
   type LoaderFunctionArgs,
   type RouteObject,
@@ -26,9 +27,21 @@ import {
 import {useAuthStore} from '@/stores/auth';
 import {useTranslation} from '@/stores/locale';
 import {useThemeStore} from '@/stores/theme';
+import {
+  bootstrapAuthentication,
+  clearAuthentication,
+  resolveAuthentication,
+  sanitizeRedirectPath,
+} from '@/utilities/authSession';
+import {subscribeAuthSessionEvents} from '@/utilities/authSessionSync';
 import {createAppSwrConfig, fetchPublicStatus} from '@/utilities/http';
 
-import {LazyInternalServerError, LazyNotFound, ROUTES} from './routes';
+import {
+  LazyInternalServerError,
+  LazyNotFound,
+  ROUTES,
+  type Route,
+} from './routes';
 
 function LazyFallback() {
   return (
@@ -38,9 +51,10 @@ function LazyFallback() {
   );
 }
 
-function SwrSessionCacheSync() {
+function SwrAndCrossTabSessionSync() {
   const sid = useAuthStore((state) => state.session?.sid);
   const {cache} = useSWRConfig();
+  const navigate = useNavigate();
 
   useEffect(() => {
     // Clear cached SWR entries whenever the active session SID rotates or signs out.
@@ -49,6 +63,28 @@ function SwrSessionCacheSync() {
     }
   }, [cache, sid]);
 
+  useEffect(() => {
+    return subscribeAuthSessionEvents((event) => {
+      const currentSid = useAuthStore.getState().session?.sid;
+      if (event.kind === 'authenticated') {
+        if (event.sid && event.sid !== currentSid) {
+          clearAuthentication(false, 'idle');
+          window.location.reload();
+        }
+        return;
+      }
+      if (event.kind === 'signed_out') {
+        if (currentSid && event.sid === currentSid) {
+          if (cache instanceof Map) {
+            cache.clear();
+          }
+          clearAuthentication(false, 'complete');
+          void navigate('/sign-in', {replace: true});
+        }
+      }
+    });
+  }, [cache, navigate]);
+
   return null;
 }
 
@@ -56,6 +92,7 @@ function RootLayout() {
   const {intlLocale} = useTranslation();
   const colorMode = useThemeStore((state) => state.colorMode);
   const navigate = useNavigate();
+  const location = useLocation();
 
   const swrConfig = useMemo(
     () =>
@@ -65,9 +102,25 @@ function RootLayout() {
     [navigate],
   );
 
+  // Capture `?aff=<code>` referral parameter across public visits.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const aff = params.get('aff')?.trim();
+    if (aff) {
+      try {
+        window.localStorage.setItem('aff', aff);
+      } catch {
+        // Ignore storage errors in restricted contexts.
+      }
+    }
+  }, [location.search]);
+
   useEffect(() => {
     void fetchPublicStatus().catch(() => {
       // Non-blocking when rendered standalone without backend.
+    });
+    void bootstrapAuthentication().catch(() => {
+      // Non-blocking cold boot on public pages.
     });
   }, []);
 
@@ -75,7 +128,7 @@ function RootLayout() {
     <LocaleProvider locale={intlLocale}>
       <ThemeProvider colorMode={colorMode} className="min-h-dvh">
         <SWRConfig value={swrConfig}>
-          <SwrSessionCacheSync />
+          <SwrAndCrossTabSessionSync />
           <ScrollRestoration />
           <Suspense fallback={<LazyFallback />}>
             <Outlet />
@@ -154,10 +207,70 @@ export async function setupRouteGuardLoader(): Promise<Response | null> {
   return null;
 }
 
-/** Returns the complete Phase 0 route tree with global `/setup` pre-check and error routes. */
+/**
+ * Route guard on `/sign-in`: always attempts a refresh and redirects already-authenticated users.
+ */
+export async function signInRouteGuardLoader({
+  request,
+}: LoaderFunctionArgs): Promise<Response | null> {
+  const outcome = await resolveAuthentication();
+  if (outcome.kind === 'authenticated') {
+    const url = new URL(request.url);
+    const target = sanitizeRedirectPath(url.searchParams.get('redirect'));
+    return redirect(target);
+  }
+  return null;
+}
+
+/**
+ * Route guard on `AuthenticatedLayout`: redirects unauthenticated visitors to `/sign-in?redirect=...`.
+ */
+export async function authenticatedRouteGuardLoader({
+  request,
+}: LoaderFunctionArgs): Promise<Response | null> {
+  const url = new URL(request.url);
+  // Error routes under `/errors/:error` remain viewable if navigated directly.
+  if (url.pathname.startsWith('/errors/')) {
+    return null;
+  }
+
+  const outcome = await resolveAuthentication();
+  if (outcome.kind !== 'authenticated') {
+    const returnTo = `${url.pathname}${url.search}`;
+    return redirect(`/sign-in?redirect=${encodeURIComponent(returnTo)}`);
+  }
+  return null;
+}
+
+function buildRoleGuardLoader(minRole: number) {
+  return async ({request}: LoaderFunctionArgs): Promise<Response | null> => {
+    const outcome = await resolveAuthentication();
+    if (outcome.kind !== 'authenticated') {
+      const url = new URL(request.url);
+      const returnTo = `${url.pathname}${url.search}`;
+      return redirect(`/sign-in?redirect=${encodeURIComponent(returnTo)}`);
+    }
+    if ((outcome.bundle.user.role ?? 0) < minRole) {
+      return redirect('/403');
+    }
+    return null;
+  };
+}
+
+function buildAliasRedirectLoader(targetPath: string) {
+  return ({request}: LoaderFunctionArgs): Response => {
+    const url = new URL(request.url);
+    return redirect(`${targetPath}${url.search}${url.hash}`);
+  };
+}
+
+/** Returns the complete route tree with setup pre-check, auth guards, aliases, and error routes. */
 export function buildRoutes(): RouteObject[] {
-  const rootRoutes = ROUTES.filter((route) => route.layout !== 'authenticated');
-  const authenticatedRoutes = ROUTES.filter(
+  const allRoutes: readonly Route[] = ROUTES;
+  const rootRoutes = allRoutes.filter(
+    (route) => route.layout !== 'authenticated',
+  );
+  const authenticatedRoutes = allRoutes.filter(
     (route) => route.layout === 'authenticated',
   );
 
@@ -169,17 +282,34 @@ export function buildRoutes(): RouteObject[] {
       ErrorBoundary: LazyInternalServerError,
       loader: rootSetupPrecheckLoader,
       children: [
+        {
+          path: '/login',
+          loader: buildAliasRedirectLoader('/sign-in'),
+        },
+        {
+          path: '/register',
+          loader: buildAliasRedirectLoader('/sign-up'),
+        },
+        {
+          path: '/reset',
+          loader: buildAliasRedirectLoader('/user/reset'),
+        },
         ...rootRoutes.map(({path, component}): RouteObject => ({
           path,
           Component: component,
           ...(path === '/setup' ? {loader: setupRouteGuardLoader} : {}),
+          ...(path === '/sign-in' ? {loader: signInRouteGuardLoader} : {}),
         })),
         {
           Component: AuthenticatedLayout,
+          loader: authenticatedRouteGuardLoader,
           children: authenticatedRoutes.map(
-            ({path, component}): RouteObject => ({
+            ({path, component, minRole}): RouteObject => ({
               path,
               Component: component,
+              ...(minRole !== undefined
+                ? {loader: buildRoleGuardLoader(minRole)}
+                : {}),
             }),
           ),
         },

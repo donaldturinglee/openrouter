@@ -13,6 +13,16 @@ configure({asyncUtilTimeout: 5_000});
 // and reports on every call.
 window.scrollTo = () => {};
 
+// Base UI Dialog and overlay positioning hooks observe element resizing,
+// which jsdom does not implement natively.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
 // Vitest doesn't run with globals, so Testing Library can't register its own
 // cleanup, and each test would find what the one before it rendered.
 afterEach(() => {

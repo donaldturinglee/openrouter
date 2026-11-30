@@ -6,6 +6,7 @@ export interface Route {
   path: string;
   component: ComponentType;
   layout?: 'root' | 'authenticated';
+  minRole?: number;
 }
 
 const LazyHome = lazy(async () => {
@@ -18,10 +19,47 @@ const LazySetupWizard = lazy(async () => {
   return {default: SetupWizard};
 });
 
+const LazySignIn = lazy(async () => {
+  const {SignInPage} = await import('@/features/auth/SignInPage');
+  return {default: SignInPage};
+});
+
+const LazySignUp = lazy(async () => {
+  const {SignUpPage} = await import('@/features/auth/SignUpPage');
+  return {default: SignUpPage};
+});
+
+const LazyForgotPassword = lazy(async () => {
+  const {ForgotPasswordPage} =
+    await import('@/features/auth/ForgotPasswordPage');
+  return {default: ForgotPasswordPage};
+});
+
+const LazyPasswordResetConfirm = lazy(async () => {
+  const {PasswordResetConfirmPage} =
+    await import('@/features/auth/PasswordResetConfirmPage');
+  return {default: PasswordResetConfirmPage};
+});
+
 const LazyDashboardOverview = lazy(async () => {
   const {DashboardOverview} =
     await import('@/features/dashboard/DashboardOverview');
   return {default: DashboardOverview};
+});
+
+const LazyProfile = lazy(async () => {
+  const {ProfilePage} = await import('@/features/profile/ProfilePage');
+  return {default: ProfilePage};
+});
+
+const LazySecurity = lazy(async () => {
+  const {SecurityPage} = await import('@/features/security/SecurityPage');
+  return {default: SecurityPage};
+});
+
+const LazyUsers = lazy(async () => {
+  const {UsersPage} = await import('@/features/users/UsersPage');
+  return {default: UsersPage};
 });
 
 const LazyUnauthorized = lazy(async () => {
@@ -56,7 +94,7 @@ const LazyConsoleError = lazy(async () => {
 });
 
 /**
- * Every page the app serves in Phase 0, lazily loaded by domain.
+ * Every page the app serves through Phase 1, lazily loaded by domain.
  */
 export const ROUTES = [
   {
@@ -69,6 +107,30 @@ export const ROUTES = [
     key: 'setup',
     path: '/setup',
     component: LazySetupWizard,
+    layout: 'root',
+  },
+  {
+    key: 'sign-in',
+    path: '/sign-in',
+    component: LazySignIn,
+    layout: 'root',
+  },
+  {
+    key: 'sign-up',
+    path: '/sign-up',
+    component: LazySignUp,
+    layout: 'root',
+  },
+  {
+    key: 'forgot-password',
+    path: '/forgot-password',
+    component: LazyForgotPassword,
+    layout: 'root',
+  },
+  {
+    key: 'user-reset',
+    path: '/user/reset',
+    component: LazyPasswordResetConfirm,
     layout: 'root',
   },
   {
@@ -106,6 +168,25 @@ export const ROUTES = [
     path: '/dashboard',
     component: LazyDashboardOverview,
     layout: 'authenticated',
+  },
+  {
+    key: 'profile',
+    path: '/profile',
+    component: LazyProfile,
+    layout: 'authenticated',
+  },
+  {
+    key: 'security',
+    path: '/security',
+    component: LazySecurity,
+    layout: 'authenticated',
+  },
+  {
+    key: 'users',
+    path: '/users',
+    component: LazyUsers,
+    layout: 'authenticated',
+    minRole: 10,
   },
   {
     key: 'authenticated-error',

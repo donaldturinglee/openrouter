@@ -14,6 +14,9 @@ export interface Argon2Params {
 const DEFAULT_ARGON2_MEMORY = 19_456;
 const DEFAULT_ARGON2_PASSES = 2;
 const DEFAULT_ARGON2_PARALLELISM = 1;
+const MAX_ARGON2_PASSWORD_BYTES = 128 * 4;
+const MAX_ENCODED_HASH_LENGTH = 256;
+const RAW_STD_BASE64_REGEX = /^[A-Za-z0-9+/]+$/;
 
 function hasLoneSurrogates(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -81,6 +84,17 @@ function toRawStdBase64(buffer: Buffer): string {
   return buffer.toString('base64').replace(/=+$/, '');
 }
 
+function decodeStrictRawStdBase64(encoded: string): Buffer | undefined {
+  if (!encoded || !RAW_STD_BASE64_REGEX.test(encoded)) {
+    return undefined;
+  }
+  const decoded = Buffer.from(encoded, 'base64');
+  if (toRawStdBase64(decoded) !== encoded) {
+    return undefined;
+  }
+  return decoded;
+}
+
 /**
  * Hashes an account password with Argon2id (default) or bcrypt (`<= 72` UTF-8 bytes).
  */
@@ -115,16 +129,28 @@ export async function hashAccountPassword(
 }
 
 /**
- * Verifies a plaintext password against either an Argon2id PHC string or a bcrypt hash.
+ * Verifies a plaintext password against either an Argon2id PHC string or a bcrypt hash,
+ * enforcing strict pre-KDF DoS bounds on password byte length and PHC parameters.
  */
 export async function verifyAccountPassword(
   password: string,
   storedHash: string,
 ): Promise<boolean> {
+  if (
+    hasLoneSurrogates(password) ||
+    !storedHash ||
+    storedHash.length > MAX_ENCODED_HASH_LENGTH
+  ) {
+    return false;
+  }
+
   if (storedHash.startsWith('$argon2id$')) {
+    if (Buffer.byteLength(password, 'utf8') > MAX_ARGON2_PASSWORD_BYTES) {
+      return false;
+    }
     const parts = storedHash.split('$');
     // Format: ['', 'argon2id', 'v=19', 'm=19456,t=2,p=1', '<salt>', '<hash>']
-    if (parts.length !== 6) {
+    if (parts.length !== 6 || parts[1] !== 'argon2id' || parts[2] !== 'v=19') {
       return false;
     }
     const paramsMatch = /^m=(\d+),t=(\d+),p=(\d+)$/.exec(parts[3] ?? '');
@@ -134,9 +160,20 @@ export async function verifyAccountPassword(
     const memory = Number(paramsMatch[1]);
     const passes = Number(paramsMatch[2]);
     const parallelism = Number(paramsMatch[3]);
-    const salt = Buffer.from(parts[4] ?? '', 'base64');
-    const expected = Buffer.from(parts[5] ?? '', 'base64');
-    if (salt.length === 0 || expected.length === 0) {
+    // Cap untrusted parameter bounds at OWASP defaults so tampered hashes cannot cause RAM/CPU DoS.
+    if (
+      memory < 8 ||
+      memory > DEFAULT_ARGON2_MEMORY ||
+      passes < 1 ||
+      passes > DEFAULT_ARGON2_PASSES ||
+      parallelism < 1 ||
+      parallelism > DEFAULT_ARGON2_PARALLELISM
+    ) {
+      return false;
+    }
+    const salt = decodeStrictRawStdBase64(parts[4] ?? '');
+    const expected = decodeStrictRawStdBase64(parts[5] ?? '');
+    if (!salt || salt.length !== 16 || !expected || expected.length !== 32) {
       return false;
     }
     const actual = await deriveArgon2id(

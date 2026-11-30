@@ -1,9 +1,13 @@
 import axios, {type AxiosRequestConfig, type AxiosResponse} from 'axios';
 import type {SWRConfiguration} from 'swr';
 
-import {useAuthStore} from '@/stores/auth';
+import {useAuthStore, type AuthSessionMeta} from '@/stores/auth';
 import {t} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
+import {
+  clearAuthentication,
+  refreshAuthentication,
+} from '@/utilities/authSession';
 import {
   SAFE_SERVER_ERROR_MESSAGE,
   getServerErrorMessage,
@@ -18,6 +22,8 @@ declare module 'axios' {
     skipErrorHandler?: boolean;
     disableDuplicate?: boolean;
     skipAuthRefresh?: boolean;
+    acceptAuthRotation?: boolean;
+    authRetry?: boolean;
   }
 }
 
@@ -70,18 +76,67 @@ api.interceptors.request.use((config) => {
 });
 
 api.interceptors.response.use(
-  (response) => response,
-  (error: unknown) => {
+  (response) => {
+    if (response.config.acceptAuthRotation) {
+      const envelope = response.data as
+        | ApiEnvelope<{
+            access_token?: string;
+            access_expires_at?: number;
+            session?: AuthSessionMeta;
+            has_password?: boolean;
+          }>
+        | undefined;
+      if (envelope?.success && envelope.data?.access_token) {
+        useAuthStore.getState().applySessionRotation({
+          accessToken: envelope.data.access_token,
+          accessExpiresAt: envelope.data.access_expires_at ?? null,
+          session: envelope.data.session ?? null,
+          hasPassword: envelope.data.has_password,
+        });
+      }
+    }
+    return response;
+  },
+  async (error: unknown) => {
     if (axios.isAxiosError(error)) {
       const status = error.response?.status;
-      if (status === 401 && !error.config?.skipErrorHandler) {
-        useAuthStore.getState().clearSession();
+      const originalConfig = error.config;
+
+      if (
+        status === 401 &&
+        originalConfig &&
+        !originalConfig.skipAuthRefresh &&
+        !originalConfig.authRetry
+      ) {
+        originalConfig.authRetry = true;
+        const refreshOutcome = await refreshAuthentication();
+        if (refreshOutcome.kind === 'authenticated') {
+          originalConfig.headers = originalConfig.headers ?? {};
+          originalConfig.headers.Authorization = `Bearer ${refreshOutcome.bundle.access_token}`;
+          return api.request(originalConfig);
+        }
+
+        if (
+          refreshOutcome.kind === 'anonymous' ||
+          refreshOutcome.kind === 'out_of_sync'
+        ) {
+          if (!originalConfig.skipErrorHandler) {
+            handleServerError({
+              message: t('Session expired!'),
+              [SAFE_SERVER_ERROR_MESSAGE]: true,
+              cause: error,
+            });
+          }
+        }
+      } else if (status === 401 && !originalConfig?.skipErrorHandler) {
+        clearAuthentication(false);
         handleServerError({
           message: t('Session expired!'),
           [SAFE_SERVER_ERROR_MESSAGE]: true,
           cause: error,
         });
       }
+
       error.message = getServerErrorMessage(error);
     }
     return Promise.reject(
@@ -117,6 +172,7 @@ export async function fetchPublicStatus(): Promise<Record<string, unknown>> {
     '/api/status',
     {
       skipErrorHandler: true,
+      skipAuthRefresh: true,
     },
   );
   const checked = requireServerSuccess(res.data);

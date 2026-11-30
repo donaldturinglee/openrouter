@@ -6,14 +6,23 @@ export interface ValkeyPipelineLike {
   exec(): Promise<Array<[Error | null, unknown]> | null>;
 }
 
-/** Minimal Valkey client contract consumed by HybridCache and health management. */
+/** Minimal Valkey client contract consumed by HybridCache, auth cache fencing, rate limiting, and health management. */
 export interface ValkeyClientLike {
   get(key: string): Promise<string | null>;
+  mget(...keys: string[]): Promise<Array<string | null>>;
   set(
     key: string,
     value: string,
     pxToken: 'PX',
     ttlMs: number,
+  ): Promise<unknown>;
+  del(...keys: string[]): Promise<number>;
+  hget(key: string, field: string): Promise<string | null>;
+  hgetall(key: string): Promise<Record<string, string>>;
+  eval(
+    script: string,
+    numkeys: number,
+    ...args: Array<string | number>
   ): Promise<unknown>;
   scan(
     cursor: string,

@@ -136,7 +136,7 @@ export async function buildPublicStatus(deps: {
     password_login_enabled: optionCenter.getBool('PasswordLoginEnabled'),
     password_register_enabled: optionCenter.getBool('PasswordRegisterEnabled'),
     default_use_auto_group: optionCenter.getBool('DefaultUseAutoGroup'),
-    password_login_encryption_enabled: false,
+    password_login_encryption_enabled: config.passwordLoginEncryptionEnabled,
     usd_exchange_rate: optionCenter.getNumber('USDExchangeRate', 7.3),
     price: optionCenter.getNumber('Price', 7.3),
     stripe_unit_price: optionCenter.getNumber('StripeUnitPrice', 8),

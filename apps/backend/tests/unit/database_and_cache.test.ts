@@ -34,9 +34,30 @@ function createMockValkey(options?: {failGet?: boolean}): {
       }
       return store.get(key) ?? null;
     },
+    async mget(...keys: string[]): Promise<Array<string | null>> {
+      return keys.map((k) => store.get(k) ?? null);
+    },
     async set(key: string, value: string): Promise<unknown> {
       store.set(key, value);
       return 'OK';
+    },
+    async del(...keys: string[]): Promise<number> {
+      let count = 0;
+      for (const k of keys) {
+        if (store.delete(k)) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+    async hget(): Promise<string | null> {
+      return null;
+    },
+    async hgetall(): Promise<Record<string, string>> {
+      return {};
+    },
+    async eval(): Promise<unknown> {
+      return 1;
     },
     async scan(
       cursor: string,
