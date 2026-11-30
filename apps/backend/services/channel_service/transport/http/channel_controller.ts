@@ -1,0 +1,537 @@
+import {Router, type RequestHandler} from 'express';
+
+import {USER_ROLE} from '../../../../api/enums/user_role.js';
+import {
+  createRoleAuthMiddleware,
+  type RequestActorResolver,
+} from '../../../../framework/security/auth_middleware.js';
+import {
+  createMessage,
+  sendApiSuccess,
+} from '../../../../framework/web/envelopes.js';
+import {ResponseError} from '../../../../framework/web/error_handler.js';
+import type {RateLimiterSuite} from '../../../../framework/web/rate_limit.js';
+import type {ChannelCacheManager} from '../../service/channel_cache_service.js';
+import type {
+  AddChannelRequestDto,
+  ChannelInputDto,
+  ChannelPriorityMoveDto,
+  ChannelService,
+} from '../../service/channel_service.js';
+
+function parsePositiveInt(raw: unknown, fallback: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 1) {
+    return fallback;
+  }
+  return Math.trunc(num);
+}
+
+function parseBoolQuery(raw: unknown): boolean {
+  const str = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  return str === 'true' || str === '1';
+}
+
+/** Creates the `/api/channel/*` admin router (`GET`, `POST`, `DELETE` only per Cross-Phase Rule 6). */
+export function createChannelRouter(deps: {
+  channelService: ChannelService;
+  channelCache: ChannelCacheManager;
+  resolveActor: RequestActorResolver;
+  rateLimiters: RateLimiterSuite;
+}): Router {
+  const router = Router();
+  const adminAuth = createRoleAuthMiddleware(
+    USER_ROLE.ADMIN,
+    deps.resolveActor,
+  );
+  const rootAuth = createRoleAuthMiddleware(USER_ROLE.ROOT, deps.resolveActor);
+  const noStore: RequestHandler = (_req, res, next) => {
+    res.setHeader(
+      'Cache-Control',
+      'no-store, no-cache, must-revalidate, private, max-age=0',
+    );
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  };
+
+  router.get('/channel/priority/order', adminAuth, async (_req, res, next) => {
+    try {
+      const data = await deps.channelService.getPriorityOrder();
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/channel/priority/reorder',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const move = (req.body ?? {}) as ChannelPriorityMoveDto;
+        const data = await deps.channelService.reorderPriority(move);
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get('/channel/default_base_urls', adminAuth, (_req, res) => {
+    sendApiSuccess(res, deps.channelService.getDefaultBaseUrls());
+  });
+
+  router.get('/channel/ops', adminAuth, (req, res, next) => {
+    try {
+      const autoBan =
+        typeof req.query.auto_ban === 'string' ? req.query.auto_ban : undefined;
+      sendApiSuccess(res, deps.channelService.getChannelOps(autoBan));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/channel/models', adminAuth, async (_req, res, next) => {
+    try {
+      const data = await deps.channelService.listAllCatalogModels();
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/channel/models_enabled', adminAuth, async (_req, res, next) => {
+    try {
+      const data = await deps.channelService.listEnabledModels();
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/channel/search', adminAuth, async (req, res, next) => {
+    try {
+      const typeStr =
+        typeof req.query.type === 'string' ? req.query.type.trim() : '';
+      const typeNum =
+        typeStr !== '' && /^-?\d+$/.test(typeStr) ? Number(typeStr) : undefined;
+      const data = await deps.channelService.searchChannels({
+        keyword:
+          typeof req.query.keyword === 'string' ? req.query.keyword : undefined,
+        group:
+          typeof req.query.group === 'string' ? req.query.group : undefined,
+        model:
+          typeof req.query.model === 'string' ? req.query.model : undefined,
+        status:
+          typeof req.query.status === 'string' ? req.query.status : undefined,
+        type: typeNum,
+        tagMode: parseBoolQuery(req.query.tag_mode),
+        idSort: parseBoolQuery(req.query.id_sort),
+        sortBy:
+          typeof req.query.sort_by === 'string' ? req.query.sort_by : undefined,
+        sortOrder:
+          typeof req.query.sort_order === 'string'
+            ? req.query.sort_order
+            : undefined,
+        page: parsePositiveInt(req.query.p, 1),
+        pageSize: parsePositiveInt(req.query.page_size, 20),
+      });
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get(['/channel', '/channel/'], adminAuth, async (req, res, next) => {
+    try {
+      const typeStr =
+        typeof req.query.type === 'string' ? req.query.type.trim() : '';
+      const typeNum =
+        typeStr !== '' && /^-?\d+$/.test(typeStr) ? Number(typeStr) : undefined;
+      const data = await deps.channelService.listChannels({
+        page: parsePositiveInt(req.query.p, 1),
+        pageSize: parsePositiveInt(req.query.page_size, 20),
+        group:
+          typeof req.query.group === 'string' ? req.query.group : undefined,
+        status:
+          typeof req.query.status === 'string' ? req.query.status : undefined,
+        type: typeNum,
+        tagMode: parseBoolQuery(req.query.tag_mode),
+        idSort: parseBoolQuery(req.query.id_sort),
+        sortBy:
+          typeof req.query.sort_by === 'string' ? req.query.sort_by : undefined,
+        sortOrder:
+          typeof req.query.sort_order === 'string'
+            ? req.query.sort_order
+            : undefined,
+      });
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/channel/test/:id', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const modelOverride =
+        typeof req.query.model === 'string' ? req.query.model : undefined;
+      const result = await deps.channelService.testSingleChannel(
+        id,
+        modelOverride,
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/channel/test', adminAuth, (_req, res) => {
+    sendApiSuccess(res);
+  });
+
+  router.get('/channel/fetch_models/:id', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({
+          message: createMessage('Invalid channel ID'),
+        });
+      }
+      const ids = await deps.channelService.fetchUpstreamModelsForChannel(id);
+      sendApiSuccess(res, ids);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/channel/fetch_models', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {
+        base_url?: string;
+        type?: number;
+        key?: string;
+        header_override?: string;
+      };
+      const ids = await deps.channelService.fetchAdhocModels(body);
+      sendApiSuccess(res, ids);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/channel/fix', adminAuth, async (_req, res, next) => {
+    try {
+      const result = await deps.channelCache.fixAbility();
+      sendApiSuccess(res, result);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/channel/status/batch', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {ids?: unknown; status?: unknown};
+      const ids = Array.isArray(body.ids) ? body.ids.map((n) => Number(n)) : [];
+      const affected = await deps.channelService.batchUpdateChannelStatus(
+        ids,
+        Number(body.status),
+      );
+      sendApiSuccess(res, {updated: affected});
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/channel/batch/tag', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {ids?: unknown; tag?: unknown};
+      const ids = Array.isArray(body.ids) ? body.ids.map((n) => Number(n)) : [];
+      const tag = typeof body.tag === 'string' ? body.tag : '';
+      await deps.channelService.batchSetTag(ids, tag);
+      sendApiSuccess(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/channel/batch', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {ids?: unknown; value?: unknown};
+      const rawIds = Array.isArray(body.ids)
+        ? body.ids
+        : Array.isArray(body.value)
+          ? body.value
+          : [];
+      const ids = rawIds.map((n) => Number(n));
+      const count = await deps.channelService.deleteChannelsBatch(ids);
+      sendApiSuccess(res, count);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.delete('/channel/disabled', adminAuth, async (_req, res, next) => {
+    try {
+      const count = await deps.channelService.removeDisabledChannels();
+      sendApiSuccess(res, count);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/channel/tag/models', adminAuth, async (req, res, next) => {
+    try {
+      const tag = typeof req.query.tag === 'string' ? req.query.tag : '';
+      const modelsStr = await deps.channelService.getModelsByTag(tag);
+      sendApiSuccess(res, modelsStr);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/channel/tag/enabled', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {tag?: string};
+      await deps.channelService.setChannelsStatusByTag(body.tag ?? '', true);
+      sendApiSuccess(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post('/channel/tag/disabled', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {tag?: string};
+      await deps.channelService.setChannelsStatusByTag(body.tag ?? '', false);
+      sendApiSuccess(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // `POST /api/channel/tag` replaces `PUT /api/channel/tag` per Cross-Phase Rule 6.
+  router.post('/channel/tag', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as Parameters<
+        ChannelService['editChannelsByTag']
+      >[0];
+      await deps.channelService.editChannelsByTag(body);
+      sendApiSuccess(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/channel/multi_key/manage',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const body = (req.body ?? {}) as Parameters<
+          ChannelService['manageMultiKeys']
+        >[0];
+        const data = await deps.channelService.manageMultiKeys(body);
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/channel/upstream_updates/detect',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const body = (req.body ?? {}) as {id?: number};
+        const id = Number(body.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const data = await deps.channelService.detectUpstreamModelUpdates(id);
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/channel/upstream_updates/detect_all',
+    adminAuth,
+    async (_req, res, next) => {
+      try {
+        const data = await deps.channelService.detectAllUpstreamModelUpdates();
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/channel/upstream_updates/apply',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const body = (req.body ?? {}) as {
+          id?: number;
+          add_models?: string[];
+          remove_models?: string[];
+          ignore_models?: string[];
+        };
+        const id = Number(body.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const data = await deps.channelService.applyUpstreamModelUpdates({
+          id,
+          add_models: body.add_models,
+          remove_models: body.remove_models,
+          ignore_models: body.ignore_models,
+        });
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/channel/upstream_updates/apply_all',
+    adminAuth,
+    async (_req, res, next) => {
+      try {
+        const data = await deps.channelService.applyAllUpstreamModelUpdates();
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post('/channel/copy/:id', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const suffix =
+        typeof req.query.suffix === 'string' ? req.query.suffix : '_copy';
+      const resetBalance =
+        req.query.reset_balance === undefined
+          ? true
+          : parseBoolQuery(req.query.reset_balance);
+      const data = await deps.channelService.copyChannel(
+        id,
+        suffix,
+        resetBalance,
+      );
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/channel/:id/key',
+    rootAuth,
+    deps.rateLimiters.critical,
+    noStore,
+    async (req, res, next) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const data = await deps.channelService.revealChannelKey(id);
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post('/channel/:id/status', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const body = (req.body ?? {}) as {status?: number};
+      await deps.channelService.updateChannelStatusSingle(
+        id,
+        Number(body.status),
+      );
+      sendApiSuccess(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get('/channel/:id', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const data = await deps.channelService.getChannel(id);
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(['/channel', '/channel/'], adminAuth, async (req, res, next) => {
+    try {
+      const dto = (req.body ?? {}) as AddChannelRequestDto;
+      await deps.channelService.addChannel(dto);
+      sendApiSuccess(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // `POST /api/channel/:id` replaces `PUT /api/channel/` per Cross-Phase Rule 6.
+  router.post('/channel/:id', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const dto = (req.body ?? {}) as ChannelInputDto;
+      const updated = await deps.channelService.updateChannel(id, dto);
+      sendApiSuccess(res, updated);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.delete('/channel/:id', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      await deps.channelService.deleteChannel(id);
+      sendApiSuccess(res);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  return router;
+}

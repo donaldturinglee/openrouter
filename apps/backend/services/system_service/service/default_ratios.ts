@@ -456,6 +456,52 @@ export const BUILTIN_BILLING_EXPR: Readonly<Record<string, string>> = {
   'deepseek-fetch': 'tier("request", fixed(0.00075))',
 };
 
+/**
+ * Strips `@key:value` model modifiers and legacy thinking/effort suffixes (`-thinking`, `-high`, `-medium`, `-low`, `-minimal`, `-none`, `-nothinking`),
+ * matching `new-api/setting/reasoning/suffix.go:BaseModelName`.
+ */
+export function baseModelName(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const atIndex = trimmed.indexOf('@');
+  const withoutModifiers = atIndex > 0 ? trimmed.slice(0, atIndex) : trimmed;
+
+  // Preserve explicit family names whose `-thinking` or `-max` is part of the canonical model ID.
+  if (
+    withoutModifiers === 'kimi-k2-thinking' ||
+    withoutModifiers.endsWith('-codex-max')
+  ) {
+    return withoutModifiers;
+  }
+  // Gemini `-thinking-<budget>` is handled by `formatMatchingModelName` -> `gemini-2.5-*-thinking-*`.
+  if (
+    withoutModifiers.startsWith('gemini-') &&
+    /-thinking-\d+$/.test(withoutModifiers)
+  ) {
+    return withoutModifiers;
+  }
+
+  for (const suffix of [
+    '-nothinking',
+    '-thinking',
+    '-minimal',
+    '-medium',
+    '-high',
+    '-low',
+    '-none',
+  ]) {
+    if (
+      withoutModifiers.endsWith(suffix) &&
+      withoutModifiers.length > suffix.length
+    ) {
+      return withoutModifiers.slice(0, -suffix.length);
+    }
+  }
+  return withoutModifiers;
+}
+
 /** Rewrites Gemini thinking-budget and GPT-4 gizmo model names to wildcard patterns. */
 export function formatMatchingModelName(rawName: string): string {
   let name = rawName;
@@ -477,6 +523,14 @@ export function formatMatchingModelName(rawName: string): string {
     name = 'gpt-4o-gizmo-*';
   }
   return name;
+}
+
+/**
+ * Normalizes a requested model name for channel-ability and token-limit fallback matching
+ * (`FormatMatchingModelName(BaseModelName(name))`).
+ */
+export function routingMatchModelName(rawName: string): string {
+  return formatMatchingModelName(baseModelName(rawName));
 }
 
 function getHardcodedCompletionRatio(name: string): {

@@ -10,6 +10,10 @@ import {
   WRITE_USER_SESSION_CACHE_LUA,
 } from '../../services/user_service/service/auth_cache_service.js';
 import {RATE_LIMIT_FIXED_WINDOW_LUA} from '../../framework/web/rate_limit.js';
+import {
+  CACHE_INIT_TOKEN_LUA,
+  TOKEN_QUOTA_DELTA_LUA,
+} from '../../services/token_service/service/token_cache_service.js';
 
 export {PUBLISH_COMMITTED_USER_AUTH_VERSION_LUA};
 
@@ -252,6 +256,80 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
           return [0, count, ttl];
         }
         return [1, count, ttl];
+      }
+
+      if (script === CACHE_INIT_TOKEN_LUA) {
+        const [cacheKey, fenceKey] = keys;
+        purgeIfExpired(cacheKey);
+        purgeIfExpired(fenceKey);
+        if (strings.has(fenceKey) || hashes.has(fenceKey)) {
+          return 0;
+        }
+        const exists = hashes.has(cacheKey);
+        const existingHash = hashes.get(cacheKey) ?? {};
+        if (
+          exists &&
+          (argv[20] !== 'true' || (existingHash.CacheMAC ?? '') !== argv[21])
+        ) {
+          expiresAtMs.set(cacheKey, nowMs() + Number(argv[17]) * 1000);
+          return 2;
+        }
+        const nextHash: Record<string, string> = {
+          ...existingHash,
+          Id: argv[0],
+          UserId: argv[1],
+          Status: argv[2],
+          Name: argv[3],
+          CreatedTime: argv[4],
+          ExpiredTime: argv[6],
+          UnlimitedQuota: argv[7],
+          ModelLimitsEnabled: argv[8],
+          ModelLimits: argv[9],
+          AllowIps: argv[10],
+          Group: argv[11],
+          CrossGroupRetry: argv[12],
+          AutoGroups: argv[13],
+          AllowUserQuotaQuery: argv[16],
+          CacheExpiresAt: argv[18],
+          CacheMAC: argv[19],
+        };
+        delete nextHash.DeletedAt;
+        if (!/^-?\d+$/.test(nextHash.AccessedTime ?? '')) {
+          nextHash.AccessedTime = argv[5];
+        }
+        if (!/^-?\d+$/.test(nextHash.RemainQuota ?? '')) {
+          nextHash.RemainQuota = argv[14];
+        }
+        if (!/^-?\d+$/.test(nextHash.UsedQuota ?? '')) {
+          nextHash.UsedQuota = argv[15];
+        }
+        hashes.set(cacheKey, nextHash);
+        expiresAtMs.set(cacheKey, nowMs() + Number(argv[17]) * 1000);
+        return exists ? 2 : 1;
+      }
+
+      if (script === TOKEN_QUOTA_DELTA_LUA) {
+        const [cacheKey] = keys;
+        purgeIfExpired(cacheKey);
+        const hash = hashes.get(cacheKey);
+        if (!hash || Number(hash.Id ?? '0') !== Number(argv[3])) {
+          return -1;
+        }
+        const remainDelta = Number(argv[0]);
+        const usedDelta = Number(argv[1]);
+        const accessedTime = Number(argv[2]);
+        if (remainDelta !== 0) {
+          hash.RemainQuota = String(
+            Number(hash.RemainQuota ?? '0') + remainDelta,
+          );
+        }
+        if (usedDelta !== 0) {
+          hash.UsedQuota = String(Number(hash.UsedQuota ?? '0') + usedDelta);
+        }
+        if (accessedTime > 0) {
+          hash.AccessedTime = String(accessedTime);
+        }
+        return 1;
       }
 
       throw new Error('Unhandled Lua script in simulator');

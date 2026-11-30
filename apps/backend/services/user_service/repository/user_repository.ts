@@ -29,6 +29,7 @@ import {
   type UserSettingJson,
 } from '../domain/user.js';
 import {userSessions} from '../domain/user_session.js';
+import {tokens} from '../../token_service/domain/token.js';
 
 /** Initial root account quota (`100_000_000` units = `$200.00 USD` at `500_000` units/USD). */
 export const INITIAL_ROOT_USER_QUOTA = 100_000_000;
@@ -577,6 +578,7 @@ export async function hardDeleteUserAndAuthArtifactsInTx(
   tx: DatabaseTransaction,
   userId: number,
 ): Promise<void> {
+  await tx.delete(tokens).where(eq(tokens.userId, userId));
   await tx.delete(userSessions).where(eq(userSessions.userId, userId));
   await tx.delete(authFlows).where(eq(authFlows.userId, userId));
   await tx.delete(users).where(eq(users.id, userId));

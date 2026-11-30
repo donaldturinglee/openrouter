@@ -107,6 +107,7 @@ export class UserService {
   private readonly argon2Overrides?: Argon2Params;
   private readonly defaultLanguage: string;
   private readonly onLogError?: (message: string) => void;
+  private readonly onInvalidateUserTokens?: (userId: number) => Promise<void>;
 
   constructor(deps: {
     db: DatabaseClient;
@@ -119,6 +120,7 @@ export class UserService {
     argon2Overrides?: Argon2Params;
     defaultLanguage?: string;
     onLogError?: (message: string) => void;
+    onInvalidateUserTokens?: (userId: number) => Promise<void>;
   }) {
     this.db = deps.db;
     this.optionCenter = deps.optionCenter;
@@ -130,6 +132,7 @@ export class UserService {
     this.argon2Overrides = deps.argon2Overrides;
     this.defaultLanguage = deps.defaultLanguage ?? 'en';
     this.onLogError = deps.onLogError;
+    this.onInvalidateUserTokens = deps.onInvalidateUserTokens;
   }
 
   private hashPassword(plaintext: string): Promise<string> {
@@ -919,6 +922,7 @@ export class UserService {
     );
     await this.authSession.revokeAllSessions(actor.userId, 'user_deleted');
     await this.authCache.invalidateUserCache(actor.userId);
+    await this.onInvalidateUserTokens?.(actor.userId);
   }
 
   /** `GET /api/user/` — paginated unscoped admin list. */
@@ -1205,6 +1209,7 @@ export class UserService {
       );
       await this.authSession.revokeAllSessions(target.id, 'user_deleted');
       await this.authCache.invalidateUserCache(target.id);
+      await this.onInvalidateUserTokens?.(target.id);
       return null;
     }
 
@@ -1263,6 +1268,7 @@ export class UserService {
     await this.authCache.publishUserAuthCache(target.id, false);
     if (revokeReason) {
       await this.authSession.revokeAllSessions(target.id, revokeReason);
+      await this.onInvalidateUserTokens?.(target.id);
     }
 
     return {role: nextRole, status: nextStatus};
@@ -1348,8 +1354,9 @@ export class UserService {
       });
     }
 
-    // Revoke active sessions in Valkey BEFORE deleting DB rows so cached sessions fail closed immediately.
+    // Revoke active sessions and token cache entries in Valkey BEFORE deleting DB rows so cached credentials fail closed immediately.
     await this.authSession.revokeAllSessions(targetId, 'user_deleted');
+    await this.onInvalidateUserTokens?.(targetId);
 
     let deletedAuthVersion = existing.authVersion + 1;
     await this.db.transaction(async (tx) => {

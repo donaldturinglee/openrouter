@@ -2,6 +2,8 @@ import type {Request} from 'express';
 
 import type {BackendLanguage} from '../../api/enums/language.js';
 import type {AuthenticatedActor} from '../security/auth_middleware.js';
+import type {RelayAuthState} from '../security/token_auth_middleware.js';
+import type {SelectedChannelState} from './distribute_middleware.js';
 
 /** Route classification tag written to access logs and error formatters. */
 export type RouteTag = 'api' | 'old_api' | 'relay' | 'web';
@@ -18,6 +20,9 @@ export interface RequestContextState {
   userId?: number;
   userRole?: number;
   actor?: AuthenticatedActor;
+  relayAuth?: RelayAuthState;
+  selectedChannel?: SelectedChannelState;
+  expectedTaskPluginKey?: string;
   taskArtifactAccessToken?: string;
   bodyTempFiles: string[];
 }

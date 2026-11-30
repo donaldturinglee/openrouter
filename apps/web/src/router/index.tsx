@@ -294,6 +294,10 @@ export function buildRoutes(): RouteObject[] {
           path: '/reset',
           loader: buildAliasRedirectLoader('/user/reset'),
         },
+        {
+          path: '/models',
+          loader: buildAliasRedirectLoader('/models/metadata'),
+        },
         ...rootRoutes.map(({path, component}): RouteObject => ({
           path,
           Component: component,

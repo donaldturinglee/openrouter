@@ -34,6 +34,10 @@ import {
 } from './framework/security/password_transport_crypto.js';
 import type {Argon2Params} from './framework/security/passwords.js';
 import {createSessionCookieOriginGuard} from './framework/security/session_origin_guard.js';
+import {
+  createTokenAuthMiddleware,
+  type TokenAuthMiddlewareDeps,
+} from './framework/security/token_auth_middleware.js';
 import {createTurnstileCheckMiddleware} from './framework/security/turnstile_middleware.js';
 import {
   cleanupOldCacheFiles,
@@ -45,6 +49,7 @@ import {
   createSelectiveGzipMiddleware,
   isConsoleSseRoute,
 } from './framework/web/compression.js';
+import {createDistributeMiddleware} from './framework/web/distribute_middleware.js';
 import {sendRelayNotFound} from './framework/web/envelopes.js';
 import {createCentralErrorHandler} from './framework/web/error_handler.js';
 import {
@@ -87,6 +92,19 @@ import {
   createAnonymousUserPostRouter,
   createUserAndSessionRouter,
 } from './services/user_service/transport/http/user_controller.js';
+import {ChannelCacheManager} from './services/channel_service/service/channel_cache_service.js';
+import type {ChannelAffinityResolver} from './services/channel_service/service/channel_select_service.js';
+import {ChannelService} from './services/channel_service/service/channel_service.js';
+import {MetadataService} from './services/channel_service/service/metadata_service.js';
+import {createChannelRouter} from './services/channel_service/transport/http/channel_controller.js';
+import {createMetadataRouter} from './services/channel_service/transport/http/metadata_controller.js';
+import {createRelayModelsRouter} from './services/channel_service/transport/http/relay_models_controller.js';
+import {TokenCacheManager} from './services/token_service/service/token_cache_service.js';
+import {TokenService} from './services/token_service/service/token_service.js';
+import {
+  createBillingCompatHandlers,
+  createTokenRouter,
+} from './services/token_service/transport/http/token_controller.js';
 
 /** Dependencies wired into `createApp` for production bootstrap and isolated integration tests. */
 export interface AppDependencies {
@@ -97,6 +115,10 @@ export interface AppDependencies {
   valkeyClient?: ValkeyClientLike;
   authCache?: AuthCacheManager;
   authSession?: AuthSessionService;
+  tokenCache?: TokenCacheManager;
+  channelCache?: ChannelCacheManager;
+  affinityResolver?: ChannelAffinityResolver;
+  randomIntFn?: (maxExclusive: number) => number;
   emailService?: EmailService;
   passwordCrypto?: PasswordTransportCrypto;
   argon2Overrides?: Argon2Params;
@@ -117,6 +139,10 @@ export interface CreatedApp {
   readonly statsTracker: ActiveConnectionsTracker;
   readonly authCache: AuthCacheManager;
   readonly authSession: AuthSessionService;
+  readonly tokenCache: TokenCacheManager;
+  readonly channelCache: ChannelCacheManager;
+  readonly tokenAuthMiddleware: RequestHandler;
+  readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
   dispose(): void;
 }
@@ -183,6 +209,28 @@ export function createApp(deps: AppDependencies): CreatedApp {
     deps.passwordCrypto ??
     new PasswordTransportCrypto(config.passwordLoginEncryptionEnabled);
 
+  const tokenCache =
+    deps.tokenCache ??
+    new TokenCacheManager({
+      db,
+      valkey: deps.valkeyClient,
+      cryptoSecret: config.cryptoSecret,
+      syncFrequencySeconds: config.syncFrequencySeconds,
+      nowMs,
+    });
+
+  const channelCache =
+    deps.channelCache ??
+    new ChannelCacheManager({
+      db,
+      valkey: deps.valkeyClient,
+      memoryCacheEnabled: config.memoryCacheEnabled,
+      syncFrequencySeconds: config.syncFrequencySeconds,
+      randomIntFn: deps.randomIntFn,
+      nowSeconds,
+      onLog: deps.writeLogLine,
+    });
+
   const userService = new UserService({
     db,
     optionCenter,
@@ -194,6 +242,44 @@ export function createApp(deps: AppDependencies): CreatedApp {
     argon2Overrides: deps.argon2Overrides,
     defaultLanguage: config.defaultLanguage,
     onLogError: deps.writeLogLine,
+    onInvalidateUserTokens: (userId) =>
+      tokenCache.invalidateUserTokensCache(userId),
+  });
+
+  const tokenService = new TokenService({
+    db,
+    optionCenter,
+    tokenCache,
+    nowSeconds,
+  });
+
+  const channelService = new ChannelService({
+    db,
+    optionCenter,
+    channelCache,
+    fetchFn: deps.fetchFn,
+    nowSeconds,
+  });
+
+  const metadataService = new MetadataService({
+    db,
+    fetchFn: deps.fetchFn,
+    nowSeconds,
+  });
+
+  const tokenAuthDeps: TokenAuthMiddlewareDeps = {
+    tokenCache,
+    authCache,
+    optionCenter,
+    resolveActor,
+    onLogError: deps.writeLogLine,
+  };
+  const tokenAuthMiddleware = createTokenAuthMiddleware(tokenAuthDeps);
+  const distributeMiddleware = createDistributeMiddleware({
+    channelCache,
+    optionCenter,
+    affinityResolver: deps.affinityResolver,
+    onWarnLog: deps.writeLogLine,
   });
 
   const rateLimiters = createRateLimiterSuite({
@@ -322,6 +408,28 @@ export function createApp(deps: AppDependencies): CreatedApp {
       onLogError: deps.writeLogLine,
     }),
   );
+  apiRouter.use(
+    createTokenRouter({
+      tokenService,
+      resolveActor,
+      rateLimiters,
+      tokenAuthDeps,
+    }),
+  );
+  apiRouter.use(
+    createChannelRouter({
+      channelService,
+      channelCache,
+      resolveActor,
+      rateLimiters,
+    }),
+  );
+  apiRouter.use(
+    createMetadataRouter({
+      metadataService,
+      resolveActor,
+    }),
+  );
   apiRouter.use((req, res) => {
     sendRelayNotFound(req, res);
   });
@@ -333,9 +441,13 @@ export function createApp(deps: AppDependencies): CreatedApp {
   billingCompatRouter.use(createRouteTagMiddleware('old_api'));
   billingCompatRouter.use(createRelayCorsMiddleware());
   billingCompatRouter.use(createSelectiveGzipMiddleware());
-  billingCompatRouter.use((req, res) => {
-    sendRelayNotFound(req, res);
-  });
+  billingCompatRouter.use(
+    createBillingCompatHandlers({
+      tokenService,
+      rateLimiters,
+      tokenAuthDeps,
+    }),
+  );
   app.use('/dashboard/billing', billingCompatRouter);
   app.use('/v1/dashboard/billing', billingCompatRouter);
 
@@ -351,6 +463,13 @@ export function createApp(deps: AppDependencies): CreatedApp {
   relayGroupRouter.use(decompressRequest);
   relayGroupRouter.use(bodyCleanup);
   relayGroupRouter.use(statsTracker.middleware);
+  relayGroupRouter.use(
+    createRelayModelsRouter({
+      db,
+      optionCenter,
+      tokenAuthDeps,
+    }),
+  );
   if (deps.extraRelayRouter) {
     relayGroupRouter.use(deps.extraRelayRouter);
   }
@@ -395,9 +514,14 @@ export function createApp(deps: AppDependencies): CreatedApp {
     statsTracker,
     authCache,
     authSession,
+    tokenCache,
+    channelCache,
+    tokenAuthMiddleware,
+    distributeMiddleware,
     rateLimiters,
     dispose() {
       rateLimiters.dispose();
+      channelCache.dispose();
       ownedCodeCache?.dispose();
     },
   };
@@ -579,12 +703,23 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       findUserLanguageById(dbConnections.primaryDb, userId),
     );
 
+    const channelCache = new ChannelCacheManager({
+      db: dbConnections.primaryDb,
+      valkey: valkeyClient,
+      memoryCacheEnabled: config.memoryCacheEnabled,
+      syncFrequencySeconds: config.syncFrequencySeconds,
+      onLog: (line) => fileLogger.writeLine(line),
+    });
+    await channelCache.initChannelCacheWithSelfHealing();
+    channelCache.startPeriodicSync();
+
     const createdApp = createApp({
       config,
       db: dbConnections.primaryDb,
       optionCenter,
       setupManager,
       valkeyClient,
+      channelCache,
       emailService,
       passwordCrypto,
       writeLogLine: (line) => fileLogger.writeLine(line),

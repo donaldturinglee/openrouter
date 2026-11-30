@@ -451,9 +451,13 @@ export class OptionCenter {
     return this.store.get(key) ?? '';
   }
 
-  /** Reads a boolean option (`'true'` -> `true`). */
-  getBool(key: string): boolean {
-    return this.get(key) === 'true';
+  /** Reads a boolean option (`'true'` -> `true`, with optional fallback when unset). */
+  getBool(key: string, fallback = false): boolean {
+    const raw = this.store.get(key);
+    if (raw === undefined || raw.trim() === '') {
+      return fallback;
+    }
+    return raw === 'true';
   }
 
   /** Reads a numeric option with fallback. */
@@ -464,6 +468,16 @@ export class OptionCenter {
     }
     const parsed = Number(raw);
     return Number.isFinite(parsed) ? parsed : fallback;
+  }
+
+  /** Reads an integer option with fallback. */
+  getInt(key: string, fallback = 0): number {
+    return Math.trunc(this.getNumber(key, fallback));
+  }
+
+  /** Reads a floating-point option with fallback. */
+  getFloat(key: string, fallback = 0): number {
+    return this.getNumber(key, fallback);
   }
 
   /** Checks whether payment compliance has been confirmed (`compliance_confirmed && version === 'v1'`). */

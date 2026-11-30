@@ -62,6 +62,27 @@ const LazyUsers = lazy(async () => {
   return {default: UsersPage};
 });
 
+const LazyKeys = lazy(async () => {
+  const {KeysPage} = await import('@/features/keys/KeysPage');
+  return {default: KeysPage};
+});
+
+const LazyChannels = lazy(async () => {
+  const {ChannelsPage} = await import('@/features/channels/ChannelsPage');
+  return {default: ChannelsPage};
+});
+
+const LazyModelsMetadata = lazy(async () => {
+  const {ModelsMetadataPage} =
+    await import('@/features/models/ModelsMetadataPage');
+  return {default: ModelsMetadataPage};
+});
+
+const LazyVendors = lazy(async () => {
+  const {VendorsPage} = await import('@/features/models/VendorsPage');
+  return {default: VendorsPage};
+});
+
 const LazyUnauthorized = lazy(async () => {
   const {UnauthorizedErrorPage} = await import('@/features/errors/ErrorPages');
   return {default: UnauthorizedErrorPage};
@@ -180,6 +201,33 @@ export const ROUTES = [
     path: '/security',
     component: LazySecurity,
     layout: 'authenticated',
+  },
+  {
+    key: 'keys',
+    path: '/keys',
+    component: LazyKeys,
+    layout: 'authenticated',
+  },
+  {
+    key: 'channels',
+    path: '/channels',
+    component: LazyChannels,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
+    key: 'models-metadata',
+    path: '/models/metadata',
+    component: LazyModelsMetadata,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
+    key: 'models-vendors',
+    path: '/models/vendors',
+    component: LazyVendors,
+    layout: 'authenticated',
+    minRole: 10,
   },
   {
     key: 'users',

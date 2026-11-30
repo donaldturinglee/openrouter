@@ -260,6 +260,8 @@ export function createDecompressRequestMiddleware(
       req.on = replayStream.on.bind(replayStream) as typeof req.on;
       req.once = replayStream.once.bind(replayStream) as typeof req.once;
       req.pipe = replayStream.pipe.bind(replayStream) as typeof req.pipe;
+      req[Symbol.asyncIterator] =
+        replayStream[Symbol.asyncIterator].bind(replayStream);
       (req as Request & {rawBodyBuffer?: Buffer}).rawBodyBuffer = decodedBody;
       next();
     });
