@@ -88,6 +88,13 @@ export interface AppConfig {
   readonly relayHttp2PingTimeoutSeconds: number;
   readonly relayMaxIdleConns: number;
   readonly relayMaxIdleConnsPerHost: number;
+  readonly countToken: boolean;
+  readonly getMediaToken: boolean;
+  readonly getMediaTokenNotStream: boolean;
+  readonly forceStreamOption: boolean;
+  readonly streamScannerMaxBufferMb: number;
+  readonly azureDefaultApiVersion: string;
+  readonly errorLogEnabled: boolean;
   readonly umamiWebsiteId: string;
   readonly umamiScriptUrl: string;
   readonly googleAnalyticsId: string;
@@ -616,6 +623,40 @@ export function loadAppConfig(
     parseIntOrDefault(env, 'RELAY_MAX_IDLE_CONNS_PER_HOST', 100, warnings),
   );
 
+  const countToken = parseBoolOrDefault(env, 'CountToken', true, warnings);
+  const getMediaToken = parseBoolOrDefault(
+    env,
+    'GET_MEDIA_TOKEN',
+    true,
+    warnings,
+  );
+  const getMediaTokenNotStream = parseBoolOrDefault(
+    env,
+    'GET_MEDIA_TOKEN_NOT_STREAM',
+    false,
+    warnings,
+  );
+  const forceStreamOption = parseBoolOrDefault(
+    env,
+    'FORCE_STREAM_OPTION',
+    true,
+    warnings,
+  );
+  const streamScannerMaxBufferMb = parsePositiveIntOrDefault(
+    env,
+    'STREAM_SCANNER_MAX_BUFFER_MB',
+    128,
+    warnings,
+  );
+  const azureDefaultApiVersion =
+    (env.AZURE_DEFAULT_API_VERSION ?? '').trim() || '2025-04-01-preview';
+  const errorLogEnabled = parseBoolOrDefault(
+    env,
+    'ERROR_LOG_ENABLED',
+    false,
+    warnings,
+  );
+
   const umamiWebsiteId = (env.UMAMI_WEBSITE_ID ?? '').trim();
   const umamiScriptUrl =
     (env.UMAMI_SCRIPT_URL ?? '').trim() ||
@@ -671,6 +712,13 @@ export function loadAppConfig(
     relayHttp2PingTimeoutSeconds,
     relayMaxIdleConns,
     relayMaxIdleConnsPerHost,
+    countToken,
+    getMediaToken,
+    getMediaTokenNotStream,
+    forceStreamOption,
+    streamScannerMaxBufferMb,
+    azureDefaultApiVersion,
+    errorLogEnabled,
     umamiWebsiteId,
     umamiScriptUrl,
     googleAnalyticsId,

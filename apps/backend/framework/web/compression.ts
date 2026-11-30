@@ -61,9 +61,16 @@ export function acceptsGzipEncoding(req: Request): boolean {
   return false;
 }
 
-/** Returns true for console `/api/*` endpoints that stream SSE and must NEVER be gzip-buffered. */
+/** Returns true for console `/api/*` endpoints that stream SSE or NDJSON and must NEVER be gzip-buffered. */
 export function isConsoleSseRoute(req: Request): boolean {
-  if (req.path === '/api/channel/ollama/pull/stream') {
+  if (
+    req.path === '/api/channel/ollama/pull/stream' ||
+    req.path === '/channel/ollama/pull/stream' ||
+    req.path === '/api/log/export' ||
+    req.path === '/log/export' ||
+    req.path === '/api/log/self/export' ||
+    req.path === '/log/self/export'
+  ) {
     return true;
   }
   const accept = (req.header('accept') ?? '').toLowerCase();

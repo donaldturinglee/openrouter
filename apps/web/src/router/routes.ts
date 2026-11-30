@@ -83,6 +83,16 @@ const LazyVendors = lazy(async () => {
   return {default: VendorsPage};
 });
 
+const LazyPlayground = lazy(async () => {
+  const {PlaygroundPage} = await import('@/features/playground/PlaygroundPage');
+  return {default: PlaygroundPage};
+});
+
+const LazyUsageLogs = lazy(async () => {
+  const {UsageLogsPage} = await import('@/features/usage-logs/UsageLogsPage');
+  return {default: UsageLogsPage};
+});
+
 const LazyUnauthorized = lazy(async () => {
   const {UnauthorizedErrorPage} = await import('@/features/errors/ErrorPages');
   return {default: UnauthorizedErrorPage};
@@ -188,6 +198,18 @@ export const ROUTES = [
     key: 'dashboard',
     path: '/dashboard',
     component: LazyDashboardOverview,
+    layout: 'authenticated',
+  },
+  {
+    key: 'playground',
+    path: '/playground',
+    component: LazyPlayground,
+    layout: 'authenticated',
+  },
+  {
+    key: 'usage-logs-common',
+    path: '/usage-logs/common',
+    component: LazyUsageLogs,
     layout: 'authenticated',
   },
   {

@@ -1,10 +1,11 @@
-import {Router} from 'express';
+import {Router, type Response} from 'express';
 
 import type {DatabaseClient} from '../../../../framework/database/postgresql.js';
 import {
   createTokenAuthMiddleware,
   type TokenAuthMiddlewareDeps,
 } from '../../../../framework/security/token_auth_middleware.js';
+import {sendRelayNotFound} from '../../../../framework/web/envelopes.js';
 import {getRequestContext} from '../../../../framework/web/request_context.js';
 import type {OptionCenter} from '../../../system_service/service/option_service.js';
 import {listDistinctEnabledModels} from '../../repository/ability_repository.js';
@@ -13,10 +14,36 @@ import {
   tokenModelLimitAllows,
 } from '../../service/channel_select_service.js';
 
+function sendGeminiModelsResponse(
+  res: Response,
+  modelNames: readonly string[],
+): void {
+  res.status(200).json({
+    models: modelNames.map((id) => ({
+      name: `models/${id}`,
+      baseModelId: null,
+      version: null,
+      displayName: id,
+      description: null,
+      inputTokenLimit: null,
+      outputTokenLimit: null,
+      supportedGenerationMethods: null,
+      thinking: null,
+      temperature: null,
+      maxTemperature: null,
+      topP: null,
+      topK: null,
+    })),
+    nextPageToken: null,
+  });
+}
+
 /**
- * Creates the relay model discovery router mounted on `['/v1', '/v1beta', '/pg', '/mj']`
- * (`GET /v1/models`, `GET /v1/models/:model`, `GET /v1beta/models`, `GET /v1beta/openai/models`)
- * guarded by `TokenAuth` (`new-api/controller/model.go`).
+ * Protocol-aware relay model discovery router (`ROADMAP.md:181`, `new-api/router/relay-router.go` & `controller/model.go`):
+ * - `GET /v1/models` (Anthropic format for `x-api-key` + `anthropic-version`, Gemini format for `x-goog-api-key`/`?key=`, OpenAI format by default)
+ * - `GET /v1/models/:model` (Anthropic/OpenAI)
+ * - `GET /v1beta/models` (Gemini format)
+ * - `GET /v1beta/openai/models` (OpenAI format)
  */
 export function createRelayModelsRouter(deps: {
   db: DatabaseClient;
@@ -25,6 +52,16 @@ export function createRelayModelsRouter(deps: {
 }): Router {
   const router = Router();
   const tokenAuth = createTokenAuthMiddleware(deps.tokenAuthDeps);
+
+  // Short-circuit `/v1beta/*:countTokens` with 404 before auth (`relay-router.go:197-202`)
+  router.use((req, res, next) => {
+    const pathname = req.originalUrl.split('?')[0] || req.path;
+    if (pathname.startsWith('/v1beta/') && pathname.endsWith(':countTokens')) {
+      sendRelayNotFound(req, res);
+      return;
+    }
+    next();
+  });
 
   const loadAuthorizedModels = async (
     req: Parameters<typeof getRequestContext>[0],
@@ -56,26 +93,34 @@ export function createRelayModelsRouter(deps: {
         const fullPath = req.originalUrl.split('?')[0] || req.path;
         const modelNames = await loadAuthorizedModels(req);
 
-        // Gemini native `/v1beta/models` envelope
-        if (
-          fullPath.startsWith('/v1beta/models') &&
-          !fullPath.startsWith('/v1beta/openai/models')
-        ) {
+        // `/v1beta/openai/models` -> always OpenAI format
+        if (fullPath.startsWith('/v1beta/openai/models')) {
           res.status(200).json({
-            models: modelNames.map((id) => ({
-              name: `models/${id}`,
-              displayName: id,
+            success: true,
+            object: 'list',
+            data: modelNames.map((id) => ({
+              id,
+              object: 'model',
+              created: 1626777600,
+              owned_by: 'custom',
+              supported_endpoint_types: ['openai'],
             })),
-            nextPageToken: null,
           });
           return;
         }
 
-        // Anthropic `/v1/models` envelope when `anthropic-version` header is supplied
-        if (req.header('anthropic-version')) {
+        // `/v1beta/models` -> always Gemini format
+        if (fullPath.startsWith('/v1beta/models')) {
+          sendGeminiModelsResponse(res, modelNames);
+          return;
+        }
+
+        // `/v1/models`:
+        // 1) `x-api-key` + `anthropic-version` -> Anthropic format
+        if (req.header('x-api-key') && req.header('anthropic-version')) {
           const items = modelNames.map((id) => ({
             id,
-            created_at: '2021-07-20T12:00:00Z',
+            created_at: '2021-07-20T10:40:00Z',
             display_name: id,
             type: 'model',
           }));
@@ -88,7 +133,16 @@ export function createRelayModelsRouter(deps: {
           return;
         }
 
-        // OpenAI `/v1/models` & `/v1beta/openai/models` envelope
+        // 2) `x-goog-api-key` or `?key=` -> Gemini format
+        if (
+          req.header('x-goog-api-key') ||
+          (typeof req.query.key === 'string' && req.query.key !== '')
+        ) {
+          sendGeminiModelsResponse(res, modelNames);
+          return;
+        }
+
+        // 3) Default -> OpenAI format
         res.status(200).json({
           success: true,
           object: 'list',
@@ -97,6 +151,7 @@ export function createRelayModelsRouter(deps: {
             object: 'model',
             created: 1626777600,
             owned_by: 'custom',
+            supported_endpoint_types: ['openai'],
           })),
         });
       } catch (error) {
@@ -120,6 +175,17 @@ export function createRelayModelsRouter(deps: {
         });
         return;
       }
+
+      if (req.header('x-api-key') && req.header('anthropic-version')) {
+        res.status(200).json({
+          id: targetModel,
+          created_at: '2021-07-20T10:40:00Z',
+          display_name: targetModel,
+          type: 'model',
+        });
+        return;
+      }
+
       res.status(200).json({
         id: targetModel,
         object: 'model',

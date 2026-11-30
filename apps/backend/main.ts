@@ -99,6 +99,10 @@ import {MetadataService} from './services/channel_service/service/metadata_servi
 import {createChannelRouter} from './services/channel_service/transport/http/channel_controller.js';
 import {createMetadataRouter} from './services/channel_service/transport/http/metadata_controller.js';
 import {createRelayModelsRouter} from './services/channel_service/transport/http/relay_models_controller.js';
+import {LogService} from './services/relay_service/service/log_service.js';
+import {RelayService} from './services/relay_service/service/relay_service.js';
+import {createLogRouter} from './services/relay_service/transport/http/log_controller.js';
+import {createRelayRouter} from './services/relay_service/transport/http/relay_controller.js';
 import {TokenCacheManager} from './services/token_service/service/token_cache_service.js';
 import {TokenService} from './services/token_service/service/token_service.js';
 import {
@@ -110,6 +114,7 @@ import {
 export interface AppDependencies {
   config: AppConfig;
   db: DatabaseClient;
+  logDb?: DatabaseClient;
   optionCenter: OptionCenter;
   setupManager: SetupManager;
   valkeyClient?: ValkeyClientLike;
@@ -267,6 +272,29 @@ export function createApp(deps: AppDependencies): CreatedApp {
     nowSeconds,
   });
 
+  const logDb = deps.logDb ?? db;
+  const logService = new LogService({
+    primaryDb: db,
+    logDb,
+    optionCenter,
+    channelCache,
+    errorLogEnabled: config.errorLogEnabled,
+    nowSeconds,
+  });
+
+  const relayService = new RelayService({
+    db,
+    config,
+    optionCenter,
+    channelCache,
+    tokenCache,
+    authCache,
+    logService,
+    affinityResolver: deps.affinityResolver,
+    fetchFn: deps.fetchFn,
+    onLog: deps.writeLogLine,
+  });
+
   const tokenAuthDeps: TokenAuthMiddlewareDeps = {
     tokenCache,
     authCache,
@@ -411,9 +439,16 @@ export function createApp(deps: AppDependencies): CreatedApp {
   apiRouter.use(
     createTokenRouter({
       tokenService,
+      logService,
       resolveActor,
       rateLimiters,
       tokenAuthDeps,
+    }),
+  );
+  apiRouter.use(
+    createLogRouter({
+      logService,
+      resolveActor,
     }),
   );
   apiRouter.use(
@@ -473,6 +508,15 @@ export function createApp(deps: AppDependencies): CreatedApp {
   if (deps.extraRelayRouter) {
     relayGroupRouter.use(deps.extraRelayRouter);
   }
+  relayGroupRouter.use(
+    createRelayRouter({
+      authCache,
+      relayService,
+      tokenAuthMiddleware,
+      distributeMiddleware,
+      resolveActor,
+    }),
+  );
   relayGroupRouter.use((req, res) => {
     sendRelayNotFound(req, res);
   });
@@ -640,6 +684,9 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       await ensureUserQuotaColumnsBigInt(dbConnections.primaryDb);
     }
     await runDatabaseMigrations(dbConnections.primaryDb, config.isMasterNode);
+    if (dbConnections.hasSeparateLogDb) {
+      await runDatabaseMigrations(dbConnections.logDb, config.isMasterNode);
+    }
 
     if (config.valkeyUrl !== '') {
       valkeyClient = await createValkeyClient(
@@ -716,6 +763,7 @@ export async function runMain(argv: readonly string[]): Promise<number> {
     const createdApp = createApp({
       config,
       db: dbConnections.primaryDb,
+      logDb: dbConnections.logDb,
       optionCenter,
       setupManager,
       valkeyClient,

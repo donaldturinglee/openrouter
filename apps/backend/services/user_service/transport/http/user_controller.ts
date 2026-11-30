@@ -390,8 +390,16 @@ export function createUserAndSessionRouter(deps: {
     '/user/self/groups',
     disableCacheMiddleware,
     userAuth,
-    (_req, res) => {
-      sendApiSuccess(res, deps.userService.resolveConfiguredGroups());
+    async (req, res, next) => {
+      try {
+        const actor = getRequestContext(req).actor!;
+        const groups = await deps.userService.resolveUserSelfGroups(
+          actor.userId,
+        );
+        sendApiSuccess(res, groups);
+      } catch (error) {
+        next(error);
+      }
     },
   );
 

@@ -2356,7 +2356,10 @@ export class ChannelService {
         headers,
         body: JSON.stringify(body),
       });
-      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
+      const elapsedMs = Math.max(
+        1,
+        Math.trunc(performance.now() - startedAt + 0.5),
+      );
       const now = this.nowSeconds();
       await updateChannelById(this.db, channel.id, {
         testTime: now,
@@ -2364,12 +2367,41 @@ export class ChannelService {
       });
 
       if (!resp.ok) {
+        const autoDisableOn = this.optionCenter.getBool(
+          'AutomaticDisableChannelEnabled',
+          false,
+        );
+        if (
+          autoDisableOn &&
+          (channel.autoBan ?? 1) === 1 &&
+          resp.status === 401
+        ) {
+          await this.channelCache.updateChannelOrKeyStatus({
+            channelId: channel.id,
+            usingKey: channel.channelInfo.is_multi_key ? firstKey : '',
+            status: CHANNEL_STATUS_AUTO_DISABLED,
+            reason: `Upstream returned HTTP ${resp.status}`,
+          });
+        }
         return {
           success: false,
           message: `Upstream returned HTTP ${resp.status}`,
           time: elapsedMs / 1000,
           model: targetModel,
         };
+      }
+
+      const autoEnableOn = this.optionCenter.getBool(
+        'AutomaticEnableChannelEnabled',
+        false,
+      );
+      if (autoEnableOn && channel.status === CHANNEL_STATUS_AUTO_DISABLED) {
+        await this.channelCache.updateChannelOrKeyStatus({
+          channelId: channel.id,
+          usingKey: channel.channelInfo.is_multi_key ? firstKey : '',
+          status: CHANNEL_STATUS_ENABLED,
+          reason: '',
+        });
       }
       return {
         success: true,
@@ -2378,7 +2410,10 @@ export class ChannelService {
         model: targetModel,
       };
     } catch (err) {
-      const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
+      const elapsedMs = Math.max(
+        1,
+        Math.trunc(performance.now() - startedAt + 0.5),
+      );
       const safeMsg = scrubSecretFromErrorMessage(
         err instanceof Error ? err.message : String(err),
         channel.key,

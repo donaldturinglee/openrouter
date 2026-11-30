@@ -298,6 +298,10 @@ export function buildRoutes(): RouteObject[] {
           path: '/models',
           loader: buildAliasRedirectLoader('/models/metadata'),
         },
+        {
+          path: '/usage-logs',
+          loader: buildAliasRedirectLoader('/usage-logs/common'),
+        },
         ...rootRoutes.map(({path, component}): RouteObject => ({
           path,
           Component: component,

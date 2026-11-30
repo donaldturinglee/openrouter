@@ -581,8 +581,8 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .set('x-api-key', 'sk-invalidxapikey')
       .set('x-goog-api-key', rootSk)
       .expect(200);
-    expect(modelsPrecedenceRes.body.object).toBe('list');
-    expect(Array.isArray(modelsPrecedenceRes.body.data)).toBe(true);
+    expect(Array.isArray(modelsPrecedenceRes.body.models)).toBe(true);
+    expect(modelsPrecedenceRes.body.nextPageToken).toBeNull();
 
     // 7. `/dashboard/billing/{subscription,usage}` & `/v1/dashboard/billing/{subscription,usage}` & `/api/usage/token/`
     const subRes1 = await request(app)

@@ -17,6 +17,8 @@
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
+    "@openrouter/relaykit": "*",
+    "@openrouter/tokenkit": "*",
     "bcrypt": "^6.0.0",
     "cors": "^2.8.6",
     "drizzle-orm": "^0.45.4",

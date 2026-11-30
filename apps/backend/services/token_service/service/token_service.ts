@@ -617,12 +617,35 @@ export class TokenService {
     return deleted.length;
   }
 
-  /** `GET /api/user/models` — lists distinct enabled models across the caller's usable groups. */
-  async listUserAvailableModels(actor: AuthenticatedActor): Promise<string[]> {
+  /** `GET /api/user/models` — lists distinct enabled models across the caller's usable groups (`?group=` optional). */
+  async listUserAvailableModels(
+    actor: AuthenticatedActor,
+    groupFilter?: string,
+  ): Promise<string[]> {
     const userGroup = await this.resolveActorUserGroup(actor);
     const usable = getUserUsableGroups(this.optionCenter, userGroup);
-    const concreteGroups = Object.keys(usable).filter((g) => g !== 'auto');
-    return listDistinctEnabledModels(this.db, concreteGroups);
+    const trimmedGroup = (groupFilter ?? '').trim();
+
+    if (trimmedGroup === '') {
+      const concreteGroups = Object.keys(usable).filter((g) => g !== 'auto');
+      return listDistinctEnabledModels(this.db, concreteGroups);
+    }
+
+    if (trimmedGroup === 'auto') {
+      if (!Object.prototype.hasOwnProperty.call(usable, 'auto')) {
+        return [];
+      }
+      const autoGroups = getUserAutoGroups(this.optionCenter, userGroup);
+      return listDistinctEnabledModels(this.db, autoGroups);
+    }
+
+    if (
+      !Object.prototype.hasOwnProperty.call(usable, trimmedGroup) &&
+      trimmedGroup !== userGroup
+    ) {
+      return [];
+    }
+    return listDistinctEnabledModels(this.db, [trimmedGroup]);
   }
 
   /**

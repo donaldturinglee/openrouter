@@ -18,6 +18,7 @@ import {
 import {ResponseError} from '../../../../framework/web/error_handler.js';
 import type {RateLimiterSuite} from '../../../../framework/web/rate_limit.js';
 import {getRequestContext} from '../../../../framework/web/request_context.js';
+import type {LogService} from '../../../relay_service/service/log_service.js';
 import type {
   TokenService,
   UpsertTokenRequestDto,
@@ -34,6 +35,7 @@ function parsePositiveInt(raw: unknown, fallback: number): number {
 /** Creates the console `/api/token/*`, `/api/usage/token/`, `/api/log/token`, and `/api/user/models` router. */
 export function createTokenRouter(deps: {
   tokenService: TokenService;
+  logService?: LogService;
   resolveActor: RequestActorResolver;
   rateLimiters: RateLimiterSuite;
   tokenAuthDeps: TokenAuthMiddlewareDeps;
@@ -77,15 +79,30 @@ export function createTokenRouter(deps: {
     },
   );
 
-  router.get('/log/token', tokenAuthReadOnly, (_req, res) => {
-    sendApiSuccess(res, []);
+  router.get('/log/token', tokenAuthReadOnly, async (req, res, next) => {
+    try {
+      const relayAuth = getRequestContext(req).relayAuth;
+      if (!relayAuth || !deps.logService) {
+        sendApiSuccess(res, []);
+        return;
+      }
+      const items = await deps.logService.listTokenLogs(relayAuth.token.id);
+      sendApiSuccess(res, items);
+    } catch (error) {
+      next(error);
+    }
   });
 
   // Console user model list (`GET /api/user/models`)
   router.get('/user/models', userAuth, async (req, res, next) => {
     try {
       const actor = getRequestContext(req).actor!;
-      const models = await deps.tokenService.listUserAvailableModels(actor);
+      const groupFilter =
+        typeof req.query.group === 'string' ? req.query.group : undefined;
+      const models = await deps.tokenService.listUserAvailableModels(
+        actor,
+        groupFilter,
+      );
       sendApiSuccess(res, models);
     } catch (error) {
       next(error);

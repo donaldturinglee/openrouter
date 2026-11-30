@@ -1421,4 +1421,40 @@ export class UserService {
     }
     return result;
   }
+
+  /** Resolves groups usable by `actor` (`GET /api/user/self/groups`), including `"auto"` when configured. */
+  async resolveUserSelfGroups(
+    userId: number,
+  ): Promise<Record<string, {ratio: number | 'auto'; desc: string}>> {
+    const allConfigured = this.resolveConfiguredGroups();
+    const userRow = await findUserById(this.db, userId);
+    const userGroup = userRow?.group || 'default';
+
+    let autoGroups: string[] = ['default'];
+    try {
+      const parsed = JSON.parse(this.optionCenter.get('AutoGroups')) as unknown;
+      if (Array.isArray(parsed)) {
+        autoGroups = parsed.filter(
+          (g): g is string => typeof g === 'string' && g.trim() !== '',
+        );
+      }
+    } catch {
+      // Keep default
+    }
+
+    const out: Record<string, {ratio: number | 'auto'; desc: string}> = {};
+    for (const [name, info] of Object.entries(allConfigured)) {
+      out[name] = info;
+    }
+    if (!Object.prototype.hasOwnProperty.call(out, userGroup)) {
+      out[userGroup] = {ratio: 1, desc: userGroup};
+    }
+    if (autoGroups.length > 0) {
+      out.auto = {
+        ratio: 'auto',
+        desc: 'Automatic cascading group fallback',
+      };
+    }
+    return out;
+  }
 }
