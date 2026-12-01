@@ -149,6 +149,14 @@ export const ERROR_CODE_CHANNEL_AWS_CLIENT_ERROR = 'channel:aws_client_error';
 export const ERROR_CODE_CHANNEL_INVALID_KEY = 'channel:invalid_key';
 export const ERROR_CODE_CHANNEL_RESPONSE_TIME_EXCEEDED =
   'channel:response_time_exceeded';
+export const ERROR_CODE_MODEL_PRICE_ERROR = 'model_price_error';
+export const ERROR_CODE_INSUFFICIENT_USER_QUOTA = 'insufficient_user_quota';
+export const ERROR_CODE_PRE_CONSUME_TOKEN_QUOTA_FAILED =
+  'pre_consume_token_quota_failed';
+export const ERROR_CODE_UPDATE_DATA_ERROR = 'update_data_error';
+export const ERROR_CODE_QUERY_DATA_ERROR = 'query_data_error';
+export const ERROR_CODE_COUNT_TOKEN_FAILED = 'count_token_failed';
+export const ERROR_CODE_VIOLATION_FEE_GROK_CSAM = 'violation_fee.grok.csam';
 
 export type ErrorCode = string;
 

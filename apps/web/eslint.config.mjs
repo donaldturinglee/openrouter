@@ -51,6 +51,7 @@ export default defineConfig(
       'vite.config.ts',
       'playwright.config.ts',
       'tests/**/*.{ts,tsx}',
+      'src/tests/**/*.{ts,tsx}',
       'e2e/**/*.ts',
     ],
     languageOptions: {

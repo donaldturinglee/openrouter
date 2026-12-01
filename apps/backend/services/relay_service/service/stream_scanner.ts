@@ -535,7 +535,15 @@ export async function runStreamScannerHandler(
     } else if (pingFailed) {
       status.endReason = StreamEndReason.PingFail;
       status.responseOutcome = 'failed';
-    } else if (clientDisconnected) {
+    } else if (
+      clientDisconnected ||
+      res.destroyed ||
+      res.writableEnded ||
+      (err instanceof Error &&
+        (err.message === 'response stream already closed' ||
+          (err as NodeJS.ErrnoException).code === 'ECONNRESET' ||
+          (err as NodeJS.ErrnoException).code === 'EPIPE'))
+    ) {
       status.endReason = StreamEndReason.ClientGone;
       status.responseOutcome = 'cancelled';
     } else if (status.endReason === StreamEndReason.None) {

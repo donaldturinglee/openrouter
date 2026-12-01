@@ -109,6 +109,13 @@ import {
   createBillingCompatHandlers,
   createTokenRouter,
 } from './services/token_service/transport/http/token_controller.js';
+import {setQuotaSysErrorLogger} from './services/billing_service/domain/quota_math.js';
+import {QuotaAccountingStore} from './services/billing_service/repository/quota_reserve_repository.js';
+import {BatchUpdateManager} from './services/billing_service/service/batch_update_service.js';
+import type {SubscriptionProviderHooks} from './services/billing_service/service/billing_session.js';
+import {UserNotificationService} from './services/billing_service/service/notification_service.js';
+import {PricingCatalogService} from './services/billing_service/service/pricing_catalog_service.js';
+import {createPricingRouter} from './services/billing_service/transport/http/pricing_controller.js';
 
 /** Dependencies wired into `createApp` for production bootstrap and isolated integration tests. */
 export interface AppDependencies {
@@ -136,6 +143,7 @@ export interface AppDependencies {
   silentAccessLogs?: boolean;
   writeLogLine?: (line: string) => void;
   extraRelayRouter?: Router;
+  subscriptionHooks?: SubscriptionProviderHooks;
 }
 
 /** Constructed Express application alongside its active-connection tracker and disposable resources. */
@@ -146,6 +154,10 @@ export interface CreatedApp {
   readonly authSession: AuthSessionService;
   readonly tokenCache: TokenCacheManager;
   readonly channelCache: ChannelCacheManager;
+  readonly batchUpdateManager: BatchUpdateManager;
+  readonly quotaStore: QuotaAccountingStore;
+  readonly notificationService: UserNotificationService;
+  readonly pricingService: PricingCatalogService;
   readonly tokenAuthMiddleware: RequestHandler;
   readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
@@ -273,6 +285,49 @@ export function createApp(deps: AppDependencies): CreatedApp {
   });
 
   const logDb = deps.logDb ?? db;
+  if (deps.writeLogLine) {
+    setQuotaSysErrorLogger((line) => deps.writeLogLine?.(`[SYS_ERR] ${line}`));
+  }
+
+  const batchUpdateManager = new BatchUpdateManager({
+    db,
+    enabled: config.batchUpdateEnabled,
+    intervalSeconds: config.batchUpdateIntervalSeconds,
+    nowSeconds,
+    onLog: deps.writeLogLine,
+  });
+  if (config.batchUpdateEnabled) {
+    batchUpdateManager.start();
+  }
+
+  const quotaStore = new QuotaAccountingStore({
+    db,
+    valkey: deps.valkeyClient,
+    cryptoSecret: config.cryptoSecret,
+    authCache,
+    tokenCache,
+    batchUpdateManager,
+    nowSeconds,
+    onLog: deps.writeLogLine,
+  });
+
+  const notificationService = new UserNotificationService({
+    db,
+    optionCenter,
+    emailService,
+    valkey: deps.valkeyClient,
+    fetchFn: deps.fetchFn,
+    nowMs,
+    onLog: deps.writeLogLine,
+  });
+
+  const pricingService = new PricingCatalogService({
+    db,
+    optionCenter,
+    nowMs,
+    onLog: deps.writeLogLine,
+  });
+
   const logService = new LogService({
     primaryDb: db,
     logDb,
@@ -280,6 +335,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     channelCache,
     errorLogEnabled: config.errorLogEnabled,
     nowSeconds,
+    onLog: deps.writeLogLine,
   });
 
   const relayService = new RelayService({
@@ -290,6 +346,9 @@ export function createApp(deps: AppDependencies): CreatedApp {
     tokenCache,
     authCache,
     logService,
+    quotaStore,
+    notificationService,
+    subscriptionHooks: deps.subscriptionHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
     onLog: deps.writeLogLine,
@@ -423,6 +482,28 @@ export function createApp(deps: AppDependencies): CreatedApp {
       resolveActor,
     }),
   );
+  apiRouter.use(
+    createPricingRouter({
+      pricingService,
+      authCache,
+      resolveActor,
+    }),
+  );
+  apiRouter.use((req, res, next) => {
+    if (
+      (req.method === 'POST' || req.method === 'DELETE') &&
+      (req.path.startsWith('/channel') ||
+        req.path.startsWith('/models') ||
+        req.path.startsWith('/vendors'))
+    ) {
+      res.once('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          pricingService.invalidateCaches();
+        }
+      });
+    }
+    next();
+  });
   apiRouter.use(
     createUserAndSessionRouter({
       userService,
@@ -560,10 +641,15 @@ export function createApp(deps: AppDependencies): CreatedApp {
     authSession,
     tokenCache,
     channelCache,
+    batchUpdateManager,
+    quotaStore,
+    notificationService,
+    pricingService,
     tokenAuthMiddleware,
     distributeMiddleware,
     rateLimiters,
     dispose() {
+      batchUpdateManager.stopTimer();
       rateLimiters.dispose();
       channelCache.dispose();
       ownedCodeCache?.dispose();
@@ -582,6 +668,7 @@ export interface GracefulShutdownOptions {
   shutdownTimeoutSeconds: number;
   optionCenter: OptionCenter;
   valkeyClient?: ValkeyClientLike;
+  batchUpdateManager?: BatchUpdateManager;
   closeDatabases: () => Promise<void>;
   saveQuotaData?: () => Promise<void>;
   writeLogLine?: (line: string) => void;
@@ -619,6 +706,10 @@ export async function gracefulShutdown(
       resolve();
     });
   });
+
+  if (options.batchUpdateManager) {
+    await options.batchUpdateManager.dispose();
+  }
 
   if (options.optionCenter.getBool('DataExportEnabled')) {
     const flushFn = options.saveQuotaData ?? saveQuotaDataCache;
@@ -804,6 +895,7 @@ export async function runMain(argv: readonly string[]): Promise<number> {
             shutdownTimeoutSeconds: config.shutdownTimeoutSeconds,
             optionCenter,
             valkeyClient,
+            batchUpdateManager: createdApp.batchUpdateManager,
             closeDatabases: () => dbConnections.close(),
             writeLogLine: (line) => fileLogger.writeLine(line),
           });

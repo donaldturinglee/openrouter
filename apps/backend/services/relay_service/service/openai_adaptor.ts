@@ -779,6 +779,20 @@ export class OpenAIAdaptor implements ChannelAdaptor {
       mergeUsageNonZero(usage, textResp.usage);
     }
 
+    if (Array.isArray(textResp.choices)) {
+      for (const ch of textResp.choices) {
+        const msgObj = ch?.message as
+          {tool_calls?: Array<{function?: {name?: unknown}}>} | undefined;
+        if (Array.isArray(msgObj?.tool_calls)) {
+          for (const tc of msgObj.tool_calls) {
+            if (typeof tc?.function?.name === 'string' && tc.function.name) {
+              info.countBillableToolCall('function_call', tc.function.name);
+            }
+          }
+        }
+      }
+    }
+
     // Extract llama.cpp `timings.cache_n` on OpenAI channel when `cached_tokens` is unset
     if (
       meta.channelType === ChannelType.OpenAI &&
@@ -863,6 +877,7 @@ export class OpenAIAdaptor implements ChannelAdaptor {
     let secondLastStreamData: string | null = null;
     let accumulatedText = '';
     let maxToolCount = 0;
+    const countedStreamTools = new Set<string>();
     let lastChunkId = `chatcmpl-${info.requestId || 'stream'}`;
     let lastChunkModel = meta.upstreamModelName;
     let lastChunkCreated = Math.floor(Date.now() / 1000);
@@ -951,6 +966,11 @@ export class OpenAIAdaptor implements ChannelAdaptor {
             for (const tc of delta.tool_calls) {
               if (tc?.function?.name) {
                 accumulatedText += tc.function.name;
+                const dedupKey = `${ch.index ?? 0}:${tc.index ?? 0}`;
+                if (!countedStreamTools.has(dedupKey)) {
+                  countedStreamTools.add(dedupKey);
+                  info.countBillableToolCall('function_call', tc.function.name);
+                }
               }
               if (tc?.function?.arguments) {
                 accumulatedText += tc.function.arguments;

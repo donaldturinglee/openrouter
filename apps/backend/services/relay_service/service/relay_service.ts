@@ -1,8 +1,8 @@
 import type {Request, Response} from 'express';
-import {eq, sql} from 'drizzle-orm';
 import {
   ERROR_CODE_CHANNEL_MODEL_MAPPED_ERROR,
   ERROR_CODE_CHANNEL_NO_AVAILABLE_KEY,
+  ERROR_CODE_COUNT_TOKEN_FAILED,
   ERROR_CODE_GET_CHANNEL_FAILED,
   ERROR_CODE_INVALID_REQUEST,
   NewApiError,
@@ -33,10 +33,35 @@ import {
   updateRequestContext,
 } from '../../../framework/web/request_context.js';
 import type {AppConfig} from '../../../infrastructure/configuration/application.js';
+import type {QuotaAccountingStore} from '../../billing_service/repository/quota_reserve_repository.js';
+import {
+  preConsumeBilling,
+  settleBilling,
+  type BillingSessionDeps,
+  type SubscriptionProviderHooks,
+} from '../../billing_service/service/billing_session.js';
+import {
+  NotifyType,
+  type UserNotificationService,
+} from '../../billing_service/service/notification_service.js';
+import {
+  prepareModelPricing,
+  recalculateTieredQuotaForGroup,
+  resolveGroupRatioInfo,
+} from '../../billing_service/service/pricing_engine.js';
+import {validateRequestBillingMultipliers} from '../../billing_service/service/request_validation.js';
+import {calculateTextQuotaSummary} from '../../billing_service/service/text_quota_service.js';
+import {
+  TOOL_PRICE_OPTION_KEY,
+  buildToolPriceIndex,
+} from '../../billing_service/service/tool_pricing.js';
+import {
+  chargeViolationFeeIfNeeded,
+  normalizeViolationFeeError,
+} from '../../billing_service/service/violation_fee_service.js';
 import {
   CHANNEL_STATUS_AUTO_DISABLED,
   CHANNEL_STATUS_ENABLED,
-  channels,
 } from '../../channel_service/domain/channel.js';
 import {findChannelById} from '../../channel_service/repository/channel_repository.js';
 import type {ChannelCacheManager} from '../../channel_service/service/channel_cache_service.js';
@@ -45,16 +70,8 @@ import {
   selectChannelForRequest,
   type ChannelAffinityResolver,
 } from '../../channel_service/service/channel_select_service.js';
-import {
-  DEFAULT_MODEL_PRICE,
-  DEFAULT_MODEL_RATIO,
-  formatMatchingModelName,
-  resolveCompletionRatioInfo,
-} from '../../system_service/service/default_ratios.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
-import {tokens} from '../../token_service/domain/token.js';
 import type {TokenCacheManager} from '../../token_service/service/token_cache_service.js';
-import {users} from '../../user_service/domain/user.js';
 import type {AuthCacheManager} from '../../user_service/service/auth_cache_service.js';
 import {
   RelayMode,
@@ -81,36 +98,6 @@ import {
 } from './stream_scanner.js';
 import {estimateRequestToken} from './token_counter_service.js';
 
-const MAX_INT32 = 2_147_483_647;
-const MAX_BOUNDED_REQUEST_TOKENS = Math.floor(MAX_INT32 / 2);
-
-/** Rounds half away from zero (`Math.round` is forbidden per Cross-Phase Rule 2). */
-function roundHalfAwayFromZeroClampedInt32(value: number): number {
-  if (!Number.isFinite(value) || value === 0) {
-    return 0;
-  }
-  const rounded = value > 0 ? Math.floor(value + 0.5) : Math.ceil(value - 0.5);
-  return Math.max(-2_147_483_648, Math.min(MAX_INT32, rounded));
-}
-
-function parseJsonOptionRecord(raw: string): Record<string, number> {
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const out: Record<string, number> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          out[k] = v;
-        }
-      }
-      return out;
-    }
-  } catch {
-    // Ignore malformed option map
-  }
-  return {};
-}
-
 export interface RelayServiceDeps {
   readonly db: DatabaseClient;
   readonly config: AppConfig;
@@ -119,6 +106,9 @@ export interface RelayServiceDeps {
   readonly tokenCache: TokenCacheManager;
   readonly authCache: AuthCacheManager;
   readonly logService: LogService;
+  readonly quotaStore: QuotaAccountingStore;
+  readonly notificationService?: UserNotificationService;
+  readonly subscriptionHooks?: SubscriptionProviderHooks;
   readonly affinityResolver?: ChannelAffinityResolver;
   readonly fetchFn?: typeof fetch;
   readonly onLog?: (line: string) => void;
@@ -164,6 +154,12 @@ function parseAndValidateProtocolPayload(
       localError: true,
     });
   }
+
+  validateRequestBillingMultipliers(rawJson as Record<string, unknown>, {
+    isImageRequest:
+      relayMode === RelayMode.ImagesGenerations ||
+      relayMode === RelayMode.ImagesEdits,
+  });
 
   if (relayMode === RelayMode.Embeddings) {
     const embReq = rawJson as EmbeddingRequest;
@@ -300,34 +296,6 @@ function parseAndValidateProtocolPayload(
     oaiReq.stream = false;
   }
 
-  // Bound request token multipliers (`ROADMAP.md` Cross-Phase Rule 2)
-  for (const fieldName of [
-    'max_tokens',
-    'max_completion_tokens',
-    'min_tokens',
-  ] as const) {
-    const val = oaiReq[fieldName];
-    if (val !== undefined && val !== null) {
-      if (
-        typeof val !== 'number' ||
-        !Number.isFinite(val) ||
-        val < 0 ||
-        val > MAX_BOUNDED_REQUEST_TOKENS
-      ) {
-        throw new NewApiError(
-          `${fieldName} must be between 0 and ${MAX_BOUNDED_REQUEST_TOKENS}`,
-          {
-            statusCode: 400,
-            errorType: 'invalid_request_error',
-            errorCode: ERROR_CODE_INVALID_REQUEST,
-            skipRetry: true,
-            localError: true,
-          },
-        );
-      }
-    }
-  }
-
   if (oaiReq.web_search_options) {
     const sz = oaiReq.web_search_options.search_context_size ?? '';
     if (sz === '') {
@@ -397,88 +365,13 @@ export class RelayService {
     });
   }
 
-  private computeBasicQuota(
-    modelName: string,
-    usingGroup: string,
-    usage: Usage,
-  ): {
-    quota: number;
-    modelRatio: number;
-    groupRatio: number;
-    completionRatio: number;
-    modelPrice: number;
-  } {
-    const quotaPerUnit = Math.max(
-      1,
-      this.deps.optionCenter.getInt('QuotaPerUnit', 500_000),
-    );
-    const groupRatios = parseJsonOptionRecord(
-      this.deps.optionCenter.get('GroupRatio'),
-    );
-    const groupRatio = groupRatios[usingGroup] ?? 1;
-
-    const customPrices = parseJsonOptionRecord(
-      this.deps.optionCenter.get('ModelPrice'),
-    );
-    const matchName = formatMatchingModelName(modelName);
-    const fixedPrice =
-      customPrices[modelName] ??
-      customPrices[matchName] ??
-      DEFAULT_MODEL_PRICE[modelName] ??
-      DEFAULT_MODEL_PRICE[matchName];
-
-    if (fixedPrice !== undefined && fixedPrice >= 0) {
-      const quota = roundHalfAwayFromZeroClampedInt32(
-        fixedPrice * quotaPerUnit * groupRatio,
-      );
-      return {
-        quota: Math.max(0, quota),
-        modelRatio: 1,
-        groupRatio,
-        completionRatio: 1,
-        modelPrice: fixedPrice,
-      };
-    }
-
-    const customRatios = parseJsonOptionRecord(
-      this.deps.optionCenter.get('ModelRatio'),
-    );
-    const modelRatio =
-      customRatios[modelName] ??
-      customRatios[matchName] ??
-      DEFAULT_MODEL_RATIO[modelName] ??
-      DEFAULT_MODEL_RATIO[matchName] ??
-      1;
-
-    const customCompRatios = parseJsonOptionRecord(
-      this.deps.optionCenter.get('CompletionRatio'),
-    );
-    const compInfo = resolveCompletionRatioInfo(
-      modelName,
-      customCompRatios[modelName] ?? customCompRatios[matchName],
-    );
-    const completionRatio = compInfo.ratio;
-
-    const weightedTokens =
-      usage.prompt_tokens + usage.completion_tokens * completionRatio;
-    const rawQuota =
-      (weightedTokens / 500_000) * quotaPerUnit * modelRatio * groupRatio;
-    let quota = roundHalfAwayFromZeroClampedInt32(rawQuota);
-    if (
-      quota === 0 &&
-      modelRatio > 0 &&
-      groupRatio > 0 &&
-      (usage.prompt_tokens > 0 || usage.completion_tokens > 0)
-    ) {
-      quota = 1;
-    }
-
+  private getBillingSessionDeps(): BillingSessionDeps {
     return {
-      quota: Math.max(0, quota),
-      modelRatio,
-      groupRatio,
-      completionRatio,
-      modelPrice: -1,
+      store: this.deps.quotaStore,
+      optionCenter: this.deps.optionCenter,
+      notificationService: this.deps.notificationService,
+      subscriptionHooks: this.deps.subscriptionHooks,
+      onLog: this.deps.onLog,
     };
   }
 
@@ -488,86 +381,59 @@ export class RelayService {
     usage: Usage,
     upstreamRequestId: string | undefined,
   ): Promise<void> {
-    const pricing = this.computeBasicQuota(
-      info.originModelName,
-      info.usingGroup,
+    const summary = calculateTextQuotaSummary({
+      billingModelName: info.getBillingModelName(),
+      priceData: info.priceData,
+      tieredSnapshot: info.tieredSnapshot,
       usage,
+      estimatePromptTokens: info.getEstimatePromptTokens(),
+      finalRequestRelayFormat:
+        info.requestConversionChain.at(-1) ?? info.relayFormat,
+      channelType: info.channelMeta?.channelType ?? 0,
+      isResponsesMode: info.relayMode === RelayMode.Responses,
+      builtInToolCounts: info.builtInToolCounts,
+      optionCenter: this.deps.optionCenter,
+      onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
+      onWarn: (msg) =>
+        this.deps.onLog?.(`[WARN] [request_id=${info.requestId}] ${msg}`),
+    });
+
+    info.noteQuotaClamp(summary.firstClamp);
+
+    await this.deps.quotaStore.updateUserUsedQuotaAndRequestCount(
+      info.userId,
+      summary.quota,
     );
-    const quotaDelta = pricing.quota;
-
-    if (quotaDelta > 0) {
-      await this.deps.db
-        .update(users)
-        .set({
-          quota: sql`GREATEST(0, ${users.quota} - ${quotaDelta})`,
-          usedQuota: sql`${users.usedQuota} + ${quotaDelta}`,
-          requestCount: sql`${users.requestCount} + 1`,
-        })
-        .where(eq(users.id, info.userId));
-
-      await this.deps.db
-        .update(channels)
-        .set({
-          usedQuota: sql`${channels.usedQuota} + ${quotaDelta}`,
-        })
-        .where(eq(channels.id, channelId));
-
-      if (!info.isPlayground && info.tokenId > 0) {
-        const nowSec = Math.floor(Date.now() / 1000);
-        if (info.tokenUnlimited) {
-          await this.deps.db
-            .update(tokens)
-            .set({
-              usedQuota: sql`${tokens.usedQuota} + ${quotaDelta}`,
-              accessedTime: nowSec,
-            })
-            .where(eq(tokens.id, info.tokenId));
-        } else {
-          await this.deps.db
-            .update(tokens)
-            .set({
-              remainQuota: sql`GREATEST(0, ${tokens.remainQuota} - ${quotaDelta})`,
-              usedQuota: sql`${tokens.usedQuota} + ${quotaDelta}`,
-              accessedTime: nowSec,
-            })
-            .where(eq(tokens.id, info.tokenId));
-        }
-        if (info.tokenKey) {
-          await this.deps.tokenCache
-            .applyTokenQuotaDelta(
-              info.tokenKey,
-              info.tokenUnlimited ? 0 : -quotaDelta,
-              quotaDelta,
-              nowSec,
-            )
-            .catch(() => undefined);
-        }
-      }
-    } else {
-      await this.deps.db
-        .update(users)
-        .set({
-          requestCount: sql`${users.requestCount} + 1`,
-        })
-        .where(eq(users.id, info.userId));
+    if (summary.quota > 0) {
+      await this.deps.quotaStore.updateChannelUsedQuota(
+        channelId,
+        summary.quota,
+      );
     }
 
+    await settleBilling(info, summary.quota, this.getBillingSessionDeps());
+
     const useTimeSeconds = Math.floor((Date.now() - info.startTimeMs) / 1000);
-    const cachedTokens = usage.prompt_tokens_details?.cached_tokens ?? 0;
+    const userGroupRatio = info.priceData.groupRatioInfo.hasSpecialRatio
+      ? info.priceData.groupRatioInfo.groupSpecialRatio
+      : -1;
 
     await this.deps.logService.recordConsumeLog({
       info,
       channelId,
-      promptTokens: usage.prompt_tokens,
-      completionTokens: usage.completion_tokens,
-      quota: quotaDelta,
+      promptTokens: summary.promptTokens,
+      completionTokens: summary.completionTokens,
+      quota: summary.quota,
       useTimeSeconds,
       upstreamRequestId,
-      modelRatio: pricing.modelRatio,
-      groupRatio: pricing.groupRatio,
-      completionRatio: pricing.completionRatio,
-      cacheTokens: cachedTokens,
-      modelPrice: pricing.modelPrice,
+      modelRatio: summary.modelRatio,
+      groupRatio: summary.groupRatio,
+      completionRatio: summary.completionRatio,
+      cacheTokens: summary.cacheTokens,
+      cacheRatio: summary.cacheRatio,
+      modelPrice: summary.modelPrice,
+      userGroupRatio,
+      quotaSummary: summary,
     });
   }
 
@@ -599,6 +465,12 @@ export class RelayService {
         status: CHANNEL_STATUS_ENABLED,
         reason: '',
       });
+      void this.deps.notificationService
+        ?.notifyChannelWatchers(NotifyType.ChannelUpdate, () => ({
+          subject: `Channel #${channelId} automatically enabled`,
+          content: `Channel #${channelId} has recovered and been automatically re-enabled.`,
+        }))
+        .catch(() => undefined);
     }
   }
 
@@ -640,6 +512,15 @@ export class RelayService {
           status: CHANNEL_STATUS_AUTO_DISABLED,
           reason: maskedReason,
         })
+        .then(() =>
+          this.deps.notificationService?.notifyChannelWatchers(
+            NotifyType.ChannelUpdate,
+            () => ({
+              subject: `Channel #${selected.channelId} (${selected.channelName}) disabled`,
+              content: `Channel #${selected.channelId} (${selected.channelName}) was automatically disabled: ${maskedReason}`,
+            }),
+          ),
+        )
         .catch((disableErr) => {
           this.deps.onLog?.(
             `[CHANNEL_DISABLE_ERR] channel #${selected.channelId}: ${disableErr instanceof Error ? disableErr.message : String(disableErr)}`,
@@ -753,6 +634,13 @@ export class RelayService {
     });
     info.isStream = parsedProtocol.isStream;
     info.reasoningEffort = parsedProtocol.reasoningEffort;
+    info.userEmail = relayAuth.user.email;
+    info.userSetting = relayAuth.user.parsedSetting;
+    info.userQuota = relayAuth.user.quota;
+    info.tokenRemainQuota = isPlayground ? 0 : relayAuth.token.remainQuota;
+    info.activeToolPriceIndex = buildToolPriceIndex(
+      this.deps.optionCenter.get(TOOL_PRICE_OPTION_KEY),
+    );
 
     try {
       info.estimatePromptTokens = await estimateRequestToken(
@@ -775,7 +663,54 @@ export class RelayService {
         err instanceof Error
           ? err.message
           : 'Failed to estimate request tokens';
-      sendOpenAiError(res, 400, msg, ERROR_CODE_INVALID_REQUEST);
+      sendOpenAiError(res, 400, msg, ERROR_CODE_COUNT_TOKEN_FAILED);
+      return;
+    }
+
+    // Two-phase billing preparation & atomic pre-consumption (`prepareRequestBilling`)
+    try {
+      const prepared = prepareModelPricing({
+        originModelName: info.originModelName,
+        userGroup: info.userGroup,
+        usingGroup: info.usingGroup,
+        promptTokens: info.estimatePromptTokens,
+        relayFormat: info.relayFormat,
+        userSetting: info.userSetting,
+        tokenCountMeta: parsedProtocol.tokenCountMeta,
+        isImageRequest: info.isImageRequest,
+        imageRequestN: info.imageRequestCount,
+        optionCenter: this.deps.optionCenter,
+        onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
+      });
+      info.billingModelName = prepared.billingModelName;
+      info.priceData = prepared.priceData;
+      info.tieredSnapshot = prepared.tieredSnapshot;
+
+      if (!info.priceData.freeModel) {
+        await preConsumeBilling(
+          info.priceData.quotaToPreConsume,
+          info,
+          this.getBillingSessionDeps(),
+        );
+      }
+    } catch (err) {
+      const apiErr =
+        err instanceof NewApiError
+          ? err
+          : new NewApiError(err instanceof Error ? err.message : String(err), {
+              statusCode: 400,
+              errorCode: ERROR_CODE_INVALID_REQUEST,
+            });
+      const msgWithReqId = ctx.requestId
+        ? `${apiErr.message} (request id: ${ctx.requestId})`
+        : apiErr.message;
+      sendOpenAiError(
+        res,
+        apiErr.statusCode || 400,
+        msgWithReqId,
+        String(apiErr.errorCode || ''),
+        apiErr.errorType || 'new_api_error',
+      );
       return;
     }
 
@@ -842,6 +777,33 @@ export class RelayService {
           });
           if (info.isPlayground) {
             info.tokenName = `playground-${currentSelected.selectedGroup}`;
+          }
+          if (
+            currentSelected.selectedGroup &&
+            currentSelected.selectedGroup !== info.usingGroup
+          ) {
+            const nextGroupRatio = resolveGroupRatioInfo(
+              this.deps.optionCenter,
+              info.userGroup,
+              currentSelected.selectedGroup,
+            );
+            info.priceData.groupRatioInfo = nextGroupRatio;
+            if (info.tieredSnapshot) {
+              const recalc = recalculateTieredQuotaForGroup(
+                info.tieredSnapshot,
+                nextGroupRatio,
+                this.deps.optionCenter.getBool(
+                  'quota_setting.enable_free_model_pre_consume',
+                  true,
+                ),
+                (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
+              );
+              info.priceData.quotaToPreConsume = recalc.preConsumedQuota;
+              info.priceData.freeModel = recalc.freeModel;
+              if (info.billing && recalc.preConsumedQuota > 0) {
+                await info.billing.reserve(recalc.preConsumedQuota);
+              }
+            }
           }
           updateRequestContext(req, {selectedChannel: currentSelected});
         } catch (err) {
@@ -990,6 +952,8 @@ export class RelayService {
             attemptUsage,
             getRequestContext(req).upstreamRequestId,
           );
+        } else if (info.billing) {
+          await settleBilling(info, 0, this.getBillingSessionDeps());
         }
         await this.maybeAutoEnableChannel(
           currentSelected.channelId,
@@ -998,6 +962,9 @@ export class RelayService {
         );
         return;
       }
+
+      // Normalize violation-fee markers BEFORE channel disable & retry decision (`violation_fee.go:NormalizeViolationFeeError`)
+      attemptError = normalizeViolationFeeError(attemptError)!;
 
       lastError = attemptError;
       info.lastError = attemptError;
@@ -1038,11 +1005,28 @@ export class RelayService {
       info.earlyKeepAlive = null;
     }
 
-    const finalErr =
+    const finalErr = normalizeViolationFeeError(
       lastError ??
-      new NewApiError('Relay request failed', {
-        statusCode: 500,
-      });
+        new NewApiError('Relay request failed', {
+          statusCode: 500,
+        }),
+    )!;
+
+    // Refund pre-consumed reservation idempotently, then charge Grok violation fee if triggered (`refundFailedRequestBilling`)
+    if (info.billing) {
+      await info.billing.refund();
+    }
+    await chargeViolationFeeIfNeeded({
+      info,
+      channelId: currentSelected.channelId,
+      apiErr: finalErr,
+      upstreamRequestId: getRequestContext(req).upstreamRequestId,
+      optionCenter: this.deps.optionCenter,
+      store: this.deps.quotaStore,
+      logService: this.deps.logService,
+      notificationService: this.deps.notificationService,
+      onLog: this.deps.onLog,
+    });
     const maskedMessage = finalErr.maskSensitiveError([
       currentSelected.apiKey,
       currentSelected.baseUrl,

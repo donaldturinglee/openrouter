@@ -14,6 +14,12 @@ import {
   CACHE_INIT_TOKEN_LUA,
   TOKEN_QUOTA_DELTA_LUA,
 } from '../../services/token_service/service/token_cache_service.js';
+import {
+  TOKEN_QUOTA_DELTA_RESERVE_LUA,
+  TOKEN_QUOTA_RESERVE_LUA,
+  USER_QUOTA_RESERVE_LUA,
+} from '../../services/billing_service/repository/quota_reserve_repository.js';
+import {NOTIFY_LIMIT_LUA} from '../../services/billing_service/service/notification_service.js';
 
 export {PUBLISH_COMMITTED_USER_AUTH_VERSION_LUA};
 
@@ -330,6 +336,81 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
           hash.AccessedTime = String(accessedTime);
         }
         return 1;
+      }
+
+      if (script === USER_QUOTA_RESERVE_LUA) {
+        const [userKey] = keys;
+        purgeIfExpired(userKey);
+        const hash = hashes.get(userKey);
+        if (
+          !hash ||
+          Number(hash.Id ?? '0') !== Number(argv[1]) ||
+          Number(hash.CacheSchema ?? '0') !== Number(argv[2]) ||
+          hash.Quota === undefined
+        ) {
+          return -1;
+        }
+        const quota = Number(hash.Quota);
+        const amount = Number(argv[0]);
+        if (!Number.isFinite(quota) || quota < amount) {
+          return 0;
+        }
+        hash.Quota = String(quota - amount);
+        return 1;
+      }
+
+      if (script === TOKEN_QUOTA_RESERVE_LUA) {
+        const [cacheKey] = keys;
+        purgeIfExpired(cacheKey);
+        const hash = hashes.get(cacheKey);
+        if (
+          !hash ||
+          Number(hash.Id ?? '0') !== Number(argv[1]) ||
+          hash.RemainQuota === undefined ||
+          hash.UsedQuota === undefined
+        ) {
+          return -1;
+        }
+        const remain = Number(hash.RemainQuota);
+        const used = Number(hash.UsedQuota);
+        const amount = Number(argv[0]);
+        if (!Number.isFinite(remain) || remain < amount) {
+          return 0;
+        }
+        hash.RemainQuota = String(remain - amount);
+        hash.UsedQuota = String(used + amount);
+        hash.AccessedTime = argv[2];
+        return 1;
+      }
+
+      if (script === TOKEN_QUOTA_DELTA_RESERVE_LUA) {
+        const [cacheKey] = keys;
+        purgeIfExpired(cacheKey);
+        const hash = hashes.get(cacheKey);
+        if (
+          !hash ||
+          Number(hash.Id ?? '0') !== Number(argv[1]) ||
+          hash.RemainQuota === undefined ||
+          hash.UsedQuota === undefined
+        ) {
+          return -1;
+        }
+        const delta = Number(argv[0]);
+        hash.RemainQuota = String(Number(hash.RemainQuota) + delta);
+        hash.UsedQuota = String(Number(hash.UsedQuota) - delta);
+        hash.AccessedTime = argv[2];
+        return 1;
+      }
+
+      if (script === NOTIFY_LIMIT_LUA) {
+        const [limitKey] = keys;
+        purgeIfExpired(limitKey);
+        const count = Number(strings.get(limitKey) ?? '0') + 1;
+        strings.set(limitKey, String(count));
+        if (count === 1 || ttlSecondsOf(limitKey) < 0) {
+          expiresAtMs.set(limitKey, nowMs() + Number(argv[1]) * 1000);
+        }
+        return count > Number(argv[0]) ? 0 : 1;
       }
 
       throw new Error('Unhandled Lua script in simulator');

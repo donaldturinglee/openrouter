@@ -93,6 +93,17 @@ const LazyUsageLogs = lazy(async () => {
   return {default: UsageLogsPage};
 });
 
+const LazyPricing = lazy(async () => {
+  const {PricingPage} = await import('@/features/pricing/PricingPage');
+  return {default: PricingPage};
+});
+
+const LazySystemSettings = lazy(async () => {
+  const {SystemSettingsPage} =
+    await import('@/features/system-settings/SystemSettingsPage');
+  return {default: SystemSettingsPage};
+});
+
 const LazyUnauthorized = lazy(async () => {
   const {UnauthorizedErrorPage} = await import('@/features/errors/ErrorPages');
   return {default: UnauthorizedErrorPage};
@@ -132,6 +143,12 @@ export const ROUTES = [
     key: 'home',
     path: '/',
     component: LazyHome,
+    layout: 'root',
+  },
+  {
+    key: 'pricing',
+    path: '/pricing',
+    component: LazyPricing,
     layout: 'root',
   },
   {
@@ -257,6 +274,13 @@ export const ROUTES = [
     component: LazyUsers,
     layout: 'authenticated',
     minRole: 10,
+  },
+  {
+    key: 'system-settings',
+    path: '/system-settings',
+    component: LazySystemSettings,
+    layout: 'authenticated',
+    minRole: 100,
   },
   {
     key: 'authenticated-error',

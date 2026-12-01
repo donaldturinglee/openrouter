@@ -377,6 +377,16 @@ export function cacheCreationTokensTotal(
   );
 }
 
+/** Returns non-Claude 12-hour cache write tokens (`InputTokenDetails.CacheWrite12hTokens`). */
+export function cacheWrite12hTokens(
+  details: InputTokenDetails | null | undefined,
+): number {
+  if (!details?.cache_write_tokens_details) {
+    return 0;
+  }
+  return Math.max(0, details.cache_write_tokens_details.ttl_12h_tokens ?? 0);
+}
+
 /**
  * Merges non-zero token counts from `incoming` into `target` (`dto.MergeUsageNonZero`),
  * preserving explicit `0` modality overrides on `CachedTokenDetails`.

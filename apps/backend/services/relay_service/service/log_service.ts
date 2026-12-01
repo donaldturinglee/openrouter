@@ -6,6 +6,7 @@ import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {AuthenticatedActor} from '../../../framework/security/auth_middleware.js';
 import {createMessage} from '../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
+import type {TextQuotaSummary} from '../../billing_service/service/text_quota_service.js';
 import {channels} from '../../channel_service/domain/channel.js';
 import type {ChannelCacheManager} from '../../channel_service/service/channel_cache_service.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
@@ -37,6 +38,7 @@ export interface LogServiceDeps {
   readonly channelCache: ChannelCacheManager;
   readonly errorLogEnabled: boolean;
   readonly nowSeconds?: () => number;
+  readonly onLog?: (line: string) => void;
 }
 
 export interface RecordConsumeLogInput {
@@ -54,8 +56,23 @@ export interface RecordConsumeLogInput {
   readonly cacheRatio?: number;
   readonly modelPrice?: number;
   readonly userGroupRatio?: number;
+  readonly quotaSummary?: TextQuotaSummary;
   readonly contentParts?: readonly LogContentPart[];
   readonly fallbackContent?: string;
+}
+
+export interface RecordViolationFeeLogInput {
+  readonly info: RelayInfo;
+  readonly channelId: number;
+  readonly feeQuota: number;
+  readonly baseAmount: number;
+  readonly groupRatio: number;
+  readonly statusCode: number;
+  readonly upstreamErrorType: string;
+  readonly upstreamErrorCode: string;
+  readonly violationFeeMarker: string;
+  readonly useTimeSeconds: number;
+  readonly upstreamRequestId?: string;
 }
 
 export interface RecordRelayErrorLogInput {
@@ -119,11 +136,9 @@ export class LogService {
     if (info.usedChannelIds.length > 0) {
       other.setAdmin('use_channel', [...info.usedChannelIds]);
     }
-    if (
-      info.billingModelName !== '' &&
-      info.billingModelName !== info.originModelName
-    ) {
-      other.setAdmin('billing_model', info.billingModelName);
+    const billingModel = info.getBillingModelName();
+    if (billingModel !== '' && billingModel !== info.originModelName) {
+      other.setAdmin('billing_model', billingModel);
     }
     if (info.channelMeta?.channelIsMultiKey) {
       other.setAdmin('is_multi_key', true);
@@ -134,21 +149,182 @@ export class LogService {
     }
   }
 
+  private appendBillingInfo(info: RelayInfo, other: LogOther): void {
+    if (info.billingSource !== '') {
+      other.setPublic('billing_source', info.billingSource);
+    }
+    if (
+      typeof info.userSetting.billing_preference === 'string' &&
+      info.userSetting.billing_preference !== ''
+    ) {
+      other.setPublic(
+        'billing_preference',
+        info.userSetting.billing_preference,
+      );
+    }
+    if (info.billingSource === 'subscription') {
+      if (info.subscriptionId !== 0) {
+        other.setPublic('subscription_id', info.subscriptionId);
+      }
+      if (info.subscriptionPreConsumed > 0) {
+        other.setPublic(
+          'subscription_pre_consumed',
+          info.subscriptionPreConsumed,
+        );
+      }
+      if (info.subscriptionPostDelta !== 0) {
+        other.setPublic('subscription_post_delta', info.subscriptionPostDelta);
+      }
+      if (info.subscriptionPlanId !== 0) {
+        other.setPublic('subscription_plan_id', info.subscriptionPlanId);
+      }
+      if (info.subscriptionPlanTitle !== '') {
+        other.setPublic('subscription_plan_title', info.subscriptionPlanTitle);
+      }
+      const consumed = Math.max(
+        0,
+        info.subscriptionPreConsumed + info.subscriptionPostDelta,
+      );
+      const usedFinal = Math.max(
+        0,
+        info.subscriptionAmountUsedAfterPreConsume + info.subscriptionPostDelta,
+      );
+      if (info.subscriptionAmountTotal > 0) {
+        other.setPublic('subscription_total', info.subscriptionAmountTotal);
+        other.setPublic('subscription_used', usedFinal);
+        other.setPublic(
+          'subscription_remain',
+          Math.max(0, info.subscriptionAmountTotal - usedFinal),
+        );
+      }
+      if (consumed > 0) {
+        other.setPublic('subscription_consumed', consumed);
+      }
+      other.setPublic('wallet_quota_deducted', 0);
+    }
+  }
+
+  private attachQuotaSaturation(info: RelayInfo, other: LogOther): void {
+    const clamp = info.quotaClamp;
+    if (clamp === null) {
+      return;
+    }
+    other.setAdmin('quota_saturation', clamp.auditMap());
+    this.deps.onLog?.(
+      `[WARN] [request_id=${info.requestId}] quota saturation on consume log: op=${clamp.op} kind=${clamp.kind} original=${clamp.original} clamped=${clamp.clamped} user=${info.userId} model=${info.getBillingModelName()}`,
+    );
+  }
+
   async recordConsumeLog(input: RecordConsumeLogInput): Promise<void> {
     if (!this.deps.optionCenter.getBool('LogConsumeEnabled', true)) {
       return;
     }
-    const {info} = input;
+    const {info, quotaSummary} = input;
     const other = new LogOther();
     other.setPublic('frt', Math.trunc(info.ttftMs()));
     other.setPublic('request_path', info.requestPathname);
-    other.setPublic('model_ratio', input.modelRatio ?? 1);
-    other.setPublic('group_ratio', input.groupRatio ?? 1);
-    other.setPublic('completion_ratio', input.completionRatio ?? 1);
-    other.setPublic('cache_tokens', input.cacheTokens ?? 0);
-    other.setPublic('cache_ratio', input.cacheRatio ?? 1);
-    other.setPublic('model_price', input.modelPrice ?? -1);
+    other.setPublic(
+      'model_ratio',
+      quotaSummary?.modelRatio ?? input.modelRatio ?? 1,
+    );
+    other.setPublic(
+      'group_ratio',
+      quotaSummary?.groupRatio ?? input.groupRatio ?? 1,
+    );
+    other.setPublic(
+      'completion_ratio',
+      quotaSummary?.completionRatio ?? input.completionRatio ?? 1,
+    );
+    other.setPublic(
+      'cache_tokens',
+      quotaSummary?.cacheTokens ?? input.cacheTokens ?? 0,
+    );
+    other.setPublic(
+      'cache_ratio',
+      quotaSummary?.cacheRatio ?? input.cacheRatio ?? 1,
+    );
+    other.setPublic(
+      'model_price',
+      quotaSummary?.modelPrice ?? input.modelPrice ?? -1,
+    );
     other.setPublic('user_group_ratio', input.userGroupRatio ?? -1);
+
+    if (quotaSummary) {
+      if (quotaSummary.isClaudeUsageSemantic) {
+        other.setPublic('claude', true);
+      }
+      if (quotaSummary.cacheCreationTokens > 0) {
+        other.setPublic(
+          'cache_creation_tokens',
+          quotaSummary.cacheCreationTokens,
+        );
+        other.setPublic(
+          'cache_creation_ratio',
+          quotaSummary.cacheCreationRatio,
+        );
+      }
+      if (quotaSummary.cacheCreationTokens5m > 0) {
+        other.setPublic(
+          'cache_creation_tokens_5m',
+          quotaSummary.cacheCreationTokens5m,
+        );
+        other.setPublic(
+          'cache_creation_ratio_5m',
+          quotaSummary.cacheCreationRatio5m,
+        );
+      }
+      if (quotaSummary.cacheCreationTokens1h > 0) {
+        other.setPublic(
+          'cache_creation_tokens_1h',
+          quotaSummary.cacheCreationTokens1h,
+        );
+        other.setPublic(
+          'cache_creation_ratio_1h',
+          quotaSummary.cacheCreationRatio1h,
+        );
+      }
+      if (quotaSummary.cacheCreationTokens12h > 0) {
+        other.setPublic(
+          'cache_creation_tokens_12h',
+          quotaSummary.cacheCreationTokens12h,
+        );
+        other.setPublic(
+          'cache_creation_ratio_12h',
+          quotaSummary.cacheCreationRatio12h,
+        );
+      }
+      if (quotaSummary.imageTokens > 0) {
+        other.setPublic('image', true);
+        other.setPublic('image_ratio', quotaSummary.imageRatio);
+        other.setPublic('image_output', quotaSummary.imageTokens);
+      }
+      if (quotaSummary.audioInputPrice > 0 && quotaSummary.audioTokens > 0) {
+        other.setPublic('audio_input_seperate_price', true);
+        other.setPublic('audio_input_token_count', quotaSummary.audioTokens);
+        other.setPublic('audio_input_price', quotaSummary.audioInputPrice);
+      }
+      if (quotaSummary.toolSurchargeItems.length > 0) {
+        other.setPublic('tool_surcharges', quotaSummary.toolSurchargeItems);
+      }
+      if (quotaSummary.tieredBillingApplied && info.tieredSnapshot) {
+        other.setPublic('billing_mode', 'tiered_expr');
+        other.setPublic(
+          'expr_b64',
+          Buffer.from(info.tieredSnapshot.exprString, 'utf8').toString(
+            'base64',
+          ),
+        );
+        if (quotaSummary.matchedTier) {
+          other.setPublic('matched_tier', quotaSummary.matchedTier);
+        }
+        if (quotaSummary.billingUnit) {
+          other.setPublic('billing_unit', quotaSummary.billingUnit);
+        }
+        if (quotaSummary.fixedPrice !== undefined) {
+          other.setPublic('fixed_price', quotaSummary.fixedPrice);
+        }
+      }
+    }
 
     if (info.channelMeta?.isModelMapped) {
       other.setPublic('is_model_mapped', true);
@@ -173,12 +349,15 @@ export class LogService {
       );
     }
 
+    this.appendBillingInfo(info, other);
+
     let content = input.fallbackContent ?? '';
     if (input.contentParts && input.contentParts.length > 0) {
       content = other.setContent(input.contentParts);
     }
 
     this.appendRelayAdminInfo(info, other);
+    this.attachQuotaSaturation(info, other);
 
     await insertLogRow(this.deps.logDb, {
       userId: info.userId,
@@ -191,6 +370,51 @@ export class LogService {
       quota: input.quota,
       promptTokens: input.promptTokens,
       completionTokens: input.completionTokens,
+      useTime: Math.max(0, Math.trunc(input.useTimeSeconds)),
+      isStream: info.isStream,
+      channelId: input.channelId,
+      tokenId: info.tokenId,
+      group: info.usingGroup,
+      ip: info.recordIpLog ? info.clientIp : '',
+      requestId: info.requestId || randomUUID().replaceAll('-', ''),
+      upstreamRequestId: input.upstreamRequestId ?? '',
+      other: other.jsonString(),
+    });
+  }
+
+  /** Records a Grok violation-fee consume log (`violation_fee.go:137-161`). */
+  async recordViolationFeeLog(
+    input: RecordViolationFeeLogInput,
+  ): Promise<void> {
+    if (!this.deps.optionCenter.getBool('LogConsumeEnabled', true)) {
+      return;
+    }
+    const {info} = input;
+    const other = new LogOther();
+    other.setPublic('violation_fee', true);
+    other.setPublic('violation_fee_code', 'violation_fee.grok.csam');
+    other.setPublic('fee_quota', input.feeQuota);
+    other.setPublic('base_amount', input.baseAmount);
+    other.setPublic('group_ratio', input.groupRatio);
+    other.setPublic('status_code', input.statusCode);
+    other.setPublic('upstream_error_type', input.upstreamErrorType);
+    other.setPublic('upstream_error_code', input.upstreamErrorCode);
+    other.setPublic('violation_fee_marker', input.violationFeeMarker);
+
+    const content = other.setContent([{key: 'Violation fee charged'}]);
+    this.appendRelayAdminInfo(info, other);
+
+    await insertLogRow(this.deps.logDb, {
+      userId: info.userId,
+      createdAt: this.nowSeconds(),
+      type: LogType.Consume,
+      content,
+      username: info.username,
+      tokenName: info.tokenName,
+      modelName: info.originModelName,
+      quota: input.feeQuota,
+      promptTokens: 0,
+      completionTokens: 0,
       useTime: Math.max(0, Math.trunc(input.useTimeSeconds)),
       isStream: info.isStream,
       channelId: input.channelId,

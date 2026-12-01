@@ -14,11 +14,26 @@ import {
 } from '@openrouter/relaykit';
 
 import type {SelectedChannelState} from '../../../framework/web/distribute_middleware.js';
+import {PriceData} from '../../billing_service/domain/price_data.js';
+import type {QuotaClamp} from '../../billing_service/domain/quota_math.js';
+import type {
+  BillingRelayContext,
+  BillingSession,
+  BillingSourceKind,
+} from '../../billing_service/service/billing_session.js';
+import type {TieredBillingSnapshot} from '../../billing_service/service/tiered_expr_runtime.js';
+import {
+  BUILTIN_TOOL_FILE_SEARCH,
+  BUILTIN_TOOL_WEB_SEARCH,
+  isBillableCustomClientTool,
+  type ToolPriceIndex,
+} from '../../billing_service/service/tool_pricing.js';
 import {
   ChannelType,
   type ChannelOtherSettingsJson,
   type ChannelSettingsJson,
 } from '../../channel_service/domain/channel.js';
+import type {UserSettingJson} from '../../user_service/domain/user.js';
 import type {RelayModeValue} from '../domain/relay_mode.js';
 
 /** Canonical `StreamEndReason` values (`new-api/relay/common/stream_status.go`). */
@@ -141,10 +156,13 @@ export interface ResponseModelInfo {
  * Implements `@openrouter/relaykit`'s `ConvMeta` contract while separating request-scoped state
  * from per-attempt `channelMeta` (rebuilt on each retry).
  */
-export class RelayInfo implements ConvMeta {
+export class RelayInfo implements ConvMeta, BillingRelayContext {
   requestId = '';
   userId = 0;
   username = '';
+  userEmail = '';
+  userSetting: UserSettingJson = {};
+  userQuota = 0;
   userGroup = 'default';
   usingGroup = 'default';
   recordIpLog = false;
@@ -154,8 +172,12 @@ export class RelayInfo implements ConvMeta {
   tokenName = '';
   tokenGroup = '';
   tokenUnlimited = false;
+  tokenRemainQuota = 0;
   isPlayground = false;
   isChannelTest = false;
+  forcePreConsume = false;
+  isImageRequest = false;
+  imageRequestCount = 1;
 
   relayMode: RelayModeValue;
   relayFormat: RelayFormat;
@@ -167,6 +189,23 @@ export class RelayInfo implements ConvMeta {
   isStream = false;
   shouldIncludeUsage = true;
   disablePing = false;
+
+  // Phase 4 two-phase billing, pricing, and saturation state
+  finalPreConsumedQuota = 0;
+  billingSource: BillingSourceKind | '' = '';
+  subscriptionId = 0;
+  subscriptionPreConsumed = 0;
+  subscriptionPostDelta = 0;
+  subscriptionAmountTotal = 0;
+  subscriptionAmountUsedAfterPreConsume = 0;
+  subscriptionPlanId = 0;
+  subscriptionPlanTitle = '';
+  priceData: PriceData = new PriceData();
+  tieredSnapshot: TieredBillingSnapshot | null = null;
+  quotaClamp: QuotaClamp | null = null;
+  billing: BillingSession | null = null;
+  builtInToolCounts: Record<string, number> = {};
+  activeToolPriceIndex: ToolPriceIndex | null = null;
 
   startTimeMs: number;
   firstResponseTimeMs: number;
@@ -265,6 +304,7 @@ export class RelayInfo implements ConvMeta {
     this.responsesTools = undefined;
     this.reasoningConversion = undefined;
     this.isSystemPromptOverwritten = false;
+    this.builtInToolCounts = {};
     this.options = {};
 
     const meta: ChannelMeta = {
@@ -313,9 +353,66 @@ export class RelayInfo implements ConvMeta {
     return Math.max(0, this.firstResponseTimeMs - this.startTimeMs);
   }
 
-  // --- ConvMeta implementation ---
+  // --- ConvMeta & Billing helpers ---
   getOriginModelName(): string {
     return this.originModelName;
+  }
+
+  getBillingModelName(): string {
+    return this.billingModelName || this.originModelName;
+  }
+
+  /** Records the first non-null `QuotaClamp` on this request (`RelayInfo.NoteQuotaClamp`). */
+  noteQuotaClamp(clamp: QuotaClamp | null): void {
+    if (clamp !== null && this.quotaClamp === null) {
+      this.quotaClamp = clamp;
+    }
+  }
+
+  /**
+   * Increments billable tool call counts (`RelayInfo.CountBillableToolCall`):
+   * built-in hosted tool calls always count; client `function_call` / `tool_use` only count
+   * when priced in `toolIndex` and NOT reserved/built-in (`tool_usage.go:37-60`).
+   */
+  countBillableToolCall(
+    itemType: string,
+    functionName: string,
+    toolIndex: ToolPriceIndex | null = this.activeToolPriceIndex,
+  ): void {
+    switch (itemType) {
+      case 'web_search_call':
+        this.builtInToolCounts[BUILTIN_TOOL_WEB_SEARCH] =
+          (this.builtInToolCounts[BUILTIN_TOOL_WEB_SEARCH] ?? 0) + 1;
+        break;
+      case 'file_search_call':
+        this.builtInToolCounts[BUILTIN_TOOL_FILE_SEARCH] =
+          (this.builtInToolCounts[BUILTIN_TOOL_FILE_SEARCH] ?? 0) + 1;
+        break;
+      case 'function_call':
+      case 'tool_use':
+        if (
+          toolIndex &&
+          isBillableCustomClientTool(
+            toolIndex,
+            functionName,
+            this.getBillingModelName(),
+          )
+        ) {
+          this.builtInToolCounts[functionName] =
+            (this.builtInToolCounts[functionName] ?? 0) + 1;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** Replaces per-item tool count with vendor-reported count (`RelayInfo.SetBillableToolCount`). */
+  setBillableToolCount(name: string, count: number): void {
+    if (!name || count < 0 || !Number.isFinite(count)) {
+      return;
+    }
+    this.builtInToolCounts[name] = Math.trunc(count);
   }
 
   getUpstreamModelName(): string {

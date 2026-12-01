@@ -365,6 +365,10 @@ const nonNegativeNumericRecordSchema = z.record(
   z.string(),
   z.number().finite().min(0),
 );
+const groupGroupRatioRecordSchema = z.record(
+  z.string(),
+  nonNegativeNumericRecordSchema,
+);
 
 /** Returns true if an option key ends with any of the 6 sensitive suffixes. */
 export function isSensitiveOptionKey(key: string): boolean {
@@ -413,9 +417,24 @@ function parseJsonRecordOrEmpty<T>(raw: string | undefined): Record<string, T> {
 export class OptionCenter {
   private readonly store = new Map<string, string>();
   private readonly persistedKeys = new Set<string>();
+  private readonly changeListeners = new Set<() => void>();
 
   constructor() {
     this.resetToDefaults();
+  }
+
+  /** Registers an observer notified whenever options are loaded, reset, or mutated. */
+  onChange(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
+    };
+  }
+
+  private notifyChangeListeners(): void {
+    for (const listener of this.changeListeners) {
+      listener();
+    }
   }
 
   /** Resets the in-memory store to built-in flat + 27-module defaults. */
@@ -428,6 +447,7 @@ export class OptionCenter {
     for (const [key, value] of Object.entries(exportDefaultConfigModuleMap())) {
       this.store.set(key, value);
     }
+    this.notifyChangeListeners();
   }
 
   /** Loads all persisted rows from the `options` table on top of built-in defaults. */
@@ -444,6 +464,12 @@ export class OptionCenter {
       this.persistedKeys.add(row.key);
       this.applyValidatedKeyToMap(this.store, row.key, row.value);
     }
+    this.notifyChangeListeners();
+  }
+
+  /** Reports whether `key` was explicitly persisted in the `options` table. */
+  hasPersistedKey(key: string): boolean {
+    return this.persistedKeys.has(key);
   }
 
   /** Reads the current string value of an option key (or `''` if unset). */
@@ -761,6 +787,22 @@ export class OptionCenter {
       return;
     }
 
+    if (key === 'GroupGroupRatio') {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(value);
+      } catch {
+        throw new ResponseError({message: 'Invalid JSON map'});
+      }
+      const res = groupGroupRatioRecordSchema.safeParse(parsed);
+      if (!res.success) {
+        throw new ResponseError({
+          message: 'group ratio must be not less than 0',
+        });
+      }
+      return;
+    }
+
     if ((PRICING_RATIO_MAP_KEYS as readonly string[]).includes(key)) {
       let parsed: unknown;
       try {
@@ -956,6 +998,15 @@ export class OptionCenter {
         normalizedValue === 'true' ? 'USD' : 'TOKENS',
       );
     }
+    if (key === 'GroupRatio') {
+      target.set('group_ratio_setting.group_ratio', normalizedValue);
+    } else if (key === 'group_ratio_setting.group_ratio') {
+      target.set('GroupRatio', normalizedValue);
+    } else if (key === 'GroupGroupRatio') {
+      target.set('group_ratio_setting.group_group_ratio', normalizedValue);
+    } else if (key === 'group_ratio_setting.group_group_ratio') {
+      target.set('GroupGroupRatio', normalizedValue);
+    }
   }
 
   /** Updates a single option in PostgreSQL and commits it to the in-memory map. */
@@ -973,6 +1024,7 @@ export class OptionCenter {
       this.persistedKeys.add(key);
     }
     this.applyValidatedKeyToMap(this.store, key, stringValue);
+    this.notifyChangeListeners();
   }
 
   /**
@@ -1015,6 +1067,18 @@ export class OptionCenter {
       }
       this.applyValidatedKeyToMap(this.store, item.key, stringValue);
     }
+    this.notifyChangeListeners();
+  }
+
+  /** Commits already-persisted option entries (e.g. from `UpdateModelPricing` transaction) into memory. */
+  applyCommittedOptionMapEntries(
+    entries: Readonly<Record<string, string>>,
+  ): void {
+    for (const [key, value] of Object.entries(entries)) {
+      this.persistedKeys.add(key);
+      this.applyValidatedKeyToMap(this.store, key, value);
+    }
+    this.notifyChangeListeners();
   }
 
   /** Directly applies already-persisted setup mode flags into the in-memory map. */
@@ -1028,5 +1092,6 @@ export class OptionCenter {
     this.persistedKeys.add('DemoSiteEnabled');
     this.applyValidatedKeyToMap(this.store, 'SelfUseModeEnabled', selfVal);
     this.applyValidatedKeyToMap(this.store, 'DemoSiteEnabled', demoVal);
+    this.notifyChangeListeners();
   }
 }

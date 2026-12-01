@@ -67,6 +67,12 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         to: '/playground',
         icon: CodeRegular,
       },
+      {
+        key: 'pricing',
+        labelKey: 'Model Square',
+        to: '/pricing',
+        icon: SparkleRegular,
+      },
       {key: 'keys', labelKey: 'API Keys', to: '/keys', icon: KeyRegular},
       {
         key: 'usage-logs',
