@@ -961,14 +961,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
     kind: 'scope',
     scope: 'system_option:write',
   }),
-  routeRule(['GET'], '/system-info/*', {
-    kind: 'scope',
-    scope: 'system_option:read',
-  }),
-  routeRule(['DELETE'], '/system-info/*', {
-    kind: 'scope',
-    scope: 'system_option:write',
-  }),
   routeRule(['GET'], '/system-task*', {
     kind: 'scope',
     scope: 'system_option:read',

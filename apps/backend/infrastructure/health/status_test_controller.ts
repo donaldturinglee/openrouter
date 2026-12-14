@@ -2,7 +2,6 @@ import {Router, type Request, type Response} from 'express';
 
 import {USER_ROLE} from '../../api/enums/user_role.js';
 import type {DatabasePinger} from '../../framework/database/postgresql.js';
-import {logText} from '../../framework/i18n/log_text.js';
 import {
   createRoleAuthMiddleware,
   type RequestActorResolver,
@@ -31,7 +30,7 @@ export function createStatusTestRouter(deps: {
     async (_req: Request, res: Response): Promise<void> => {
       try {
         await deps.pinger.ping();
-        deps.onLog?.(logText('Database pinged successfully'));
+        deps.onLog?.('Database pinged successfully');
         res.status(200).json({
           success: true,
           message: 'Server is running',

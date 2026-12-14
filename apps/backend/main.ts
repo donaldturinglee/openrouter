@@ -3,11 +3,7 @@ import * as path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import express, {Router, type Express, type RequestHandler} from 'express';
 
-import {
-  HybridCache,
-  createJsonCodec,
-  stringCodec,
-} from './framework/database/hybrid_cache.js';
+import {HybridCache, stringCodec} from './framework/database/hybrid_cache.js';
 import {
   createDatabaseConnections,
   createDatabasePinger,
@@ -25,7 +21,6 @@ import {
   EmailService,
   type SmtpSocketDialer,
 } from './framework/email/email_service.js';
-import {logText, setLogLanguage} from './framework/i18n/log_text.js';
 import {setUserLanguageLoader} from './framework/i18n/translator.js';
 import type {RequestActorResolver} from './framework/security/auth_middleware.js';
 import {
@@ -75,6 +70,7 @@ import {
 import type {DnsLookupAllFn} from './framework/security/ssrf_protection.js';
 import {
   parseCliArgs,
+  runCreateRootCommand,
   runPluginSubcommand,
   setupFileLogger,
 } from './infrastructure/cli/main.js';
@@ -90,9 +86,7 @@ import {
   type WsChannelPubSubBus,
 } from './infrastructure/ws/ws_manager.js';
 import {OptionCenter} from './services/system_service/service/option_service.js';
-import {SetupManager} from './services/system_service/service/setup_service.js';
 import {createOptionRouter} from './services/system_service/transport/http/option_controller.js';
-import {createSetupRouter} from './services/system_service/transport/http/setup_controller.js';
 import {createStatusRouter} from './services/system_service/transport/http/status_controller.js';
 import {ensureActiveLoginEncryptionKey} from './services/user_service/repository/login_encryption_key_repository.js';
 import {findUserLanguageById} from './services/user_service/repository/user_repository.js';
@@ -164,11 +158,9 @@ import {
   WorkerProxyService,
 } from './services/system_service/service/ionet_and_peripheral_ops_service.js';
 import {
-  ClusterSyncAndInstanceService,
-  DistributedSystemTaskScheduler,
-  MasterBackgroundWorkersManager,
-  type SyncTopicName,
-} from './services/system_service/service/node_sync_and_scheduler_service.js';
+  BackgroundWorkersManager,
+  SystemTaskScheduler,
+} from './services/system_service/service/system_task_and_workers_service.js';
 import {
   SystemPerformanceMonitor,
   runSeparateLogDatabaseMigrations,
@@ -182,7 +174,6 @@ export interface AppDependencies {
   db: DatabaseClient;
   logDb?: DatabaseClient;
   optionCenter: OptionCenter;
-  setupManager: SetupManager;
   valkeyClient?: ValkeyClientLike;
   authCache?: AuthCacheManager;
   authSession?: AuthSessionService;
@@ -222,7 +213,7 @@ export interface AppDependencies {
   }) => void;
   extraConsoleRouter?: Router;
   resourceSampler?: SystemResourceSampler;
-  startClusterSyncLoops?: boolean;
+  startBackgroundLoops?: boolean;
 }
 
 /** Constructed Express application alongside its active-connection tracker and disposable resources. */
@@ -253,9 +244,8 @@ export interface CreatedApp {
   readonly quotaAnalytics: QuotaDataAnalyticsService;
   readonly perfMetricsService: PerfMetricsService;
   readonly perfMonitor: SystemPerformanceMonitor;
-  readonly clusterSync: ClusterSyncAndInstanceService;
-  readonly taskScheduler: DistributedSystemTaskScheduler;
-  readonly masterWorkers: MasterBackgroundWorkersManager;
+  readonly taskScheduler: SystemTaskScheduler;
+  readonly backgroundWorkers: BackgroundWorkersManager;
   readonly workerProxy: WorkerProxyService;
   readonly ionetService: IoNetDeploymentService;
   readonly tokenAuthMiddleware: RequestHandler;
@@ -276,7 +266,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
   app.disable('x-powered-by');
   app.disable('etag');
 
-  const {config, db, optionCenter, setupManager} = deps;
+  const {config, db, optionCenter} = deps;
   const nowMs = deps.nowMs ?? (() => Date.now());
   const nowSeconds = () => Math.floor(nowMs() / 1000);
   const startTimeSeconds = deps.startTimeSeconds ?? nowSeconds();
@@ -411,7 +401,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     passwordCrypto,
     passwordHashAlgorithm: config.accountPasswordHashAlgorithm,
     argon2Overrides: deps.argon2Overrides,
-    defaultLanguage: config.defaultLanguage,
     nowSeconds,
     onLogError: deps.writeLogLine,
     onInvalidateUserTokens: (userId) =>
@@ -500,7 +489,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     optionCenter,
     authCache,
     valkey: deps.valkeyClient,
-    isMasterNode: config.isMasterNode,
     nowSeconds,
     onLog: deps.writeLogLine,
   });
@@ -593,22 +581,16 @@ export function createApp(deps: AppDependencies): CreatedApp {
   });
   const systemPerformanceCheckMiddleware = perfMonitor.createMiddleware();
 
-  let lateClusterSync: ClusterSyncAndInstanceService | null = null;
-
   const affinityService = new ChannelAffinityService({
     optionCenter,
     channelCache,
     ...(deps.valkeyClient ? {valkey: deps.valkeyClient} : {}),
     nowSeconds,
-    onSyncOptionsChanged: async () => {
-      await lateClusterSync?.emitSyncTopic('options');
-    },
   });
 
   const quotaAnalytics = new QuotaDataAnalyticsService({
     db,
     optionCenter,
-    nodeName: config.nodeIdentity.name,
     nowSeconds,
     ...(deps.writeLogLine ? {onLogError: deps.writeLogLine} : {}),
   });
@@ -624,9 +606,8 @@ export function createApp(deps: AppDependencies): CreatedApp {
     ...(deps.writeLogLine ? {onLogError: deps.writeLogLine} : {}),
   });
 
-  const masterWorkers = new MasterBackgroundWorkersManager({
+  const backgroundWorkers = new BackgroundWorkersManager({
     db,
-    isMasterNode: config.isMasterNode,
     syncFrequencySeconds: config.syncFrequencySeconds,
     sessionHourlyAlertThreshold: config.userSessionHourlyAlertThreshold,
     refreshCodexSingleKeyChannel: async (chId) => {
@@ -635,70 +616,10 @@ export function createApp(deps: AppDependencies): CreatedApp {
     nowSeconds,
   });
 
-  const clusterSync = new ClusterSyncAndInstanceService({
-    db,
-    nodeName: config.nodeIdentity.name,
-    nodeType: config.nodeType,
-    isMasterNode: config.isMasterNode,
-    memoryCacheEnabled: config.memoryCacheEnabled,
-    hasValkey: Boolean(deps.valkeyClient || config.valkeyUrl !== ''),
-    host: `${config.host || '0.0.0.0'}:${config.port}`,
-    version: config.version,
-    syncFrequencySeconds: config.syncFrequencySeconds,
-    getResourceMetrics: () => {
-      const snap = perfMonitor.getSnapshot();
-      return {
-        cpuPercent: snap.sample.cpuPercent,
-        memoryPercent: snap.sample.memoryPercent,
-        diskPercent: snap.sample.diskPercent,
-        activeConnections: statsTracker.getActiveConnections(),
-        overloadTripped: snap.tripped,
-      };
-    },
-    onMasterChannelsReloaded: () => {
-      void masterWorkers.pluginScheduler.scan().catch(() => undefined);
-    },
-    nowSeconds,
-    ...(deps.writeLogLine ? {onLog: deps.writeLogLine} : {}),
-  });
-  lateClusterSync = clusterSync;
-
-  clusterSync.registerTopics({
-    options: async () => {
-      await optionCenter.loadFromDatabase(db);
-      pricingService.invalidateCaches();
-    },
-    channels: async () => {
-      await channelCache.initChannelCache();
-    },
-    authz: async () => {
-      authzPatService.invalidateRbacCache();
-    },
-    plugins: async () => {
-      await taskPluginService.reloadRoutingGeneration();
-    },
-    oauth_providers: async () => {
-      await oauthService.reloadCustomProviders();
-    },
-    models: async () => {
-      await optionCenter.loadFromDatabase(db);
-      pricingService.invalidateCaches();
-    },
-    subscription_plans: async () => {
-      await subscriptionService.invalidatePlanCaches();
-    },
-  });
-
-  oauthService.setOnSyncOauthProvidersInTx(async (tx) => {
-    await clusterSync.emitSyncTopic('oauth_providers', tx);
-  });
-
-  const taskScheduler = new DistributedSystemTaskScheduler({
+  const taskScheduler = new SystemTaskScheduler({
     db,
     logDb,
     optionCenter,
-    nodeName: config.nodeIdentity.name,
-    isMasterNode: config.isMasterNode,
     nowMs,
     ...(deps.writeLogLine ? {onLog: deps.writeLogLine} : {}),
   });
@@ -723,10 +644,9 @@ export function createApp(deps: AppDependencies): CreatedApp {
     nowSeconds,
   });
 
-  if (deps.startClusterSyncLoops) {
-    clusterSync.startBackgroundLoops();
+  if (deps.startBackgroundLoops) {
     taskScheduler.startLoops();
-    masterWorkers.startWorkers();
+    backgroundWorkers.startWorkers();
     perfMonitor.startSampling();
     quotaAnalytics.startTimer();
     perfMetricsService.startTimer();
@@ -749,7 +669,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     quotaAnalytics,
     perfMetricsService,
     onChannelAutoDisabled: (chId) => {
-      masterWorkers.pluginScheduler.notifyChannelAutoDisabled(chId);
+      backgroundWorkers.pluginScheduler.notifyChannelAutoDisabled(chId);
     },
     fetchFn: deps.fetchFn,
     onLog: deps.writeLogLine,
@@ -872,7 +792,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
         buf.toString('utf8');
     },
   });
-  const setupJsonParser = express.json({
+  const anonymousJsonParser = express.json({
     limit:
       config.anonymousRequestBodyLimitKb > 0
         ? `${config.anonymousRequestBodyLimitKb}kb`
@@ -889,20 +809,12 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   // Unauthenticated POST endpoints mount AnonymousRequestBodyLimit BEFORE JSON parsing.
   apiRouter.use(
-    createSetupRouter({
-      db,
-      setupManager,
-      anonymousBodyLimitMiddleware: anonymousBodyLimit,
-      jsonBodyParser: setupJsonParser,
-    }),
-  );
-  apiRouter.use(
     createAnonymousUserPostRouter({
       userService,
       rateLimiters,
       turnstileMiddleware,
       anonymousBodyLimitMiddleware: anonymousBodyLimit,
-      jsonBodyParser: setupJsonParser,
+      jsonBodyParser: anonymousJsonParser,
       sessionCookieSecure: config.sessionCookieSecure,
       onLogError: deps.writeLogLine,
     }),
@@ -910,90 +822,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   // Remaining `/api/*` routes use standard JSON parsing.
   apiRouter.use(standardJsonParser);
-  // Automatic 7-topic sync bus emitter for mutating console writes (`ROADMAP.md:418, 439`):
-  // Commits `sync_<topic>` rows and advances local node watermark BEFORE sending the HTTP response!
-  apiRouter.use((req, res, next) => {
-    const upper = req.method.toUpperCase();
-    if (upper !== 'POST' && upper !== 'DELETE') {
-      next();
-      return;
-    }
-    const subPath = (req.path || '/').split('?')[0] || '/';
-    const topicsToEmit: SyncTopicName[] = [];
-    if (
-      subPath.startsWith('/option/model_pricing') ||
-      subPath === '/option/rest_model_ratio'
-    ) {
-      topicsToEmit.push('options', 'models');
-    } else if (
-      subPath === '/option' ||
-      subPath.startsWith('/option/') ||
-      subPath.startsWith('/ratio_sync/') ||
-      subPath.startsWith('/request_plugin')
-    ) {
-      if (subPath !== '/option/channel_affinity_cache') {
-        topicsToEmit.push('options');
-      }
-    } else if (
-      subPath === '/channel' ||
-      subPath.startsWith('/channel/') ||
-      subPath.endsWith('/bind-channel')
-    ) {
-      if (!/\/key$/.test(subPath) && subPath !== '/channel/fetch_models') {
-        topicsToEmit.push('channels');
-      }
-    } else if (
-      subPath.startsWith('/authz') ||
-      /^\/user\/\d+\/permissions/.test(subPath) ||
-      subPath === '/user/manage' ||
-      /^\/user\/\d+$/.test(subPath)
-    ) {
-      topicsToEmit.push('authz');
-    } else if (
-      subPath.startsWith('/plugin/task') &&
-      !subPath.endsWith('/dry_run')
-    ) {
-      topicsToEmit.push('plugins');
-    } else if (
-      subPath.startsWith('/models') ||
-      subPath.startsWith('/vendors') ||
-      subPath.startsWith('/prefill_group')
-    ) {
-      topicsToEmit.push('models');
-    } else if (subPath.startsWith('/subscription/admin/plans')) {
-      topicsToEmit.push('subscription_plans');
-    }
-
-    const isCustomOauthMutation = subPath.startsWith('/custom-oauth-provider');
-    if (topicsToEmit.length === 0 && !isCustomOauthMutation) {
-      next();
-      return;
-    }
-
-    const origJson = res.json.bind(res);
-    let emitted = false;
-    res.json = ((body: unknown) => {
-      if (!emitted && res.statusCode >= 200 && res.statusCode < 400) {
-        emitted = true;
-        void (async () => {
-          try {
-            for (const topic of topicsToEmit) {
-              await clusterSync.emitSyncTopic(topic);
-            }
-            await clusterSync.pollSyncBusTick();
-          } catch {
-            // Best-effort sync bus emission
-          }
-          origJson(body);
-        })();
-        return res;
-      }
-      return origJson(body);
-    }) as typeof res.json;
-
-    next();
-  });
-
   apiRouter.use(adminWriteFallbackAuditMiddleware);
   apiRouter.use(
     createPhase10ConsoleRouter({
@@ -1004,7 +832,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
       quotaAnalytics,
       perfMetricsService,
       perfMonitor,
-      clusterSync,
       taskScheduler,
       workerProxy,
       ionetService,
@@ -1046,9 +873,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     createStatusRouter({
       config,
       startTimeSeconds,
-      db,
       optionCenter,
-      setupManager,
     }),
   );
   apiRouter.use(
@@ -1290,8 +1115,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     accessTokenAuditMiddleware,
     createFrontendStaticAndSpaHandler({
       buildDir: config.frontendBuildDir,
-      isMasterNode: config.isMasterNode,
-      frontendBaseUrl: config.frontendBaseUrl,
       umamiWebsiteId: config.umamiWebsiteId,
       umamiScriptUrl: config.umamiScriptUrl,
       googleAnalyticsId: config.googleAnalyticsId,
@@ -1338,9 +1161,8 @@ export function createApp(deps: AppDependencies): CreatedApp {
     quotaAnalytics,
     perfMetricsService,
     perfMonitor,
-    clusterSync,
     taskScheduler,
-    masterWorkers,
+    backgroundWorkers,
     workerProxy,
     ionetService,
     tokenAuthMiddleware,
@@ -1352,9 +1174,8 @@ export function createApp(deps: AppDependencies): CreatedApp {
       wsGateway.attach(server);
     },
     dispose() {
-      clusterSync.stopBackgroundLoops();
       taskScheduler.stopLoops();
-      masterWorkers.stopWorkers();
+      backgroundWorkers.stopWorkers();
       perfMonitor.stopSampling();
       quotaAnalytics.stopTimer();
       perfMetricsService.stopTimer();
@@ -1395,15 +1216,11 @@ export async function gracefulShutdown(
   signal: string,
   options: GracefulShutdownOptions,
 ): Promise<void> {
-  options.writeLogLine?.(
-    logText('received signal: %s, shutting down...', signal),
-  );
+  options.writeLogLine?.(`received signal: ${signal}, shutting down...`);
 
   await new Promise<void>((resolve) => {
     const forceTimer = setTimeout(() => {
-      options.writeLogLine?.(
-        logText('server forced to shutdown: %s', 'timeout exceeded'),
-      );
+      options.writeLogLine?.('server forced to shutdown: timeout exceeded');
       options.server.closeAllConnections?.();
       resolve();
     }, options.shutdownTimeoutSeconds * 1000);
@@ -1412,9 +1229,7 @@ export async function gracefulShutdown(
     options.server.close((err) => {
       clearTimeout(forceTimer);
       if (err) {
-        options.writeLogLine?.(
-          logText('server forced to shutdown: %s', err.message),
-        );
+        options.writeLogLine?.(`server forced to shutdown: ${err.message}`);
       }
       resolve();
     });
@@ -1435,12 +1250,12 @@ export async function gracefulShutdown(
 
   await closeValkeyClient(options.valkeyClient);
   await options.closeDatabases();
-  options.writeLogLine?.(logText('server exited'));
+  options.writeLogLine?.('server exited');
 }
 
 /** Runs the CLI or starts the production HTTP server. */
 export async function runMain(argv: readonly string[]): Promise<number> {
-  const envVersion = (process.env.VERSION ?? '').trim() || 'v0.0.0';
+  const envVersion = (process.env.VERSION ?? '').trim() || '0.0.0';
   const action = parseCliArgs(argv, envVersion);
 
   if (action.kind === 'help') {
@@ -1454,12 +1269,47 @@ export async function runMain(argv: readonly string[]): Promise<number> {
   if (action.kind === 'subcommand') {
     return runPluginSubcommand(action.args);
   }
+  if (action.kind === 'create-root') {
+    const config = loadAppConfig(process.env);
+    if (!config.databaseUrl) {
+      process.stderr.write(
+        'Error: PostgreSQL configuration (POSTGRES_HOST / POSTGRES_DB) is required.\n',
+      );
+      return 1;
+    }
+    const dbConnections = createDatabaseConnections({
+      databaseUrl: config.databaseUrl,
+      logDatabaseUrl: config.logDatabaseUrl,
+      maxOpenConns: 2,
+      maxIdleConns: 1,
+      maxLifetimeSeconds: config.sqlMaxLifetimeSeconds,
+      slowThresholdMs: config.sqlSlowThresholdMs,
+      debug: config.debug,
+    });
+    try {
+      if (!config.skip64BitQuotaSchemaCheck) {
+        await ensureUserQuotaColumnsBigInt(dbConnections.primaryDb);
+      }
+      await runDatabaseMigrations(dbConnections.primaryDb);
+      return await runCreateRootCommand({
+        db: dbConnections.primaryDb,
+        ...(action.username !== undefined ? {username: action.username} : {}),
+        ...(action.email !== undefined ? {email: action.email} : {}),
+        passwordAlgorithm: config.accountPasswordHashAlgorithm,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`Error: ${detail}\n`);
+      return 1;
+    } finally {
+      await dbConnections.close();
+    }
+  }
 
   const config = loadAppConfig(process.env, {
     port: action.port,
     logDir: action.logDir,
   });
-  setLogLanguage(config.defaultLanguage);
 
   const fileLogger = setupFileLogger(config.logDir);
   for (const warning of config.startupWarnings) {
@@ -1467,12 +1317,14 @@ export async function runMain(argv: readonly string[]): Promise<number> {
   }
 
   if (!config.databaseUrl) {
-    fileLogger.writeLine('[FATAL] DATABASE_URL is required to start server');
+    fileLogger.writeLine(
+      '[FATAL] PostgreSQL configuration (POSTGRES_HOST / POSTGRES_DB) is required to start server',
+    );
     fileLogger.close();
     return 1;
   }
 
-  fileLogger.writeLine(`[SYS] ${logText('using PostgreSQL as database')}`);
+  fileLogger.writeLine('[SYS] using PostgreSQL as database');
   const dbConnections = createDatabaseConnections({
     databaseUrl: config.databaseUrl,
     logDatabaseUrl: config.logDatabaseUrl,
@@ -1484,19 +1336,15 @@ export async function runMain(argv: readonly string[]): Promise<number> {
   });
 
   let valkeyClient: ValkeyClientLike | undefined;
-  let setupCache: HybridCache<boolean> | undefined;
   let verificationCache: HybridCache<string> | undefined;
 
   try {
     if (!config.skip64BitQuotaSchemaCheck) {
       await ensureUserQuotaColumnsBigInt(dbConnections.primaryDb);
     }
-    await runDatabaseMigrations(dbConnections.primaryDb, config.isMasterNode);
+    await runDatabaseMigrations(dbConnections.primaryDb);
     if (dbConnections.hasSeparateLogDb) {
-      await runSeparateLogDatabaseMigrations(
-        dbConnections.logDb,
-        config.isMasterNode,
-      );
+      await runSeparateLogDatabaseMigrations(dbConnections.logDb);
     }
 
     let wsPubSubBus: ValkeyWsChannelPubSubBus | undefined;
@@ -1507,15 +1355,9 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       );
       wsPubSubBus = new ValkeyWsChannelPubSubBus(config.valkeyUrl);
       await wsPubSubBus.connect();
-      fileLogger.writeLine(`[SYS] ${logText('Valkey connected successfully')}`);
+      fileLogger.writeLine('[SYS] Valkey connected successfully');
     }
 
-    setupCache = new HybridCache<boolean>({
-      namespace: 'openrouter:setup',
-      codec: createJsonCodec<boolean>(),
-      valkey: valkeyClient,
-      defaultTtlMs: 60_000,
-    });
     verificationCache = new HybridCache<string>({
       namespace: 'openrouter:verification',
       codec: stringCodec,
@@ -1524,14 +1366,6 @@ export async function runMain(argv: readonly string[]): Promise<number> {
     });
 
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-      setupCache,
-      onLog: (msg) => fileLogger.writeLine(`[SYS] ${msg}`),
-    });
-
-    await setupManager.checkSetupAtStartup(dbConnections.primaryDb);
     await optionCenter.loadFromDatabase(dbConnections.primaryDb);
 
     const passwordCrypto = new PasswordTransportCrypto(
@@ -1556,7 +1390,7 @@ export async function runMain(argv: readonly string[]): Promise<number> {
     );
     if (removedCacheFiles > 0) {
       fileLogger.writeLine(
-        `[SYS] ${logText('cleaned up %d expired body cache files', removedCacheFiles)}`,
+        `[SYS] cleaned up ${removedCacheFiles} expired body cache files`,
       );
     }
 
@@ -1579,16 +1413,14 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       db: dbConnections.primaryDb,
       logDb: dbConnections.logDb,
       optionCenter,
-      setupManager,
       valkeyClient,
       wsPubSubBus,
       channelCache,
       emailService,
       passwordCrypto,
-      startClusterSyncLoops: true,
+      startBackgroundLoops: true,
       writeLogLine: (line) => fileLogger.writeLine(line),
     });
-    await createdApp.clusterSync.readStartupSyncRevisions();
     await createdApp.wsManager.start();
 
     const server = http.createServer(createdApp.app);
@@ -1616,7 +1448,6 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       void (async () => {
         try {
           createdApp.dispose();
-          setupCache?.dispose();
           verificationCache?.dispose();
           await gracefulShutdown(signal, {
             server,
@@ -1639,7 +1470,6 @@ export async function runMain(argv: readonly string[]): Promise<number> {
     process.once('SIGTERM', onSignal);
     return 0;
   } catch (error) {
-    setupCache?.dispose();
     verificationCache?.dispose();
     await closeValkeyClient(valkeyClient);
     await dbConnections.close();

@@ -14,8 +14,6 @@ export interface BackendLanguageContext {
   userId?: number;
   /** Raw Accept-Language request header value. */
   acceptLanguage?: string;
-  /** Process-level DEFAULT_LANGUAGE fallback. */
-  defaultLanguage?: string;
 }
 
 /** Lazy loader callback that looks up a user's saved language preference by ID. */
@@ -33,8 +31,8 @@ export function setUserLanguageLoader(
 }
 
 /**
- * Normalizes a single language tag into one of the 3 backend languages (`en`, `zh-CN`, `zh-TW`).
- * Any unsupported non-empty tag normalizes immediately to `en` (per new-api's i18n contract).
+ * Normalizes a single language tag into one of the 2 backend languages (`en-US`, `zh-CN`).
+ * Any unsupported non-empty tag normalizes immediately to `en-US`.
  */
 export function normalizeBackendLanguage(
   tag: string | undefined,
@@ -43,25 +41,16 @@ export function normalizeBackendLanguage(
   if (!cleaned) {
     return DEFAULT_BACKEND_LANGUAGE;
   }
-  if (
-    cleaned === 'zhtw' ||
-    cleaned.startsWith('zh-tw') ||
-    cleaned.startsWith('zh-hk') ||
-    cleaned.startsWith('zh-mo') ||
-    cleaned.startsWith('zh-hant')
-  ) {
-    return 'zh-TW';
-  }
   if (cleaned.startsWith('zh')) {
     return 'zh-CN';
   }
-  return 'en';
+  return 'en-US';
 }
 
 /**
  * Parses the first language tag from an Accept-Language header.
- * Returns empty string for blank or wildcard (`*`) headers so DEFAULT_LANGUAGE can apply;
- * returns a normalized BackendLanguage otherwise (unsupported tags become `'en'`).
+ * Returns empty string for blank or wildcard (`*`) headers;
+ * returns a normalized BackendLanguage otherwise (unsupported tags become `'en-US'`).
  */
 export function parseAcceptLanguageHeader(
   headerValue: string | undefined,
@@ -81,9 +70,8 @@ export function parseAcceptLanguageHeader(
  * Resolves the effective backend language in exact precedence order:
  * 1. Loaded user setting language
  * 2. Lazily loaded user language (only if user setting was not already loaded)
- * 3. First Accept-Language tag (an unsupported tag resolves immediately to 'en')
- * 4. DEFAULT_LANGUAGE environment variable
- * 5. 'en'
+ * 3. First Accept-Language tag (an unsupported tag resolves immediately to 'en-US')
+ * 4. 'en-US'
  */
 export async function resolveBackendLanguage(
   context: BackendLanguageContext,
@@ -109,11 +97,6 @@ export async function resolveBackendLanguage(
     return fromHeader;
   }
 
-  const defaultLang = (context.defaultLanguage ?? '').trim();
-  if (defaultLang !== '') {
-    return normalizeBackendLanguage(defaultLang);
-  }
-
   return DEFAULT_BACKEND_LANGUAGE;
 }
 
@@ -125,8 +108,8 @@ export function translateBackend(
   key: string,
   params?: Readonly<Record<string, unknown>>,
 ): string {
-  const bundle = BACKEND_LOCALES[language] ?? BACKEND_LOCALES.en;
-  const template = bundle[key] ?? BACKEND_LOCALES.en[key] ?? key;
+  const bundle = BACKEND_LOCALES[language] ?? BACKEND_LOCALES['en-US'];
+  const template = bundle[key] ?? BACKEND_LOCALES['en-US'][key] ?? key;
   if (!params) {
     return template;
   }

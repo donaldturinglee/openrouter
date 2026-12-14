@@ -14,14 +14,15 @@
   "scripts": {
     "dev": "turbo run dev",
     "dev:backend": "turbo run dev --filter=@openrouter/backend",
-    "dev:web": "turbo run dev --filter=@openrouter/web",
+    "dev:web": "turbo run dev --filter=@openrouter/dashboard-web",
+    "dev:dashboard-web": "turbo run dev --filter=@openrouter/dashboard-web",
+    "create-root": "npm --workspace=@openrouter/backend run create-root --",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
     "lint:fix": "turbo run lint -- --fix",
     "test": "turbo run test",
     "test:e2e": "turbo run test:e2e",
-    "i18n:sync": "node scripts/i18n-sync.mjs",
     "prettier": "prettier . --check",
     "prettier:fix": "prettier . --write",
     "format": "npm run lint:fix && npm run prettier:fix"

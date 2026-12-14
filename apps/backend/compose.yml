@@ -1,5 +1,4 @@
-# PostgreSQL and Valkey shared by every environment, plus an optional separate
-# log PostgreSQL instance (profile: separate-log-db) for LOG_DATABASE_URL.
+# PostgreSQL and Valkey shared by every environment.
 # Combine this file with one of the per-environment files from apps/backend:
 #   podman compose -f compose.yml -f compose.development.yml up -d
 #   podman compose -f compose.yml -f compose.production.yml up -d
@@ -13,32 +12,14 @@ services:
       test:
         - CMD-SHELL
         - >-
-          pg_isready --host 127.0.0.1 --username "$${POSTGRES_USER:-openrouter}"
-          --dbname "$${POSTGRES_DB:-openrouter}"
+          pg_isready --host 127.0.0.1 --username "$${POSTGRES_USER}"
+          --dbname "$${POSTGRES_DB}"
       interval: 5s
       timeout: 5s
       retries: 10
     # PostgreSQL 18 images keep their data under /var/lib/postgresql.
     volumes:
       - postgres-data:/var/lib/postgresql
-  # Optional dedicated log database storing logs and permanent audit_logs when
-  # LOG_DATABASE_URL is configured (`--profile separate-log-db`).
-  log-postgres:
-    image: docker.io/library/postgres:18-alpine
-    profiles:
-      - separate-log-db
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          pg_isready --host 127.0.0.1
-          --username "$${LOG_POSTGRES_USER:-openrouter_logs}"
-          --dbname "$${LOG_POSTGRES_DB:-openrouter_logs}"
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    volumes:
-      - log-postgres-data:/var/lib/postgresql
   # The production backend reaches Valkey as valkey. Development exposes it on
   # localhost through compose.development.yml.
   valkey:
@@ -69,5 +50,4 @@ services:
       - valkey-data:/data
 volumes:
   postgres-data:
-  log-postgres-data:
   valkey-data:

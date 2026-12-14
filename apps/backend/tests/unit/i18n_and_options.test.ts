@@ -1,6 +1,5 @@
 import {describe, expect, it} from 'vitest';
 
-import {logText, setLogLanguage} from '../../framework/i18n/log_text.js';
 import {
   resolveBackendLanguage,
   translateBackend,
@@ -13,17 +12,16 @@ import {
   isSensitiveOptionKey,
 } from '../../services/system_service/service/option_service.js';
 
-describe('Split i18n contract and server LogText', () => {
-  it('resolves backend languages in exact 5-step precedence order', async () => {
+describe('Split i18n contract', () => {
+  it('resolves backend languages in exact 4-step precedence order', async () => {
     // 1. Loaded user setting wins
     expect(
       await resolveBackendLanguage({
         userSettingLoaded: true,
-        userSettingLanguage: 'zhTW',
+        userSettingLanguage: 'zh-CN',
         acceptLanguage: 'en-US',
-        defaultLanguage: 'en',
       }),
-    ).toBe('zh-TW');
+    ).toBe('zh-CN');
 
     // 2. Lazy user loader runs ONLY when userSettingLoaded is false
     let loaderCalls = 0;
@@ -33,7 +31,7 @@ describe('Split i18n contract and server LogText', () => {
     };
     expect(
       await resolveBackendLanguage(
-        {userSettingLoaded: false, userId: 42, acceptLanguage: 'en'},
+        {userSettingLoaded: false, userId: 42, acceptLanguage: 'en-US'},
         lazyLoader,
       ),
     ).toBe('zh-CN');
@@ -46,46 +44,32 @@ describe('Split i18n contract and server LogText', () => {
           userSettingLoaded: true,
           userSettingLanguage: '',
           userId: 42,
-          acceptLanguage: 'zh-HK,zh;q=0.9',
+          acceptLanguage: 'zh-CN,zh;q=0.9',
         },
         lazyLoader,
       ),
-    ).toBe('zh-TW');
+    ).toBe('zh-CN');
     expect(loaderCalls).toBe(1);
 
-    // 3. Unsupported first Accept-Language tag resolves immediately to 'en' (never DEFAULT_LANGUAGE)
+    // 3. Unsupported first Accept-Language tag resolves immediately to 'en-US'
     expect(
       await resolveBackendLanguage({
         acceptLanguage: 'fr-FR,zh-CN;q=0.8',
-        defaultLanguage: 'zh-CN',
       }),
-    ).toBe('en');
+    ).toBe('en-US');
 
-    // 4. Empty or wildcard Accept-Language falls through to DEFAULT_LANGUAGE
+    // 4. Empty or wildcard Accept-Language falls back to 'en-US'
     expect(
       await resolveBackendLanguage({
         acceptLanguage: '*',
-        defaultLanguage: 'zh-CN',
       }),
-    ).toBe('zh-CN');
+    ).toBe('en-US');
 
     expect(
       translateBackend('zh-CN', 'distributor.token_model_forbidden', {
         Model: 'gpt-5',
       }),
     ).toContain('gpt-5');
-  });
-
-  it('switches server LogText between English and Chinese by DEFAULT_LANGUAGE', () => {
-    setLogLanguage('zh-CN');
-    expect(logText('using PostgreSQL as database')).toBe(
-      '数据库使用 PostgreSQL',
-    );
-
-    setLogLanguage('en');
-    expect(logText('using PostgreSQL as database')).toBe(
-      'using PostgreSQL as database',
-    );
   });
 
   it('performs single-pass console message interpolation and redacts sensitive URLs', () => {

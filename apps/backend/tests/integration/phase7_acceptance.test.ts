@@ -17,8 +17,8 @@ import {
   subscriptionPreConsumeRecords,
   userSubscriptions,
 } from '../../services/subscription_service/domain/subscription.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {users} from '../../services/user_service/domain/user.js';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -150,18 +150,12 @@ describe('Phase 7 integration: compliance gate, 4 subscription preferences, 5 pa
       {},
     );
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     const created = createApp({
       config,
       db,
       optionCenter,
-      setupManager,
       argon2Overrides: FAST_ARGON2,
       fetchFn: mockFetch,
       nowMs: () => clockMs,
@@ -171,14 +165,11 @@ describe('Phase 7 integration: compliance gate, 4 subscription preferences, 5 pa
 
     try {
       // 1. Initialize root account & login (browser session)
-      const setupRes = await request(app).post('/api/setup').send({
+      await createRootAccount(db, {
         username: 'rootp7',
         password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
-        SelfUseModeEnabled: false,
-        DemoSiteEnabled: false,
+        argon2Overrides: FAST_ARGON2,
       });
-      expect(setupRes.status).toBe(200);
 
       const rootLogin = await request(app).post('/api/user/login').send({
         username: 'rootp7',

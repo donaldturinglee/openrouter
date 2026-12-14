@@ -1,13 +1,11 @@
 import {Router, type Request, type Response} from 'express';
 
-import type {DatabaseClient} from '../../../../framework/database/postgresql.js';
 import {
   sendApiSuccess,
   sendRevalidatedPublicContent,
 } from '../../../../framework/web/envelopes.js';
 import type {AppConfig} from '../../../../infrastructure/configuration/application.js';
 import type {OptionCenter} from '../../service/option_service.js';
-import type {SetupManager} from '../../service/setup_service.js';
 import {buildPublicStatus} from '../../service/status_service.js';
 
 /**
@@ -17,19 +15,15 @@ import {buildPublicStatus} from '../../service/status_service.js';
 export function createStatusRouter(deps: {
   config: AppConfig;
   startTimeSeconds: number;
-  db: DatabaseClient;
   optionCenter: OptionCenter;
-  setupManager: SetupManager;
 }): Router {
   const router = Router();
 
-  router.get('/status', async (_req: Request, res: Response): Promise<void> => {
-    const data = await buildPublicStatus({
+  router.get('/status', (_req: Request, res: Response): void => {
+    const data = buildPublicStatus({
       config: deps.config,
       startTimeSeconds: deps.startTimeSeconds,
       optionCenter: deps.optionCenter,
-      setupManager: deps.setupManager,
-      db: deps.db,
     });
     sendApiSuccess(res, data);
   });

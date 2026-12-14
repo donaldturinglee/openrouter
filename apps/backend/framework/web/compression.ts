@@ -360,8 +360,6 @@ function runSubMiddleware(
  */
 export function createFrontendStaticAndSpaHandler(options: {
   buildDir: string;
-  isMasterNode: boolean;
-  frontendBaseUrl: string;
   umamiWebsiteId?: string;
   umamiScriptUrl?: string;
   googleAnalyticsId?: string;
@@ -484,11 +482,6 @@ export function createFrontendStaticAndSpaHandler(options: {
           }
         }
         sendRelayNotFound(req, res);
-        return;
-      }
-
-      if (!options.isMasterNode && options.frontendBaseUrl !== '') {
-        res.redirect(301, `${options.frontendBaseUrl}${req.originalUrl}`);
         return;
       }
 

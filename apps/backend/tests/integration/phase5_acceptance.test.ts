@@ -16,8 +16,8 @@ import {createApp} from '../../main.js';
 import {ChannelType} from '../../services/channel_service/domain/channel.js';
 import {ChannelCacheManager} from '../../services/channel_service/service/channel_cache_service.js';
 import type {RequestPluginHooks} from '../../services/relay_service/service/http_transport.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER} from '../unit/valkey_lua_test_helper.js';
 
 const FAST_ARGON2 = {memory: 64, passes: 1, parallelism: 1};
@@ -765,12 +765,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
     });
 
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-      argon2Overrides: FAST_ARGON2,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     const channelCache = new ChannelCacheManager({
@@ -786,7 +780,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
       config,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       channelCache,
       argon2Overrides: FAST_ARGON2,
@@ -834,14 +827,11 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
       expect(messagesCountTokens.body.type).toBe('error');
 
       // --- 2. Setup Root Admin & Create Relay API Token ---
-      const setupRes = await request(app).post('/api/setup').send({
+      await createRootAccount(db, {
         username: 'rootp5',
         password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
-        SelfUseModeEnabled: true,
-        DemoSiteEnabled: false,
+        argon2Overrides: FAST_ARGON2,
       });
-      expect(setupRes.status).toBe(200);
 
       const loginRes = await request(app).post('/api/user/login').send({
         username: 'rootp5',
@@ -849,6 +839,16 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
       });
       expect(loginRes.status).toBe(200);
       const rootBearer = `Bearer ${loginRes.body.data.access_token as string}`;
+
+      await request(app)
+        .post('/api/user/setting')
+        .set('Authorization', rootBearer)
+        .send({
+          notify_type: 'email',
+          quota_warning_threshold: 500_000,
+          accept_unset_model_ratio_model: true,
+        })
+        .expect(200);
 
       // Give root user generous quota for all Phase 5 relay calls
       const selfRes = await request(app)

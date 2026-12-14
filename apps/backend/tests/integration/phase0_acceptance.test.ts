@@ -14,25 +14,25 @@ import {
   DEFAULT_MIGRATIONS_FOLDER,
   createDatabasePinger,
   ensureUserQuotaColumnsBigInt,
-  runDatabaseMigrations,
   type DatabaseClient,
 } from '../../framework/database/postgresql.js';
 import {issueAccessToken} from '../../framework/security/auth_middleware.js';
+import {
+  createRootAccount,
+  runCreateRootCommand,
+} from '../../infrastructure/cli/main.js';
 import {loadAppConfig} from '../../infrastructure/configuration/application.js';
 import {createApp} from '../../main.js';
 import {
   OptionCenter,
   SENSITIVE_OPTION_SUFFIXES,
 } from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {
   INITIAL_ROOT_USER_QUOTA,
-  createRootUser,
   findUserByLoginIdentifier,
   insertUser,
 } from '../../services/user_service/repository/user_repository.js';
 import {users} from '../../services/user_service/domain/user.js';
-import {setups} from '../../services/system_service/domain/setup.js';
 
 const FAST_ARGON2 = {memory: 64, passes: 1, parallelism: 1};
 
@@ -70,7 +70,7 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     await fs.rm(staticBuildDir, {recursive: true, force: true});
   });
 
-  it('applies Drizzle migrations twice idempotently, verifies 64-bit BIGINT quota columns, and skips DDL on slave nodes', async () => {
+  it('applies Drizzle migrations twice idempotently and verifies 64-bit BIGINT quota columns', async () => {
     await migrate(db as unknown as Parameters<typeof migrate>[0], {
       migrationsFolder: DEFAULT_MIGRATIONS_FOLDER,
     });
@@ -80,7 +80,6 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     });
 
     await expect(ensureUserQuotaColumnsBigInt(db)).resolves.toBeUndefined();
-    await expect(runDatabaseMigrations(db, false)).resolves.toBe(false);
 
     // Verify 32-bit quota columns would fail the startup guard on another schema.
     const badPg = new PGlite();
@@ -94,131 +93,92 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     await badPg.close();
   });
 
-  it('completes first-run setup (100_000_000 root quota), refuses repeat setup, and supports startup backfill', async () => {
+  it('creates root administrator via create-root CLI command (100_000_000 quota), rejects invalid/duplicate input, and exposes no /api/setup endpoint', async () => {
     const config = loadAppConfig({
       SESSION_SECRET: 'test-phase0-session-secret',
-      VERSION: 'v0.1.0-test',
+      VERSION: '0.1.0-test',
       FRONTEND_BUILD_DIR: staticBuildDir,
     });
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-      argon2Overrides: FAST_ARGON2,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     const {app} = createApp({
       config,
       db,
       optionCenter,
-      setupManager,
       silentAccessLogs: true,
     });
 
-    // 1. Before initialization: GET /api/setup reports status=false
-    const preSetup = await request(app).get('/api/setup').expect(200);
-    expect(preSetup.body).toEqual({
-      success: true,
-      data: {
-        status: false,
-        root_init: false,
-        database_type: 'postgres',
+    // 1. Public /api/setup endpoint is not exposed
+    await request(app)
+      .post('/api/setup')
+      .send({username: 'hacker', password: 'StrongPassword123!'})
+      .expect(404);
+
+    const makePrompt = (answers: {text?: string[]; hidden: string[]}) => {
+      let textIdx = 0;
+      let hiddenIdx = 0;
+      return {
+        promptText: async () => answers.text?.[textIdx++] ?? '',
+        promptHidden: async () => answers.hidden[hiddenIdx++] ?? '',
+      };
+    };
+    const makeWriter = (buf: string[]) => ({
+      write: (chunk: string) => {
+        buf.push(chunk);
+        return true;
       },
     });
 
-    // 2. Anonymous body over 512 KB returns HTTP 413
-    const oversizedPayload = JSON.stringify({
-      username: 'root',
-      padding: 'x'.repeat(530 * 1024),
+    // 2. Password confirmation mismatch exits with 1
+    const mismatchErr: string[] = [];
+    const mismatchCode = await runCreateRootCommand({
+      db,
+      username: 'rootadmin',
+      email: 'root@example.com',
+      argon2Overrides: FAST_ARGON2,
+      prompt: makePrompt({hidden: ['StrongPassword123!', 'DifferentPass123!']}),
+      stdout: makeWriter([]),
+      stderr: makeWriter(mismatchErr),
     });
-    await request(app)
-      .post('/api/setup')
-      .set('Content-Type', 'application/json')
-      .send(oversizedPayload)
-      .expect(413);
+    expect(mismatchCode).toBe(1);
+    expect(mismatchErr.join('')).toContain('Passwords do not match');
 
-    // 3. Username > 12 UTF-8 bytes is rejected with message_key + message_params
-    const tooLongUsername = await request(app)
-      .post('/api/setup')
-      .send({
-        username: 'administrator_long',
-        password: 'StrongPassword123!',
-        confirmPassword: 'StrongPassword123!',
-      })
-      .expect(200);
-    expect(tooLongUsername.body).toMatchObject({
-      success: false,
-      message_key: 'Username must be {{max}} characters or fewer',
-      message_params: {max: 12},
+    // 3. Interactive create-root creates ROOT user with 100_000_000 quota
+    const out: string[] = [];
+    const err: string[] = [];
+    const createCode = await runCreateRootCommand({
+      db,
+      argon2Overrides: FAST_ARGON2,
+      prompt: makePrompt({
+        text: ['rootadmin', 'Root@Example.com'],
+        hidden: ['StrongPassword123!', 'StrongPassword123!'],
+      }),
+      stdout: makeWriter(out),
+      stderr: makeWriter(err),
     });
-
-    // 4. Valid POST /api/setup initializes system, persists setups, and grants 100_000_000 quota
-    const initRes = await request(app)
-      .post('/api/setup')
-      .send({
-        username: 'rootadmin',
-        password: 'StrongPassword123!',
-        confirmPassword: 'StrongPassword123!',
-        SelfUseModeEnabled: true,
-        DemoSiteEnabled: false,
-      })
-      .expect(200);
-    expect(initRes.body).toMatchObject({
-      success: true,
-      message: 'System initialized successfully',
-      message_key: 'System initialized successfully',
-      data: null,
-    });
+    expect(createCode).toBe(0);
+    expect(err).toEqual([]);
+    expect(out.join('')).toContain(
+      'Added rootadmin (root@example.com) as root.',
+    );
 
     const createdUsers = await db.select().from(users);
     expect(createdUsers).toHaveLength(1);
     expect(createdUsers[0]?.username).toBe('rootadmin');
+    expect(createdUsers[0]?.email).toBe('root@example.com');
     expect(createdUsers[0]?.role).toBe(USER_ROLE.ROOT);
     expect(createdUsers[0]?.quota).toBe(INITIAL_ROOT_USER_QUOTA);
     expect(createdUsers[0]?.quota).toBe(100_000_000);
 
-    const persistedSetups = await db.select().from(setups);
-    expect(persistedSetups).toHaveLength(1);
-    expect(persistedSetups[0]?.version).toBe('v0.1.0-test');
-
-    // 5. Subsequent GET /api/setup reports status=true and POST /api/setup is refused
-    const postSetup = await request(app).get('/api/setup').expect(200);
-    expect(postSetup.body).toEqual({
-      success: true,
-      data: {
-        status: true,
-        root_init: false,
-        database_type: '',
-      },
-    });
-
-    const repeatRes = await request(app)
-      .post('/api/setup')
-      .send({
-        username: 'hacker',
+    // 4. Duplicate username or email is rejected cleanly
+    await expect(
+      createRootAccount(db, {
+        username: 'rootadmin',
         password: 'StrongPassword123!',
-        confirmPassword: 'StrongPassword123!',
-      })
-      .expect(200);
-    expect(repeatRes.body).toMatchObject({
-      success: false,
-      message: 'The system is already initialized',
-      message_key: 'The system is already initialized',
-    });
-
-    // 6. Startup CheckSetup backfills setups if setups is empty while root user exists
-    await db.delete(setups);
-    const freshManager = new SetupManager({
-      version: 'v0.1.1-backfill',
-      optionCenter,
-      argon2Overrides: FAST_ARGON2,
-    });
-    expect(await freshManager.checkSetupAtStartup(db)).toBe(true);
-    const backfilledRows = await db.select().from(setups);
-    expect(backfilledRows).toHaveLength(1);
-    expect(backfilledRows[0]?.version).toBe('v0.1.1-backfill');
+        argon2Overrides: FAST_ARGON2,
+      }),
+    ).rejects.toThrow(/already exists/i);
   });
 
   it('prevents sensitive option leakage on GET /api/option/ and enforces transactional batch updates', async () => {
@@ -229,17 +189,11 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     });
     const optionCenter = new OptionCenter();
     await optionCenter.loadFromDatabase(db);
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-    });
-    await setupManager.checkSetupAtStartup(db);
 
     const {app, authSession} = createApp({
       config,
       db,
       optionCenter,
-      setupManager,
       silentAccessLogs: true,
     });
 
@@ -330,7 +284,6 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     // Ensure root creation helper also works with custom quota in isolated transaction
     const extraCheckUsers = await db.select().from(users);
     expect(extraCheckUsers.length).toBeGreaterThanOrEqual(1);
-    void createRootUser;
   });
 
   it('enforces ETag 304 negotiation, response gzip boundaries, static gzip cache, panic recovery, and throttled /api/status/test', async () => {
@@ -352,12 +305,6 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
       'Footer',
       '<span>Custom Footer</span>',
     );
-
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-    });
-    await setupManager.checkSetupAtStartup(db);
 
     let pingExecutions = 0;
     let fakeClockMs = 1_000_000;
@@ -386,7 +333,6 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
       config,
       db,
       optionCenter,
-      setupManager,
       pinger: countedPinger,
       extraRelayRouter,
       writeLogLine: (line) => loggedLines.push(line),

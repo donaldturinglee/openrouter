@@ -9,7 +9,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 /**
- * Hourly aggregated usage analytics table (`quota_data`, `ROADMAP.md:411`).
+ * Hourly aggregated usage analytics table (`quota_data`).
  * Buffered in memory and flushed with `ON CONFLICT DO UPDATE` on timer and before graceful shutdown;
  * supports multi-dimensional dashboards, role-isolated traffic Sankey diagrams, and public model rankings.
  */
@@ -24,7 +24,6 @@ export const quotaData = pgTable(
     modelName: varchar('model_name', {length: 191}).notNull().default(''),
     group: varchar('group', {length: 64}).notNull().default('default'),
     channelId: integer('channel_id').notNull().default(0),
-    nodeName: varchar('node_name', {length: 128}).notNull().default('default'),
     createdAt: bigint('created_at', {mode: 'number'}).notNull().default(0),
     count: integer('count').notNull().default(0),
     quota: bigint('quota', {mode: 'number'}).notNull().default(0),
@@ -38,7 +37,6 @@ export const quotaData = pgTable(
       table.modelName,
       table.group,
       table.channelId,
-      table.nodeName,
     ),
     index('idx_quota_data_created_at').on(table.createdAt),
     index('idx_quota_data_user_created').on(table.userId, table.createdAt),

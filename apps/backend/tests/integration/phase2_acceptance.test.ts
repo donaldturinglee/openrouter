@@ -26,8 +26,8 @@ import {
   RetryParam,
   selectChannelForRequest,
 } from '../../services/channel_service/service/channel_select_service.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {deriveTokenCacheKey} from '../../services/token_service/service/token_cache_service.js';
 import {RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER} from '../unit/valkey_lua_test_helper.js';
 
@@ -76,12 +76,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     });
 
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-      argon2Overrides: FAST_ARGON2,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     // Deterministic RNG queue when non-empty; otherwise uniform deterministic sequence
@@ -110,7 +104,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       config,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       channelCache,
       randomIntFn,
@@ -154,14 +147,11 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     );
 
     // 1. Setup root admin & create regular user
-    await request(app)
-      .post('/api/setup')
-      .send({
-        username: 'rootp2',
-        password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
-      })
-      .expect(200);
+    await createRootAccount(db, {
+      username: 'rootp2',
+      password: 'RootPassword123!',
+      argon2Overrides: FAST_ARGON2,
+    });
 
     const rootLogin = await request(app)
       .post('/api/user/login')

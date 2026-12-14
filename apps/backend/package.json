@@ -7,7 +7,8 @@
     "node": ">=26"
   },
   "scripts": {
-    "dev": "tsx watch main.ts",
+    "dev": "tsx --env-file-if-exists=.env.development watch main.ts",
+    "create-root": "tsx --env-file-if-exists=.env.development main.ts create-root",
     "build": "tsc -p tsconfig.build.json",
     "start": "node build/main.js",
     "lint": "eslint .",

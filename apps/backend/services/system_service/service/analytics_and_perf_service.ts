@@ -22,7 +22,6 @@ export interface QuotaSampleInput {
   readonly modelName: string;
   readonly group?: string;
   readonly channelId?: number;
-  readonly nodeName?: string;
   readonly timestampSeconds?: number;
   readonly count?: number;
   readonly quota: number;
@@ -38,7 +37,6 @@ interface BufferedQuotaCell {
   readonly modelName: string;
   readonly group: string;
   readonly channelId: number;
-  readonly nodeName: string;
   count: number;
   quota: number;
   tokenUsed: number;
@@ -47,7 +45,7 @@ interface BufferedQuotaCell {
 export interface SankeyNodeVo {
   readonly id: string;
   readonly label: string;
-  readonly layer: 'user' | 'node' | 'token' | 'group' | 'model' | 'channel';
+  readonly layer: 'user' | 'token' | 'group' | 'model' | 'channel';
 }
 
 export interface SankeyLinkVo {
@@ -103,20 +101,17 @@ export class QuotaDataAnalyticsService {
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private flushInFlight: Promise<number> | null = null;
   private readonly nowSeconds: () => number;
-  private readonly defaultNodeName: string;
   private simulatedWriteFailureCount = 0;
 
   constructor(
     private readonly deps: {
       db: DatabaseClient;
       optionCenter: OptionCenter;
-      nodeName?: string;
       nowSeconds?: () => number;
       onLogError?: (msg: string) => void;
     },
   ) {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
-    this.defaultNodeName = (deps.nodeName ?? 'master').trim() || 'master';
   }
 
   /** Test hook to simulate transient DB write failures and verify zero-loss re-buffering. */
@@ -155,9 +150,8 @@ export class QuotaDataAnalyticsService {
     modelName: string;
     group: string;
     channelId: number;
-    nodeName: string;
   }): string {
-    return `${c.createdAt}|${c.userId}|${c.tokenId}|${c.modelName}|${c.group}|${c.channelId}|${c.nodeName}`;
+    return `${c.createdAt}|${c.userId}|${c.tokenId}|${c.modelName}|${c.group}|${c.channelId}`;
   }
 
   recordQuotaSample(sample: QuotaSampleInput): void {
@@ -170,8 +164,6 @@ export class QuotaDataAnalyticsService {
     const tokenId = Math.max(0, Math.trunc(sample.tokenId ?? 0));
     const channelId = Math.max(0, Math.trunc(sample.channelId ?? 0));
     const group = (sample.group ?? 'default').trim() || 'default';
-    const nodeName =
-      (sample.nodeName ?? this.defaultNodeName).trim() || this.defaultNodeName;
     const countDelta = Math.max(1, Math.trunc(sample.count ?? 1));
     const quotaDelta = Math.max(0, Math.trunc(sample.quota));
     const tokenDelta = Math.max(0, Math.trunc(sample.tokenUsed));
@@ -183,7 +175,6 @@ export class QuotaDataAnalyticsService {
       modelName: sample.modelName,
       group,
       channelId,
-      nodeName,
     });
 
     const existing = this.buffer.get(key);
@@ -203,7 +194,6 @@ export class QuotaDataAnalyticsService {
       modelName: sample.modelName,
       group,
       channelId,
-      nodeName,
       count: countDelta,
       quota: quotaDelta,
       tokenUsed: tokenDelta,
@@ -260,7 +250,6 @@ export class QuotaDataAnalyticsService {
             modelName: cell.modelName,
             group: cell.group,
             channelId: cell.channelId,
-            nodeName: cell.nodeName,
             createdAt: cell.createdAt,
             count: cell.count,
             quota: cell.quota,
@@ -274,7 +263,6 @@ export class QuotaDataAnalyticsService {
               quotaData.modelName,
               quotaData.group,
               quotaData.channelId,
-              quotaData.nodeName,
             ],
             set: {
               username: sql`excluded.username`,
@@ -359,7 +347,6 @@ export class QuotaDataAnalyticsService {
           modelName: cell.modelName,
           group: cell.group,
           channelId: cell.channelId,
-          nodeName: cell.nodeName,
           createdAt: cell.createdAt,
           count: cell.count,
           quota: cell.quota,
@@ -464,10 +451,10 @@ export class QuotaDataAnalyticsService {
   }
 
   /**
-   * Role-Isolated Traffic Sankey Diagram (`ROADMAP.md:411`):
+   * Role-Isolated Traffic Sankey Diagram:
    * - Common user (`role < 10`): `token -> group -> model` (scoped to `actor.userId`)
    * - Admin (`10 <= role < 100`): `user -> group -> model -> channel` (**WITHOUT tokens!**)
-   * - Root (`role >= 100`): `user -> node -> token -> group -> model -> channel`
+   * - Root (`role >= 100`): `user -> token -> group -> model -> channel`
    */
   async buildTrafficSankey(params: {
     actor: AuthenticatedActor;
@@ -499,7 +486,7 @@ export class QuotaDataAnalyticsService {
 
     const layers: Array<SankeyNodeVo['layer']> =
       role >= USER_ROLE.ROOT
-        ? ['user', 'node', 'token', 'group', 'model', 'channel']
+        ? ['user', 'token', 'group', 'model', 'channel']
         : role >= USER_ROLE.ADMIN
           ? ['user', 'group', 'model', 'channel']
           : ['token', 'group', 'model'];
@@ -547,7 +534,6 @@ export class QuotaDataAnalyticsService {
       const groupLabel = r.group || 'default';
       const modelLabel = r.modelName || 'unknown';
       const userLabel = r.username || `user_${r.userId}`;
-      const nodeLabel = r.nodeName || 'master';
       const chLabel =
         channelNames.get(r.channelId) ??
         (r.channelId > 0 ? `channel_${r.channelId}` : 'direct');
@@ -556,7 +542,6 @@ export class QuotaDataAnalyticsService {
       if (role >= USER_ROLE.ROOT) {
         chain = [
           ensureNode('user', String(r.userId), userLabel),
-          ensureNode('node', nodeLabel, nodeLabel),
           ensureNode(
             'token',
             `${r.userId}:${r.tokenId}:${tokenLabel}`,
@@ -567,7 +552,7 @@ export class QuotaDataAnalyticsService {
           ensureNode('channel', String(r.channelId), chLabel),
         ];
       } else if (role >= USER_ROLE.ADMIN) {
-        // Admin strictly omits `token` and `node` (`ROADMAP.md:411`)!
+        // Admin strictly omits `token`!
         chain = [
           ensureNode('user', String(r.userId), userLabel),
           ensureNode('group', groupLabel, groupLabel),

@@ -417,7 +417,7 @@ export type ResolvedPricingPrecedence =
  * (2) `ModelPrice` fixed per-call price ->
  * (3) configured `ModelRatio` usage ratio ->
  * (4) `BUILTIN_BILLING_EXPR` (only when no legacy price or ratio is configured) ->
- * (5) unset fallback ratio `37.5` (only when `SelfUseModeEnabled || AcceptUnsetRatioModel`; else unconfigured -> 400).
+ * (5) unset fallback ratio `37.5` (only when `AcceptUnsetRatioModel`; else unconfigured -> 400).
  */
 export function resolveFiveLevelPricingPrecedence(
   modelName: string,
@@ -503,9 +503,8 @@ export function resolveFiveLevelPricingPrecedence(
     }
   }
 
-  // Level 5: Unset fallback ratio `37.5` (only when `SelfUseModeEnabled || AcceptUnsetRatioModel`).
-  const selfUseEnabled = optionCenter.getBool('SelfUseModeEnabled', false);
-  if (selfUseEnabled || acceptUnsetRatioModel) {
+  // Level 5: Unset fallback ratio `37.5` (only when `AcceptUnsetRatioModel`).
+  if (acceptUnsetRatioModel) {
     return {
       level: 5,
       mode: 'unset_fallback_ratio',

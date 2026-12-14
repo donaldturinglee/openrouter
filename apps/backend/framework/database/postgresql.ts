@@ -5,8 +5,6 @@ import {drizzle, type NodePgDatabase} from 'drizzle-orm/node-postgres';
 import {migrate as migrateNodePg} from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 
-import {logText} from '../i18n/log_text.js';
-
 const {Pool} = pg;
 
 /** Drizzle PostgreSQL database client type used across repositories and services. */
@@ -114,11 +112,7 @@ export function createPostgresPool(options: PostgresPoolOptions): pg.Pool {
       if (slowThresholdMs > 0 && elapsedMs >= slowThresholdMs && queryText) {
         emitLog(
           'warn',
-          logText(
-            'slow SQL query (%dms): %s',
-            elapsedMs,
-            redactSqlForLog(queryText, debug),
-          ),
+          `slow SQL query (${elapsedMs}ms): ${redactSqlForLog(queryText, debug)}`,
         );
       }
       return result;
@@ -216,17 +210,12 @@ export const DEFAULT_MIGRATIONS_FOLDER = fs.existsSync(SOURCE_MIGRATIONS_FOLDER)
     );
 
 /**
- * Runs DDL migrations on the primary PostgreSQL database when `isMasterNode` is true.
- * Slave nodes (`NODE_TYPE === 'slave'`) never execute DDL.
+ * Runs DDL migrations on the primary PostgreSQL database.
  */
 export async function runDatabaseMigrations(
   db: DatabaseClient,
-  isMasterNode: boolean,
   migrationsFolder = DEFAULT_MIGRATIONS_FOLDER,
 ): Promise<boolean> {
-  if (!isMasterNode) {
-    return false;
-  }
   await migrateNodePg(db, {migrationsFolder});
   return true;
 }

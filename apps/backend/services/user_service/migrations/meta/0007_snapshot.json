@@ -1,5 +1,5 @@
 {
-  "id": "d74624f4-fdaf-444e-88d0-b4955728ef10",
+  "id": "e3fd311d-e5db-4989-82d8-37069ed78e79",
   "prevId": "92437a0f-9731-4d01-9fcb-aaf849aa2407",
   "version": "7",
   "dialect": "postgresql",
@@ -3350,13 +3350,6 @@
           "notNull": true,
           "default": 0
         },
-        "node_name": {
-          "name": "node_name",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'default'"
-        },
         "created_at": {
           "name": "created_at",
           "type": "bigint",
@@ -3422,12 +3415,6 @@
             },
             {
               "expression": "channel_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "node_name",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -3534,227 +3521,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.system_instances": {
-      "name": "system_instances",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "serial",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "node_name": {
-          "name": "node_name",
-          "type": "varchar(191)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "node_type": {
-          "name": "node_type",
-          "type": "varchar(32)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'master'"
-        },
-        "host": {
-          "name": "host",
-          "type": "varchar(191)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "version": {
-          "name": "version",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'v0.0.0'"
-        },
-        "cpu_usage": {
-          "name": "cpu_usage",
-          "type": "double precision",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "memory_usage": {
-          "name": "memory_usage",
-          "type": "double precision",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "disk_usage": {
-          "name": "disk_usage",
-          "type": "double precision",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "active_connections": {
-          "name": "active_connections",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "overload_tripped": {
-          "name": "overload_tripped",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "sync_revisions": {
-          "name": "sync_revisions",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'"
-        },
-        "sync_errors": {
-          "name": "sync_errors",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'"
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "last_heartbeat_at": {
-          "name": "last_heartbeat_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        }
-      },
-      "indexes": {
-        "idx_system_instances_node_name": {
-          "name": "idx_system_instances_node_name",
-          "columns": [
-            {
-              "expression": "node_name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_system_instances_last_heartbeat": {
-          "name": "idx_system_instances_last_heartbeat",
-          "columns": [
-            {
-              "expression": "last_heartbeat_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.system_task_locks": {
-      "name": "system_task_locks",
-      "schema": "",
-      "columns": {
-        "lock_key": {
-          "name": "lock_key",
-          "type": "varchar(191)",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "task_id": {
-          "name": "task_id",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "owner_node": {
-          "name": "owner_node",
-          "type": "varchar(191)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "lease_token": {
-          "name": "lease_token",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "lease_expires_at": {
-          "name": "lease_expires_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "acquired_at": {
-          "name": "acquired_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "renewed_at": {
-          "name": "renewed_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        }
-      },
-      "indexes": {
-        "idx_system_task_locks_expires": {
-          "name": "idx_system_task_locks_expires",
-          "columns": [
-            {
-              "expression": "lease_expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.system_tasks": {
       "name": "system_tasks",
       "schema": "",
@@ -3790,27 +3556,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'scheduled'"
-        },
-        "owner_node": {
-          "name": "owner_node",
-          "type": "varchar(191)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "lease_token": {
-          "name": "lease_token",
-          "type": "varchar(128)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "''"
-        },
-        "lease_expires_at": {
-          "name": "lease_expires_at",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "progress": {
           "name": "progress",
@@ -3903,27 +3648,6 @@
             },
             {
               "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_system_tasks_status_lease": {
-          "name": "idx_system_tasks_status_lease",
-          "columns": [
-            {
-              "expression": "status",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "lease_expires_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

@@ -173,8 +173,6 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   TopUpLink: '',
   Chats: DEFAULT_CHATS_JSON,
   DefaultCollapseSidebar: 'false',
-  DemoSiteEnabled: 'false',
-  SelfUseModeEnabled: 'false',
   LogConsumeEnabled: 'true',
   DisplayInCurrencyEnabled: 'true',
   DisplayTokenStatEnabled: 'true',
@@ -288,8 +286,6 @@ const FLAT_BOOL_KEYS = new Set([
   'SMTPForceAuthLogin',
   'WorkerAllowHttpImageRequestEnabled',
   'DefaultCollapseSidebar',
-  'DemoSiteEnabled',
-  'SelfUseModeEnabled',
   'LogConsumeEnabled',
   'DisplayInCurrencyEnabled',
   'DisplayTokenStatEnabled',
@@ -1137,20 +1133,6 @@ export class OptionCenter {
       this.persistedKeys.add(key);
       this.applyValidatedKeyToMap(this.store, key, value);
     }
-    this.notifyChangeListeners();
-  }
-
-  /** Directly applies already-persisted setup mode flags into the in-memory map. */
-  applyPersistedSetupFlags(flags: {
-    selfUseModeEnabled: boolean;
-    demoSiteEnabled: boolean;
-  }): void {
-    const selfVal = flags.selfUseModeEnabled ? 'true' : 'false';
-    const demoVal = flags.demoSiteEnabled ? 'true' : 'false';
-    this.persistedKeys.add('SelfUseModeEnabled');
-    this.persistedKeys.add('DemoSiteEnabled');
-    this.applyValidatedKeyToMap(this.store, 'SelfUseModeEnabled', selfVal);
-    this.applyValidatedKeyToMap(this.store, 'DemoSiteEnabled', demoVal);
     this.notifyChangeListeners();
   }
 }

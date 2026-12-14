@@ -1312,7 +1312,6 @@ export class RelayService {
       modelName: info.getBillingModelName() || info.originModelName,
       group: info.usingGroup,
       channelId,
-      nodeName: this.deps.config.nodeIdentity.name,
       quota: summary.quota,
       tokenUsed: summary.promptTokens + summary.completionTokens,
     });

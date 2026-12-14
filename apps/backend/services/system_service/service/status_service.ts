@@ -1,8 +1,6 @@
 import type {PublicStatusVo} from '../../../api/vo/status_response.js';
-import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {AppConfig} from '../../../infrastructure/configuration/application.js';
 import type {OptionCenter} from './option_service.js';
-import type {SetupManager} from './setup_service.js';
 
 function parseJsonArraySafe<T>(raw: string): T[] {
   if (!raw || raw.trim() === '') {
@@ -47,15 +45,12 @@ function resolvePasskeyRpIds(optionCenter: OptionCenter): {
 }
 
 /** Builds the public `GET /api/status` response object (`footer_html` included without ETag). */
-export async function buildPublicStatus(deps: {
+export function buildPublicStatus(deps: {
   config: AppConfig;
   startTimeSeconds: number;
   optionCenter: OptionCenter;
-  setupManager: SetupManager;
-  db: DatabaseClient;
-}): Promise<PublicStatusVo> {
-  const {config, startTimeSeconds, optionCenter, setupManager, db} = deps;
-  const isSetup = await setupManager.resolveIsInitialized(db);
+}): PublicStatusVo {
+  const {config, startTimeSeconds, optionCenter} = deps;
 
   const serverAddress =
     optionCenter.get('ServerAddress').trim() || 'http://localhost:3000';
@@ -130,8 +125,6 @@ export async function buildPublicStatus(deps: {
     chats: parseJsonArraySafe<Record<string, string>>(
       optionCenter.get('Chats'),
     ),
-    demo_site_enabled: optionCenter.getBool('DemoSiteEnabled'),
-    self_use_mode_enabled: optionCenter.getBool('SelfUseModeEnabled'),
     register_enabled: optionCenter.getBool('RegisterEnabled'),
     password_login_enabled: optionCenter.getBool('PasswordLoginEnabled'),
     password_register_enabled: optionCenter.getBool('PasswordRegisterEnabled'),
@@ -163,7 +156,6 @@ export async function buildPublicStatus(deps: {
     passkey_user_verification:
       optionCenter.get('passkey.user_verification') || 'preferred',
     passkey_attachment: optionCenter.get('passkey.attachment_preference'),
-    setup: isSetup,
     user_agreement_enabled: optionCenter.get('legal.user_agreement') !== '',
     privacy_policy_enabled: optionCenter.get('legal.privacy_policy') !== '',
     checkin_enabled: optionCenter.getBool('checkin_setting.enabled'),

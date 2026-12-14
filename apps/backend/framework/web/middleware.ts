@@ -291,7 +291,7 @@ export function createStatsTracker(): ActiveConnectionsTracker {
 
 /**
  * Enforces `ANONYMOUS_REQUEST_BODY_LIMIT_KB` (default `512 KB` -> HTTP `413`) on unauthenticated POST endpoints
- * such as `POST /api/setup` before JSON body parsing buffers the stream.
+ * such as `POST /api/user/login` before JSON body parsing buffers the stream.
  */
 export function createAnonymousBodyLimitMiddleware(
   limitKb: number,

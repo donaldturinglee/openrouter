@@ -30,7 +30,7 @@ import {
 import type {RequestActorResolver} from './auth_middleware.js';
 
 function tRequest(req: Request, key: string): string {
-  const lang = getRequestContext(req).acceptLanguage || 'en';
+  const lang = getRequestContext(req).acceptLanguage || 'en-US';
   return translateBackend(lang, key);
 }
 

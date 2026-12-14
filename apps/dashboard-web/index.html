@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="title" content="%VITE_APP_TITLE%" />
+    <meta name="theme-color" content="#faf9f5" />
+    <title>%VITE_APP_TITLE%</title>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('openrouter.theme');
+          var mode = 'auto';
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.state && parsed.state.colorMode) {
+              mode = parsed.state.colorMode;
+            }
+          }
+          var resolved =
+            mode === 'dark' || mode === 'night'
+              ? 'dark'
+              : mode === 'light' || mode === 'day'
+                ? 'light'
+                : window.matchMedia('(prefers-color-scheme: dark)').matches
+                  ? 'dark'
+                  : 'light';
+          document.documentElement.classList.remove('light', 'dark');
+          document.documentElement.classList.add(resolved);
+        } catch (_err) {
+          // Ignore storage read errors in restricted contexts.
+        }
+      })();
+    </script>
+    <!--umami-->
+    <!--Google Analytics-->
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

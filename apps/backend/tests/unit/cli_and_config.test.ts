@@ -14,7 +14,7 @@ import {
 } from '../../infrastructure/configuration/trusted_proxies.js';
 
 describe('CLI parser and subcommand dispatch', () => {
-  it('parses --port, --log-dir, --version, and --help flags', () => {
+  it('parses --port, --log-dir, --version, --help, and create-root flags', () => {
     expect(parseCliArgs(['--help'])).toMatchObject({kind: 'help'});
     expect(parseCliArgs(['--version'], 'v1.2.3')).toEqual({
       kind: 'version',
@@ -32,6 +32,27 @@ describe('CLI parser and subcommand dispatch', () => {
       port: 8080,
       logDir: './var-logs',
     });
+    expect(parseCliArgs(['create-root'])).toEqual({
+      kind: 'create-root',
+    });
+    expect(
+      parseCliArgs([
+        'create-root',
+        '--username',
+        'alice',
+        '--email=alice@example.com',
+      ]),
+    ).toEqual({
+      kind: 'create-root',
+      username: 'alice',
+      email: 'alice@example.com',
+    });
+    expect(parseCliArgs(['create-root', '--help'])).toMatchObject({
+      kind: 'help',
+    });
+    expect(() => parseCliArgs(['create-root', '--password', 'leaked'])).toThrow(
+      /--password is not accepted/,
+    );
   });
 
   it('dispatches the reserved plugin subcommand before server flags', async () => {
@@ -74,14 +95,43 @@ describe('CLI parser and subcommand dispatch', () => {
 });
 
 describe('Environment configuration and three-state TRUSTED_PROXIES', () => {
+  it('assembles PostgreSQL and Valkey connection URLs from POSTGRES_* and VALKEY_* split variables', () => {
+    const config = loadAppConfig({
+      POSTGRES_HOST: '127.0.0.1',
+      POSTGRES_PORT: '5432',
+      POSTGRES_USER: 'openrouter',
+      POSTGRES_PASSWORD: 'p@ss:word/1',
+      POSTGRES_DB: 'openrouter',
+      VALKEY_HOST: '127.0.0.1',
+      VALKEY_PORT: '6379',
+      VALKEY_PASSWORD: 'vk#secret',
+      VALKEY_DB: '2',
+    });
+
+    expect(config.databaseUrl).toBe(
+      'postgres://openrouter:p%40ss%3Aword%2F1@127.0.0.1:5432/openrouter',
+    );
+    expect(config.valkeyUrl).toBe('redis://:vk%23secret@127.0.0.1:6379/2');
+
+    // Passwordless Valkey and IPv6 host formatting
+    const ipv6NoAuth = loadAppConfig({
+      POSTGRES_HOST: '::1',
+      POSTGRES_USER: 'openrouter',
+      POSTGRES_DB: 'openrouter',
+      VALKEY_HOST: '::1',
+    });
+    expect(ipv6NoAuth.databaseUrl).toBe(
+      'postgres://openrouter@[::1]:5432/openrouter',
+    );
+    expect(ipv6NoAuth.valkeyUrl).toBe('redis://[::1]:6379/0');
+  });
+
   it('lets PORT override --port and falls CRYPTO_SECRET back to SESSION_SECRET', () => {
     const config = loadAppConfig(
       {
         PORT: '5050',
         SESSION_SECRET: 'my-session-secret',
         VALKEY_URL: 'redis://127.0.0.1:6379',
-        NODE_TYPE: 'slave',
-        NODE_NAME: 'worker-01',
       },
       {port: 3000},
     );
@@ -90,13 +140,6 @@ describe('Environment configuration and three-state TRUSTED_PROXIES', () => {
     expect(config.sessionSecret).toBe('my-session-secret');
     expect(config.cryptoSecret).toBe('my-session-secret');
     expect(config.memoryCacheEnabled).toBe(true);
-    expect(config.isMasterNode).toBe(false);
-    expect(config.nodeIdentity).toEqual({
-      name: 'worker-01',
-      source: 'manual',
-      manuallyConfigured: true,
-      shouldConfigureManually: false,
-    });
   });
 
   it('rejects insecure SESSION_SECRET=random_string and invalid coupled cookie origins', () => {

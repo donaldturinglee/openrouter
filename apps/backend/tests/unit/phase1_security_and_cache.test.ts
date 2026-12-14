@@ -503,7 +503,7 @@ describe('Phase 1 unit security, crypto, cache fencing, email, and rate-limiting
       emailSvc.sendRegistrationVerificationEmail(
         'cleanuser@allowed.org',
         '123456',
-        'en',
+        'en-US',
       ),
     ).rejects.toThrow(/Resend email delivery failed/);
     expect(receivedCommands.length).toBe(smtpCountBefore);

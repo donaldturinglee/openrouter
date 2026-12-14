@@ -821,7 +821,7 @@ export class PricingCatalogService {
   }
 
   private async rebuildPricingCatalog(): Promise<CachedPricingCatalog> {
-    const {db, optionCenter} = this.deps;
+    const {db} = this.deps;
     const enabledAbilities = await listEnabledAbilitiesWithChannels(db);
     const allMeta = await listAllActiveModelsMeta(db);
     const allVendors = await listAllActiveVendors(db);
@@ -985,7 +985,6 @@ export class PricingCatalogService {
     }
 
     const maps = this.getEffectiveModelMaps();
-    const selfUse = optionCenter.getBool('SelfUseModeEnabled', false);
 
     const items: PricingItemDto[] = [];
     for (const [modelName, groupSet] of modelGroupsMap.entries()) {
@@ -1013,9 +1012,7 @@ export class PricingCatalogService {
       } else {
         quotaType = 0;
         modelRatio =
-          maps.modelRatio[modelName] ??
-          maps.modelRatio[normalized] ??
-          (selfUse ? 37.5 : 37.5);
+          maps.modelRatio[modelName] ?? maps.modelRatio[normalized] ?? 37.5;
         const configuredCompletion =
           maps.completionRatio[modelName] ?? maps.completionRatio[normalized];
         completionRatio = resolveCompletionRatioInfo(
@@ -1299,13 +1296,6 @@ export class PricingCatalogService {
 
     if (Object.prototype.hasOwnProperty.call(result, 'ModelPrice')) {
       return result;
-    }
-
-    if (
-      !Object.prototype.hasOwnProperty.call(result, 'ModelRatio') &&
-      this.deps.optionCenter.getBool('SelfUseModeEnabled', false)
-    ) {
-      result.ModelRatio = 37.5;
     }
 
     const configuredCompletion =

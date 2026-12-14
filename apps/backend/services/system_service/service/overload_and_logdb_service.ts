@@ -338,12 +338,7 @@ export class SystemPerformanceMonitor {
  */
 export async function runSeparateLogDatabaseMigrations(
   logDb: DatabaseClient,
-  isMasterNode: boolean,
 ): Promise<boolean> {
-  if (!isMasterNode) {
-    return false;
-  }
-
   await logDb.execute(sql`
     CREATE TABLE IF NOT EXISTS "logs" (
       "id" serial PRIMARY KEY NOT NULL,

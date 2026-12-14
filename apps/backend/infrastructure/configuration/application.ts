@@ -1,6 +1,5 @@
 import {randomUUID} from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 
 import type {PasswordHashAlgorithm} from '../../framework/security/passwords.js';
@@ -9,12 +8,65 @@ import {
   type TrustedProxiesPolicy,
 } from './trusted_proxies.js';
 
-/** Node identity metadata reported by health and cluster sync endpoints. */
-export interface NodeIdentity {
-  readonly name: string;
-  readonly source: 'manual' | 'hostname';
-  readonly manuallyConfigured: boolean;
-  readonly shouldConfigureManually: boolean;
+function formatUrlHost(rawHost: string): string {
+  return rawHost.includes(':') && !rawHost.startsWith('[')
+    ? `[${rawHost}]`
+    : rawHost;
+}
+
+/**
+ * Resolves the PostgreSQL connection URL from `POSTGRES_*` split fields
+ * (or an explicit `DATABASE_URL` / `SQL_DSN` override when provided).
+ */
+export function resolveDatabaseUrl(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const explicit = (env.DATABASE_URL ?? env.SQL_DSN ?? '').trim();
+  if (explicit) {
+    return explicit;
+  }
+
+  const host = (env.POSTGRES_HOST ?? '').trim();
+  const db = (env.POSTGRES_DB ?? '').trim();
+  if (!host || !db) {
+    return '';
+  }
+
+  const port = (env.POSTGRES_PORT ?? '').trim() || '5432';
+  const user = (env.POSTGRES_USER ?? '').trim();
+  const password = env.POSTGRES_PASSWORD ?? '';
+  const auth = user
+    ? password !== ''
+      ? `${encodeURIComponent(user)}:${encodeURIComponent(password)}@`
+      : `${encodeURIComponent(user)}@`
+    : '';
+
+  return `postgres://${auth}${formatUrlHost(host)}:${port}/${encodeURIComponent(db)}`;
+}
+
+/**
+ * Resolves the Valkey connection URL from `VALKEY_*` split fields
+ * (or an explicit `VALKEY_URL` / `REDIS_CONN_STRING` override when provided).
+ */
+export function resolveValkeyUrl(
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const explicit = (env.VALKEY_URL ?? env.REDIS_CONN_STRING ?? '').trim();
+  if (explicit) {
+    return explicit;
+  }
+
+  const host = (env.VALKEY_HOST ?? '').trim();
+  if (!host) {
+    return '';
+  }
+
+  const port = (env.VALKEY_PORT ?? '').trim() || '6379';
+  const password = env.VALKEY_PASSWORD ?? '';
+  const db = (env.VALKEY_DB ?? '').trim() || '0';
+  const auth = password !== '' ? `:${encodeURIComponent(password)}@` : '';
+
+  return `redis://${auth}${formatUrlHost(host)}:${port}/${encodeURIComponent(db)}`;
 }
 
 /** CLI overrides passed from the process entry point into configuration resolution. */
@@ -62,12 +114,7 @@ export interface AppConfig {
   readonly userSessionRevokedRetentionDays: number;
   readonly userSessionHourlyAlertThreshold: number;
   readonly rateLimits: RateLimitSettings;
-  readonly nodeType: string;
-  readonly isMasterNode: boolean;
-  readonly nodeIdentity: NodeIdentity;
-  readonly defaultLanguage: string;
   readonly trustedProxies: TrustedProxiesPolicy;
-  readonly frontendBaseUrl: string;
   readonly frontendBuildDir: string;
   readonly syncFrequencySeconds: number;
   readonly shutdownTimeoutSeconds: number;
@@ -281,24 +328,6 @@ function resolvePasswordHashAlgorithm(
   throw new Error('Unsupported account password hashing configuration.');
 }
 
-function resolveNodeIdentity(env: NodeJS.ProcessEnv): NodeIdentity {
-  const configured = (env.NODE_NAME ?? '').trim();
-  if (configured !== '') {
-    return {
-      name: configured,
-      source: 'manual',
-      manuallyConfigured: true,
-      shouldConfigureManually: false,
-    };
-  }
-  return {
-    name: os.hostname(),
-    source: 'hostname',
-    manuallyConfigured: false,
-    shouldConfigureManually: true,
-  };
-}
-
 /**
  * Validates and resolves all backend environment variables and CLI overrides in one place.
  */
@@ -308,7 +337,7 @@ export function loadAppConfig(
 ): AppConfig {
   const warnings: string[] = [];
 
-  const version = (env.VERSION ?? '').trim() || 'v0.0.0';
+  const version = (env.VERSION ?? '').trim() || '0.0.0';
   const debug = (env.DEBUG ?? '').trim().toLowerCase() === 'true';
   const host = (env.HOST ?? '').trim();
 
@@ -485,37 +514,25 @@ export function loadAppConfig(
     warnings.push(trustedProxies.warning);
   }
 
-  const databaseUrl = (env.DATABASE_URL ?? env.SQL_DSN ?? '').trim();
+  const databaseUrl = resolveDatabaseUrl(env);
   if (databaseUrl.toLowerCase().startsWith('clickhouse://')) {
-    throw new Error('Primary DATABASE_URL cannot use ClickHouse');
+    throw new Error('Primary PostgreSQL database URL cannot use ClickHouse');
   }
   const logDatabaseUrl = (env.LOG_DATABASE_URL ?? env.LOG_SQL_DSN ?? '').trim();
 
-  const valkeyUrl = (env.VALKEY_URL ?? env.REDIS_CONN_STRING ?? '').trim();
+  const valkeyUrl = resolveValkeyUrl(env);
   const valkeyPoolSize = Math.max(
     1,
     parseIntOrDefault(env, 'REDIS_POOL_SIZE', 10, warnings),
   );
 
-  const nodeType = (env.NODE_TYPE ?? '').trim();
-  const isMasterNode = nodeType !== 'slave';
-  const nodeIdentity = resolveNodeIdentity(env);
-  const defaultLanguage = (env.DEFAULT_LANGUAGE ?? '').trim();
-
-  const frontendBaseUrl = (env.FRONTEND_BASE_URL ?? '')
-    .trim()
-    .replace(/\/+$/, '');
-  if (isMasterNode && frontendBaseUrl !== '') {
-    warnings.push('FRONTEND_BASE_URL is ignored on master node');
-  }
-
   const sourceWebBuildDir = path.resolve(
     import.meta.dirname,
-    '../../../web/build',
+    '../../../dashboard-web/build',
   );
   const defaultWebBuildDir = fs.existsSync(sourceWebBuildDir)
     ? sourceWebBuildDir
-    : path.resolve(import.meta.dirname, '../../../../web/build');
+    : path.resolve(import.meta.dirname, '../../../../dashboard-web/build');
   const frontendBuildDir = path.resolve(
     (env.FRONTEND_BUILD_DIR ?? '').trim() || defaultWebBuildDir,
   );
@@ -692,12 +709,7 @@ export function loadAppConfig(
     userSessionRevokedRetentionDays,
     userSessionHourlyAlertThreshold,
     rateLimits,
-    nodeType,
-    isMasterNode,
-    nodeIdentity,
-    defaultLanguage,
     trustedProxies,
-    frontendBaseUrl,
     frontendBuildDir,
     syncFrequencySeconds,
     shutdownTimeoutSeconds,

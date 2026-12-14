@@ -1,34 +1,21 @@
 # Development overrides for compose.yml:
 #   podman compose -f compose.yml -f compose.development.yml up -d
-# Runs PostgreSQL and Valkey (and optional log-postgres under
-# `--profile separate-log-db`) on localhost while the backend runs on the host
+# Runs PostgreSQL and Valkey on localhost while the backend runs on the host
 # via `npm run dev:backend`.
 services:
   postgres:
+    # The image creates its user and database from POSTGRES_USER,
+    # POSTGRES_PASSWORD, and POSTGRES_DB in .env.development.
     env_file:
-      - path: .env.development
-        required: false
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-openrouter}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openrouter}
-      POSTGRES_DB: ${POSTGRES_DB:-openrouter}
+      - .env.development
     # Only on the loopback interface, where the host's dev server connects.
     ports:
       - '127.0.0.1:5432:5432'
-  log-postgres:
-    env_file:
-      - path: .env.development
-        required: false
-    environment:
-      POSTGRES_USER: ${LOG_POSTGRES_USER:-openrouter_logs}
-      POSTGRES_PASSWORD: ${LOG_POSTGRES_PASSWORD:-openrouter_logs}
-      POSTGRES_DB: ${LOG_POSTGRES_DB:-openrouter_logs}
-    ports:
-      - '127.0.0.1:5433:5432'
   valkey:
+    # The server requires the password that VALKEY_PASSWORD sets in
+    # .env.development, if any.
     env_file:
-      - path: .env.development
-        required: false
+      - .env.development
     # Only on the loopback interface, where the host's dev server connects.
     ports:
       - '127.0.0.1:6379:6379'

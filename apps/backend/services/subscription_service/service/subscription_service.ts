@@ -274,7 +274,6 @@ export interface SubscriptionServiceDeps {
   readonly optionCenter: OptionCenter;
   readonly authCache: AuthCacheManager;
   readonly valkey?: ValkeyClientLike;
-  readonly isMasterNode?: boolean;
   readonly nowSeconds?: () => number;
   readonly onLog?: (line: string) => void;
 }
@@ -317,11 +316,8 @@ export class SubscriptionService implements SubscriptionProviderHooks {
     this.gatewayHook = hook;
   }
 
-  /** Starts master-only 1-minute expiry/reset and 30-minute pre-consume cleanup timers (`ROADMAP.md:312`). */
+  /** Starts 1-minute expiry/reset and 30-minute pre-consume cleanup timers (`ROADMAP.md:312`). */
   startBackgroundWorkers(): void {
-    if (!this.deps.isMasterNode) {
-      return;
-    }
     if (!this.sweepTimer) {
       this.sweepTimer = setInterval(() => {
         void this.runExpiryAndResetSweep(300).catch((err) => {

@@ -98,12 +98,14 @@ export async function rootUserExists(db: QueryExecutor): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** Inserts the initial root administrator account during first-run setup. */
+/** Inserts a root administrator account (`role = ROOT`). */
 export async function createRootUser(
   db: QueryExecutor,
   params: {
     username: string;
     passwordHash: string;
+    email?: string;
+    displayName?: string;
     quota?: number;
     createdAtSeconds?: number;
   },
@@ -114,7 +116,8 @@ export async function createRootUser(
     .values({
       username: params.username,
       password: params.passwordHash,
-      displayName: 'Root User',
+      email: params.email ? normalizeEmail(params.email) : '',
+      displayName: params.displayName ?? 'Root User',
       role: USER_ROLE.ROOT,
       status: USER_STATUS.ENABLED,
       quota: params.quota ?? INITIAL_ROOT_USER_QUOTA,

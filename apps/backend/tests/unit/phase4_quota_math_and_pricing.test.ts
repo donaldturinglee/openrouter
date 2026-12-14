@@ -277,8 +277,8 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       expect(l2.level).toBe(2);
       expect(l2.mode).toBe('fixed_price');
 
-      // Level 5: Unconfigured model rejects with 400 when `SelfUseModeEnabled=false` & `acceptUnset=false`,
-      // and falls back to `37.5` when `acceptUnset=true` or `SelfUseModeEnabled=true`!
+      // Level 5: Unconfigured model rejects with 400 when `acceptUnset=false`,
+      // and falls back to `37.5` when `acceptUnset=true`!
       expect(
         resolveFiveLevelPricingPrecedence('totally-unknown-llm', oc, false)
           .mode,

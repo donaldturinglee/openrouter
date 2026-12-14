@@ -16,3 +16,6 @@ blob-report/
 # Environment
 .env
 .env.*
+
+# Logs
+logs/

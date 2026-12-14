@@ -18,9 +18,9 @@ import {
   generateLoginRsaPrivateKeyPem,
 } from '../../framework/security/password_transport_crypto.js';
 import {loadAppConfig} from '../../infrastructure/configuration/application.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {createApp} from '../../main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {
   REFRESH_COOKIE_NAME,
   SESSION_HINT_COOKIE_NAME,
@@ -94,12 +94,6 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     });
 
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-      argon2Overrides: FAST_ARGON2,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     const sentEmails: Array<{to: string; html: string}> = [];
@@ -107,7 +101,6 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       config,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       argon2Overrides: FAST_ARGON2,
       nowMs: () => clockMs,
@@ -128,14 +121,11 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     const {app} = created;
 
     // Initialize system root account
-    await request(app)
-      .post('/api/setup')
-      .send({
-        username: 'rootp1',
-        password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
-      })
-      .expect(200);
+    await createRootAccount(db, {
+      username: 'rootp1',
+      password: 'RootPassword123!',
+      argon2Overrides: FAST_ARGON2,
+    });
 
     // Enable Resend + EmailVerification for user registration
     await optionCenter.updateOptionsBatch(db, [
@@ -346,7 +336,6 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       config: secureConfig,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       passwordCrypto,
       argon2Overrides: FAST_ARGON2,

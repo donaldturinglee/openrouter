@@ -16,8 +16,8 @@ import {createRoleAuthMiddleware} from '../../framework/security/auth_middleware
 import {loadAppConfig} from '../../infrastructure/configuration/application.js';
 import {createApp} from '../../main.js';
 import {ChannelType} from '../../services/channel_service/domain/channel.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {auditLogs} from '../../services/user_service/domain/audit_log.js';
 import {authFlows} from '../../services/user_service/domain/auth_flow.js';
 import {users} from '../../services/user_service/domain/user.js';
@@ -303,11 +303,6 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       {},
     );
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     // Register an intentionally UNDECLARED `/api/internal/undeclared_pat_probe` route
@@ -333,7 +328,6 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       config,
       db,
       optionCenter,
-      setupManager,
       argon2Overrides: FAST_ARGON2,
       bcryptRounds: 4,
       fetchFn: mockFetch,
@@ -356,12 +350,11 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
 
     try {
       // 1. Setup root account & configure ServerAddress + OAuth providers
-      const setupRes = await request(app).post('/api/setup').send({
+      await createRootAccount(db, {
         username: 'rootp8',
         password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
+        argon2Overrides: FAST_ARGON2,
       });
-      expect(setupRes.status).toBe(200);
 
       const rootLogin1 = await request(app).post('/api/user/login').send({
         username: 'rootp8',

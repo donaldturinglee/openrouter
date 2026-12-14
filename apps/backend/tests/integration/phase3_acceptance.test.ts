@@ -22,8 +22,8 @@ import {
 } from '../../services/channel_service/domain/channel.js';
 import {findChannelById} from '../../services/channel_service/repository/channel_repository.js';
 import {ChannelCacheManager} from '../../services/channel_service/service/channel_cache_service.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER} from '../unit/valkey_lua_test_helper.js';
 
 const FAST_ARGON2 = {memory: 64, passes: 1, parallelism: 1};
@@ -388,12 +388,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
     });
 
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-      argon2Overrides: FAST_ARGON2,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     const channelCache = new ChannelCacheManager({
@@ -409,7 +403,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
       config,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       channelCache,
       argon2Overrides: FAST_ARGON2,
@@ -421,14 +414,11 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
 
     try {
       // 1. Initialize root account & login
-      const setupRes = await request(app).post('/api/setup').send({
+      await createRootAccount(db, {
         username: 'rootp3',
         password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
-        SelfUseModeEnabled: true,
-        DemoSiteEnabled: false,
+        argon2Overrides: FAST_ARGON2,
       });
-      expect(setupRes.status).toBe(200);
 
       const loginRes = await request(app).post('/api/user/login').send({
         username: 'rootp3',
@@ -436,6 +426,16 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
       });
       expect(loginRes.status).toBe(200);
       const rootBearer = `Bearer ${loginRes.body.data.access_token as string}`;
+
+      await request(app)
+        .post('/api/user/setting')
+        .set('Authorization', rootBearer)
+        .send({
+          notify_type: 'email',
+          quota_warning_threshold: 500_000,
+          accept_unset_model_ratio_model: true,
+        })
+        .expect(200);
 
       // Configure RetryTimes = 2, AutomaticDisableChannelEnabled = true, AutomaticEnableChannelEnabled = true
       for (const [key, value] of [

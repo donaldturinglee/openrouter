@@ -25,10 +25,7 @@ import {
   createHeaderNavModulePublicOrUserAuthMiddleware,
   fetchUptimeKumaStatus,
 } from '../../service/ionet_and_peripheral_ops_service.js';
-import type {
-  ClusterSyncAndInstanceService,
-  DistributedSystemTaskScheduler,
-} from '../../service/node_sync_and_scheduler_service.js';
+import type {SystemTaskScheduler} from '../../service/system_task_and_workers_service.js';
 import type {OptionCenter} from '../../service/option_service.js';
 import {
   type SystemPerformanceMonitor,
@@ -61,8 +58,7 @@ export function createPhase10ConsoleRouter(deps: {
   quotaAnalytics: QuotaDataAnalyticsService;
   perfMetricsService: PerfMetricsService;
   perfMonitor: SystemPerformanceMonitor;
-  clusterSync: ClusterSyncAndInstanceService;
-  taskScheduler: DistributedSystemTaskScheduler;
+  taskScheduler: SystemTaskScheduler;
   workerProxy: WorkerProxyService;
   ionetService: IoNetDeploymentService;
   currentVersion: string;
@@ -321,34 +317,8 @@ export function createPhase10ConsoleRouter(deps: {
   });
 
   // ==========================================================================
-  // 4. Cluster Instances, 7-Topic Sync, & Distributed `system_tasks` (`ROADMAP.md:417-421`)
+  // 4. Background `system_tasks` Management
   // ==========================================================================
-
-  router.get('/system-info/instances', rootAuth, async (_req, res) => {
-    const items = await deps.clusterSync.listClusterInstances();
-    sendApiSuccess(res, items);
-  });
-
-  router.get('/system-info/sync', rootAuth, async (_req, res) => {
-    const status = await deps.clusterSync.getClusterSyncStatus();
-    sendApiSuccess(res, status);
-  });
-
-  router.delete('/system-info/stale-instances', rootAuth, async (_req, res) => {
-    const data = await deps.clusterSync.deleteStaleInstances();
-    sendApiSuccess(res, data);
-  });
-
-  router.delete(
-    '/system-info/instances/:node_name',
-    rootAuth,
-    async (req, res) => {
-      const data = await deps.clusterSync.deleteInstanceByName(
-        String(req.params.node_name ?? ''),
-      );
-      sendApiSuccess(res, data);
-    },
-  );
 
   router.post('/system-task/log-cleanup', rootAuth, async (req, res) => {
     const body = parseBodyObj(req);

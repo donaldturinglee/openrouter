@@ -1,0 +1,910 @@
+@import '@gamecrafters/base-ui/main.css';
+@import 'tailwindcss';
+
+/* Variable Anthropic editorial faces (300–800 weight axis):
+   - AnthropicSans for UI controls, metadata, and crisp functional lead statements
+   - AnthropicSerif for display headlines, editorial storytelling, and section titles
+   - AnthropicMono for API routes, model IDs, metrics, and SDK code blocks */
+@font-face {
+  font-family: 'AnthropicSans';
+  src: url('../assets/fonts/AnthropicSans-Romans.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'AnthropicSans';
+  src: url('../assets/fonts/AnthropicSans-Italics.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'AnthropicSerif';
+  src: url('../assets/fonts/AnthropicSerif-Romans.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'AnthropicSerif';
+  src: url('../assets/fonts/AnthropicSerif-Italics.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'AnthropicMono';
+  src: url('../assets/fonts/AnthropicMono.woff2') format('woff2');
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme {
+  --font-sans:
+    'AnthropicSans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji',
+    'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+  --font-serif:
+    'AnthropicSerif', ui-serif, Georgia, Cambria, 'Times New Roman', Times,
+    serif;
+  --font-mono:
+    'AnthropicMono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'Liberation Mono', 'Courier New', monospace;
+
+  /* Editorial neutral and mineral palette measured 1:1 from anthropic.com */
+  --color-gc-white: #ffffff;
+  --color-gc-ivory: #faf9f5;
+  --color-gc-stone-100: #f5f4ed;
+  --color-gc-stone-150: #f0eee6;
+  --color-gc-stone-200: #e8e6dc;
+  --color-gc-stone-250: #dedcd1;
+  --color-gc-stone-300: #d1cfc5;
+  --color-gc-stone-400: #b0aea5;
+  --color-gc-stone-500: #87867f;
+  --color-gc-stone-550: #73726c;
+  --color-gc-stone-600: #5e5d59;
+  --color-gc-stone-700: #3d3d3a;
+  --color-gc-stone-750: #30302e;
+  --color-gc-slate-800: #262624;
+  --color-gc-slate-850: #1f1e1d;
+  --color-gc-slate-900: #1a1918;
+  --color-gc-slate: #141413;
+
+  /* Secondary editorial mineral & terracotta accents from anthropic.com */
+  --color-gc-clay: #d97757;
+  --color-gc-clay-hover: #c6613f;
+  --color-gc-clay-ink: #8f3b1e;
+  --color-gc-oat: #e3dacc;
+  --color-gc-olive: #788c5d;
+  --color-gc-olive-ink: #2f431d;
+  --color-gc-cactus: #bcd1ca;
+  --color-gc-cactus-ink: #1e473c;
+  --color-gc-sky: #6a9bcc;
+  --color-gc-heather: #cbcadb;
+  --color-gc-fig: #c46686;
+  --color-gc-coral: #ebcece;
+  --color-gc-iris: #dfdbfd;
+  --color-gc-iris-deep: #4a3aa7;
+  --color-gc-periwinkle: #cde2fb;
+  --color-gc-periwinkle-deep: #184f95;
+}
+
+@theme inline {
+  --color-brand: var(--background-color-accent-emphasis);
+  --color-on-brand: var(--foreground-color-on-emphasis);
+  --color-surface: var(--background-color-default);
+  --color-canvas: var(--background-color-inset);
+  --color-line: var(--border-color-default);
+  --color-line-strong: var(--border-color-emphasis);
+  --color-ink: var(--foreground-color-default);
+  --color-ink-muted: var(--foreground-color-muted);
+  --color-ink-faint: var(--foreground-color-disabled);
+  --color-accent: var(--foreground-color-accent);
+  --color-accent-line: var(--border-color-accent-emphasis);
+  --color-accent-muted: var(--background-color-accent-muted);
+  --color-hover: var(--control-transparent-background-color-hover);
+  --color-selected: var(--control-transparent-background-color-selected);
+  --color-danger: var(--foreground-color-danger);
+  --color-danger-muted: var(--background-color-danger-muted);
+  --color-success: var(--foreground-color-success);
+  --color-success-muted: var(--background-color-success-muted);
+  --color-attention: var(--foreground-color-attention);
+  --color-attention-muted: var(--background-color-attention-muted);
+  --shadow-raised: var(--shadow-resting-small);
+  --shadow-floating: var(--shadow-floating-medium);
+}
+
+/* Point Base UI font stacks and semantic tokens to the Anthropic editorial system */
+:root,
+[data-theme='light'] {
+  --font-stack-sans-serif: var(--font-sans);
+  --font-stack-sans-serif-display: var(--font-sans);
+  --font-stack-system: var(--font-sans);
+  --font-stack-monospace: var(--font-mono);
+
+  --background-color-default: #faf9f5;
+  --background-color-inset: #f5f4ed;
+  --background-color-muted: #f0eee6;
+  --background-color-subtle: #f5f4ed;
+  --overlay-background-color: #ffffff;
+  --overlay-border-color: #e8e6dc;
+  --border-color-default: #e8e6dc;
+  --border-color-muted: #f0eee6;
+  --border-color-emphasis: #d1cfc5;
+
+  --foreground-color-default: #141413;
+  --foreground-color-muted: #5e5d59;
+  --foreground-color-disabled: #87867f;
+
+  --background-color-accent-emphasis: #141413;
+  --foreground-color-on-emphasis: #faf9f5;
+  --foreground-color-accent: #c6613f;
+  --border-color-accent-emphasis: #d97757;
+  --background-color-accent-muted: #f5ebe6;
+
+  --button-primary-background-color-rest: #141413;
+  --button-primary-background-color-hover: #30302e;
+  --button-primary-background-color-active: #262624;
+  --button-primary-background-color-disabled: #b0aea5;
+  --button-primary-border-color-rest: #141413;
+  --button-primary-foreground-color-rest: #faf9f5;
+  --button-primary-icon-color-rest: #faf9f5;
+
+  --control-background-color-rest: #f5f4ed;
+  --control-background-color-hover: #e8e6dc;
+  --control-background-color-active: #dedcd1;
+  --control-border-color-rest: #dedcd1;
+  --control-transparent-background-color-hover: #f0eee6;
+  --control-transparent-background-color-selected: #e8e6dc;
+
+  --gc-card-bg: #f5f4ed;
+  --gc-card-bg-elevated: #ffffff;
+  --gc-card-border: #e8e6dc;
+  --gc-rule-border: #dedcd1;
+  --gc-pill-bg: #f5f4ed;
+  --gc-pill-bg-hover: #e8e6dc;
+  --gc-pill-border: #e8e6dc;
+  --gc-pill-border-hover: #dedcd1;
+  --gc-pill-ink: #3d3d3a;
+  --gc-pill-active-bg: #141413;
+  --gc-pill-active-ink: #faf9f5;
+  --gc-btn-sec-bg: #e8e6dc;
+  --gc-btn-sec-bg-hover: #dedcd1;
+  --gc-btn-sec-border: #dedcd1;
+  --gc-btn-sec-ink: #141413;
+  --gc-pictogram-highlight: #e3dacc;
+  --gc-shimmer-ink: #141413;
+  --gc-shimmer-peak: color-mix(in srgb, #141413 30%, #ffffff);
+
+  /* Auth card tokens measured from claude.ai/login + platform.claude.com */
+  --gc-auth-card-bg: #ffffff;
+  --gc-auth-card-border: rgb(20 20 19 / 0.085);
+  --gc-auth-card-shadow:
+    0 4px 24px 0 rgb(20 20 19 / 0.022), 0 16px 36px 0 rgb(20 20 19 / 0.028);
+  --gc-auth-banner-ring: inset 0 0 0 1px rgb(20 20 19 / 0.12);
+  --gc-auth-field-fill: rgb(20 20 19 / 0.048);
+  --gc-auth-field-hover: rgb(20 20 19 / 0.072);
+  --gc-auth-btn-sec-fill: rgb(20 20 19 / 0.05);
+  --gc-auth-btn-sec-hover: rgb(20 20 19 / 0.09);
+  --gc-auth-btn-sec-active: rgb(20 20 19 / 0.13);
+  --gc-auth-focus-shadow:
+    inset 0 0 0 1px var(--gc-auth-card-bg), 0 0 0 1.5px #d97757,
+    0 0 6px 1px rgb(217 119 87 / 0.18);
+  --gc-auth-focus-shadow-danger:
+    inset 0 0 0 1px var(--gc-auth-card-bg), 0 0 0 1.5px #c83839,
+    0 0 6px 1px rgb(200 56 57 / 0.16);
+}
+
+[data-theme='dark'],
+html.dark {
+  --font-stack-sans-serif: var(--font-sans);
+  --font-stack-sans-serif-display: var(--font-sans);
+  --font-stack-system: var(--font-sans);
+  --font-stack-monospace: var(--font-mono);
+
+  --background-color-default: #141413;
+  --background-color-inset: #1a1918;
+  --background-color-muted: #1f1e1d;
+  --background-color-subtle: #1f1e1d;
+  --overlay-background-color: #1f1e1d;
+  --overlay-border-color: #30302e;
+  --border-color-default: #30302e;
+  --border-color-muted: #262624;
+  --border-color-emphasis: #5e5d59;
+
+  --foreground-color-default: #faf9f5;
+  --foreground-color-muted: #b0aea5;
+  --foreground-color-disabled: #73726c;
+
+  --background-color-accent-emphasis: #d97757;
+  --foreground-color-on-emphasis: #141413;
+  --foreground-color-accent: #d97757;
+  --border-color-accent-emphasis: #d97757;
+  --background-color-accent-muted: rgba(217, 119, 87, 0.16);
+
+  --button-primary-background-color-rest: #faf9f5;
+  --button-primary-background-color-hover: #e8e6dc;
+  --button-primary-background-color-active: #dedcd1;
+  --button-primary-background-color-disabled: #3d3d3a;
+  --button-primary-border-color-rest: #faf9f5;
+  --button-primary-foreground-color-rest: #141413;
+  --button-primary-icon-color-rest: #141413;
+
+  --control-background-color-rest: #1f1e1d;
+  --control-background-color-hover: #262624;
+  --control-background-color-active: #30302e;
+  --control-border-color-rest: #30302e;
+  --control-transparent-background-color-hover: #262624;
+  --control-transparent-background-color-selected: #30302e;
+
+  --gc-card-bg: #1f1e1d;
+  --gc-card-bg-elevated: #262624;
+  --gc-card-border: #30302e;
+  --gc-rule-border: #30302e;
+  --gc-pill-bg: #1f1e1d;
+  --gc-pill-bg-hover: #262624;
+  --gc-pill-border: #30302e;
+  --gc-pill-border-hover: #3d3d3a;
+  --gc-pill-ink: #dedcd1;
+  --gc-pill-active-bg: #faf9f5;
+  --gc-pill-active-ink: #141413;
+  --gc-btn-sec-bg: #262624;
+  --gc-btn-sec-bg-hover: #30302e;
+  --gc-btn-sec-border: #3d3d3a;
+  --gc-btn-sec-ink: #faf9f5;
+  --gc-pictogram-highlight: #3a3834;
+  --gc-shimmer-ink: #b0aea5;
+  --gc-shimmer-peak: #faf9f5;
+
+  --gc-auth-card-bg: #1a1918;
+  --gc-auth-card-border: rgb(250 249 245 / 0.09);
+  --gc-auth-card-shadow: 0 8px 32px 0 rgb(0 0 0 / 0.36);
+  --gc-auth-banner-ring: inset 0 0 0 1px rgb(250 249 245 / 0.18);
+  --gc-auth-field-fill: rgb(250 249 245 / 0.06);
+  --gc-auth-field-hover: rgb(250 249 245 / 0.09);
+  --gc-auth-btn-sec-fill: rgb(250 249 245 / 0.08);
+  --gc-auth-btn-sec-hover: rgb(250 249 245 / 0.13);
+  --gc-auth-btn-sec-active: rgb(250 249 245 / 0.18);
+  --gc-auth-focus-shadow:
+    inset 0 0 0 1px var(--gc-auth-card-bg), 0 0 0 1.5px #d97757,
+    0 0 6px 1px rgb(217 119 87 / 0.36);
+  --gc-auth-focus-shadow-danger:
+    inset 0 0 0 1px var(--gc-auth-card-bg), 0 0 0 1.5px #f49090,
+    0 0 6px 1px rgb(220 60 61 / 0.32);
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--background-color-default);
+  color: var(--foreground-color-default);
+}
+
+body {
+  background-color: var(--background-color-default);
+  color: var(--foreground-color-default);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Unified standalone sign-in surface & card tokens ported 1:1 from gamecrafters-frontend (@gamecrafters/ui) */
+.gc-ui-signin-surface,
+.gc-ui-signin-card {
+  --gc-signin-page-bg: #ffffff;
+  --gc-signin-card-bg: #ffffff;
+  --gc-signin-border: rgb(0 0 0 / 0.08);
+  --gc-signin-banner-ring: inset 0 0 0 1px rgb(0 0 0 / 0.12);
+  --gc-signin-text-primary: rgb(0 0 0 / 0.9);
+  --gc-signin-text-secondary: rgb(0 0 0 / 0.6);
+  --gc-signin-text-disabled: rgb(0 0 0 / 0.465);
+  --gc-signin-text-accent: #1757ac;
+  --gc-signin-text-danger: #a42528;
+  --gc-signin-fill-accent: #257de0;
+  --gc-signin-fill-danger: #c83839;
+  --gc-signin-fill-primary: #191919;
+  --gc-signin-fill-primary-hover: #3c3c3c;
+  --gc-signin-fill-primary-pressed: #595959;
+  --gc-signin-on-primary: #ffffff;
+  --gc-signin-fill-secondary: rgb(0 0 0 / 0.05);
+  --gc-signin-fill-secondary-hover: rgb(0 0 0 / 0.0975);
+  --gc-signin-fill-secondary-pressed: rgb(0 0 0 / 0.1426);
+  --gc-signin-fill-disabled: rgb(0 0 0 / 0.025);
+  --gc-signin-field-fill: rgb(11 11 11 / 0.05);
+  --gc-signin-field-hover: rgb(0 0 0 / 0.075);
+  --gc-signin-card-shadow:
+    0 4px 24px 0 rgb(0 0 0 / 0.0157), 0 4px 32px 0 rgb(0 0 0 / 0.0157),
+    0 2px 64px 0 rgb(0 0 0 / 0.0118), 0 16px 32px 0 rgb(0 0 0 / 0.0118);
+  --gc-signin-focus-shadow:
+    inset 0 0 0 1px var(--gc-signin-card-bg),
+    0 0 0 1px var(--gc-signin-fill-accent), 0 0 6px 1px rgb(37 125 224 / 0.12);
+  --gc-signin-focus-shadow-danger:
+    inset 0 0 0 1px var(--gc-signin-card-bg),
+    0 0 0 1px var(--gc-signin-fill-danger), 0 0 6px 1px rgb(220 60 61 / 0.12);
+}
+
+.gc-ui-signin-surface {
+  background-color: var(--gc-signin-page-bg);
+  color: var(--gc-signin-text-primary);
+}
+
+[data-color-mode='dark'] .gc-ui-signin-surface,
+[data-color-mode='dark'] .gc-ui-signin-card,
+.gc-ui-signin-surface[data-appearance='dark'],
+.gc-ui-signin-surface[data-appearance='dark'] .gc-ui-signin-card,
+.gc-ui-signin-card[data-appearance='dark'] {
+  --gc-signin-page-bg: #111111;
+  --gc-signin-card-bg: #111111;
+  --gc-signin-border: rgb(255 255 255 / 0.06);
+  --gc-signin-banner-ring: inset 0 0 0 1px rgb(255 255 255 / 0.2);
+  --gc-signin-text-primary: rgb(255 255 255 / 0.93);
+  --gc-signin-text-secondary: rgb(255 255 255 / 0.57);
+  --gc-signin-text-disabled: rgb(255 255 255 / 0.4);
+  --gc-signin-text-accent: #6aabf1;
+  --gc-signin-text-danger: #f49090;
+  --gc-signin-fill-accent: #257de0;
+  --gc-signin-fill-danger: #dc3c3d;
+  --gc-signin-fill-primary: #efefef;
+  --gc-signin-fill-primary-hover: #d7d7d7;
+  --gc-signin-fill-primary-pressed: #c2c2c2;
+  --gc-signin-on-primary: #191919;
+  --gc-signin-fill-secondary: rgb(255 255 255 / 0.15);
+  --gc-signin-fill-secondary-hover: rgb(255 255 255 / 0.212);
+  --gc-signin-fill-secondary-pressed: rgb(255 255 255 / 0.27);
+  --gc-signin-fill-disabled: rgb(255 255 255 / 0.05);
+  --gc-signin-field-fill: rgb(255 255 255 / 0.05);
+  --gc-signin-field-hover: rgb(255 255 255 / 0.075);
+  --gc-signin-card-shadow: none;
+  --gc-signin-focus-shadow:
+    inset 0 0 0 1px var(--gc-signin-card-bg),
+    0 0 0 1px var(--gc-signin-fill-accent), 0 0 6px 1px rgb(23 87 172 / 0.6);
+  --gc-signin-focus-shadow-danger:
+    inset 0 0 0 1px var(--gc-signin-card-bg),
+    0 0 0 1px var(--gc-signin-fill-danger), 0 0 6px 1px rgb(164 37 40 / 0.6);
+}
+
+.gc-ui-signin-link {
+  color: var(--gc-signin-text-accent);
+  border-radius: 2px;
+  text-decoration-line: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+  transition:
+    color 60ms cubic-bezier(0.165, 0.84, 0.44, 1),
+    text-decoration-color 60ms cubic-bezier(0.165, 0.84, 0.44, 1),
+    box-shadow 60ms cubic-bezier(0.165, 0.84, 0.44, 1);
+}
+
+.gc-ui-signin-link:hover,
+.gc-ui-signin-link:focus-visible {
+  text-decoration-color: currentColor;
+}
+
+.gc-ui-signin-link:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: var(--gc-signin-focus-shadow);
+}
+
+/* Ensure Base UI portal overlays (ActionMenu, Tooltip, Dialog) always stack above sticky headers */
+#__baseUiPortalRoot__,
+.portal-root,
+.portal {
+  z-index: 100;
+}
+
+@layer components {
+  /* Responsive editorial container matching anthropic.com's desktop gutters */
+  .gc-container {
+    width: 100%;
+    max-width: 90rem;
+    margin-inline: auto;
+    padding-inline: clamp(1.25rem, 5vw, 4.75rem);
+  }
+
+  /* Warm editorial card surface adapting cleanly between Ivory/Stone and Deep Slate */
+  .gc-editorial-card {
+    background-color: var(--gc-card-bg);
+    border: 1px solid var(--gc-card-border);
+    border-radius: 1rem;
+  }
+
+  /* Elevated 2rem (32px) Sign-In & Auth card modeled 1:1 on claude.ai/login */
+  .gc-auth-card {
+    background-color: var(--gc-auth-card-bg);
+    border: 1px solid var(--gc-auth-card-border);
+    border-radius: 2rem;
+    box-shadow: var(--gc-auth-card-shadow);
+  }
+
+  .gc-auth-field {
+    display: flex;
+    height: 2.625rem;
+    width: 100%;
+    cursor: text;
+    align-items: center;
+    border-radius: 0.625rem;
+    background-color: var(--gc-auth-field-fill);
+    color: var(--foreground-color-default);
+    font-size: 0.9375rem;
+    line-height: 1.375rem;
+    transition:
+      background-color 85ms ease,
+      box-shadow 85ms ease;
+  }
+
+  .gc-auth-field:hover:not(:focus-within):not([data-invalid='true']) {
+    background-color: var(--gc-auth-field-hover);
+  }
+
+  .gc-auth-field:focus-within:not([data-invalid='true']) {
+    box-shadow: var(--gc-auth-focus-shadow);
+  }
+
+  .gc-auth-field[data-invalid='true'] {
+    box-shadow: inset 0 0 0 1px var(--foreground-color-danger);
+  }
+
+  .gc-auth-field[data-invalid='true']:focus-within {
+    box-shadow: var(--gc-auth-focus-shadow-danger);
+  }
+
+  .gc-auth-btn-primary {
+    display: inline-flex;
+    min-height: 2.625rem;
+    width: 100%;
+    cursor: pointer;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border: 0;
+    border-radius: 0.625rem;
+    background-color: var(--gc-pill-active-bg);
+    padding: 0.5625rem 1rem;
+    color: var(--gc-pill-active-ink);
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+    font-weight: 450;
+    line-height: 1.375rem;
+    text-decoration: none;
+    outline: none;
+    user-select: none;
+    transition:
+      opacity 90ms ease,
+      box-shadow 90ms ease;
+  }
+
+  .gc-auth-btn-primary:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  .gc-auth-btn-primary:focus-visible {
+    box-shadow: var(--gc-auth-focus-shadow);
+  }
+
+  .gc-auth-btn-primary:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
+  .gc-auth-btn-secondary {
+    display: inline-flex;
+    min-height: 2.625rem;
+    width: 100%;
+    cursor: pointer;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border: 0;
+    border-radius: 0.625rem;
+    background-color: var(--gc-auth-btn-sec-fill);
+    padding: 0.5625rem 1rem;
+    color: var(--foreground-color-default);
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+    font-weight: 450;
+    line-height: 1.375rem;
+    text-decoration: none;
+    outline: none;
+    user-select: none;
+    transition:
+      background-color 90ms ease,
+      box-shadow 90ms ease,
+      opacity 90ms ease;
+  }
+
+  .gc-auth-btn-secondary:hover:not(:disabled) {
+    background-color: var(--gc-auth-btn-sec-hover);
+  }
+
+  .gc-auth-btn-secondary:active:not(:disabled) {
+    background-color: var(--gc-auth-btn-sec-active);
+  }
+
+  .gc-auth-btn-secondary:focus-visible {
+    box-shadow: var(--gc-auth-focus-shadow);
+  }
+
+  .gc-auth-btn-secondary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .gc-auth-link {
+    color: var(--foreground-color-accent);
+    border-radius: 2px;
+    text-decoration-line: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+    text-underline-offset: 3px;
+    transition:
+      color 80ms ease,
+      text-decoration-color 80ms ease,
+      box-shadow 80ms ease;
+  }
+
+  .gc-auth-link:hover,
+  .gc-auth-link:focus-visible {
+    text-decoration-color: currentColor;
+  }
+
+  .gc-auth-link:focus-visible {
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    box-shadow: var(--gc-auth-focus-shadow);
+  }
+
+  /* Radial-dot architectural field behind auth & setup stages (platform.claude.com) */
+  .pf-dot-stage {
+    background-image: radial-gradient(
+      color-mix(in srgb, #73726c 30%, transparent) 1px,
+      transparent 1.2px
+    );
+    background-size: 14px 14px;
+    mask-image: radial-gradient(
+      ellipse 65% 55% at 50% 45%,
+      transparent 15%,
+      #000 85%
+    );
+    -webkit-mask-image: radial-gradient(
+      ellipse 65% 55% at 50% 45%,
+      transparent 15%,
+      #000 85%
+    );
+  }
+
+  /* Top navigation & filter pill button matching anthropic.com */
+  .gc-nav-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3125rem;
+    height: 1.9375rem;
+    padding-inline: 0.875rem;
+    border-radius: 9999px;
+    border: 1px solid var(--gc-pill-border);
+    background-color: var(--gc-pill-bg);
+    color: var(--gc-pill-ink);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    font-weight: 450;
+    line-height: 1.25rem;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease,
+      box-shadow 140ms ease;
+  }
+
+  .gc-nav-pill:hover:not([data-active='true']) {
+    background-color: var(--gc-pill-bg-hover);
+    border-color: var(--gc-pill-border-hover);
+    color: var(--foreground-color-default);
+  }
+
+  .gc-nav-pill[data-active='true'] {
+    background-color: var(--gc-pill-active-bg);
+    border-color: var(--gc-pill-active-bg);
+    color: var(--gc-pill-active-ink);
+  }
+
+  /* Small square utility button in headers and carousels (8px radius, 1px stone border) */
+  .gc-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--gc-pill-border);
+    background-color: var(--gc-pill-bg);
+    color: var(--gc-pill-ink);
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .gc-icon-btn:hover:not(:disabled) {
+    background-color: var(--gc-pill-bg-hover);
+    border-color: var(--gc-pill-border-hover);
+    color: var(--foreground-color-default);
+  }
+
+  .gc-icon-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  /* Medium action buttons (10px corner radius matching anthropic.com) */
+  .gc-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0.5625rem 1.3125rem;
+    border-radius: 0.625rem;
+    border: 1px solid var(--gc-pill-active-bg);
+    background-color: var(--gc-pill-active-bg);
+    color: var(--gc-pill-active-ink);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    line-height: 1.4;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      opacity 140ms ease;
+  }
+
+  .gc-btn-primary:hover:not(:disabled) {
+    opacity: 0.88;
+  }
+
+  .gc-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0.5625rem 1.3125rem;
+    border-radius: 0.625rem;
+    border: 1px solid var(--gc-btn-sec-border);
+    background-color: var(--gc-btn-sec-bg);
+    color: var(--gc-btn-sec-ink);
+    font-size: 0.9375rem;
+    font-weight: 450;
+    line-height: 1.4;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .gc-btn-secondary:hover:not(:disabled) {
+    background-color: var(--gc-btn-sec-bg-hover);
+    color: var(--foreground-color-default);
+  }
+
+  .gc-btn-ivory {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0.5625rem 1.3125rem;
+    border-radius: 0.625rem;
+    border: 1px solid #faf9f5;
+    background-color: #faf9f5;
+    color: #141413;
+    font-size: 0.9375rem;
+    font-weight: 500;
+    line-height: 1.4;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .gc-btn-ivory:hover {
+    background-color: #e8e6dc;
+    border-color: #e8e6dc;
+  }
+
+  .gc-btn-clay {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0.5625rem 1.3125rem;
+    border-radius: 0.625rem;
+    border: 1px solid #c6613f;
+    background-color: #d97757;
+    color: #141413;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.4;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .gc-btn-clay:hover {
+    background-color: #c6613f;
+    border-color: #b25232;
+    color: #faf9f5;
+  }
+
+  /* Ruled editorial section eyebrow matching anthropic.com's FeaturedEyebrow */
+  .gc-eyebrow-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 1rem;
+    border-top: 1px solid var(--gc-rule-border);
+    border-bottom: 1px solid var(--gc-rule-border);
+    color: var(--foreground-color-default);
+    font-size: 0.8125rem;
+    font-weight: 700;
+    line-height: 1.25rem;
+    letter-spacing: 0.01em;
+  }
+
+  /* Tiny 36x18 pill indicator/trigger at the top-left of anthropic.com cards */
+  .gc-tiny-more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.25rem;
+    height: 1.125rem;
+    border-radius: 9999px;
+    border: 1px solid var(--gc-btn-sec-border);
+    background-color: var(--gc-btn-sec-bg);
+    color: var(--gc-btn-sec-ink);
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .gc-tiny-more:hover,
+  .gc-tiny-more[data-open='true'] {
+    background-color: var(--gc-pill-active-bg);
+    border-color: var(--gc-pill-active-bg);
+    color: var(--gc-pill-active-ink);
+  }
+
+  .gc-nav-pill:focus-visible,
+  .gc-icon-btn:focus-visible,
+  .gc-btn-primary:focus-visible,
+  .gc-btn-secondary:focus-visible,
+  .gc-btn-ivory:focus-visible,
+  .gc-btn-clay:focus-visible,
+  .gc-tiny-more:focus-visible {
+    outline: 2px solid #d97757;
+    outline-offset: 2px;
+  }
+
+  /* Editorial Loading & 404 flipbook pictogram and shimmer animations */
+  .gc-loading-fade-in {
+    animation: 150ms ease-out both gc-fade-in;
+  }
+
+  .gc-flipbook {
+    --gc-flipbook-steps: 2;
+    --gc-flipbook-span: 0%;
+    transform-box: view-box;
+    animation-name: gc-flipbook;
+    animation-timing-function: steps(var(--gc-flipbook-steps), jump-none);
+    animation-iteration-count: infinite;
+  }
+
+  .gc-shimmer-text {
+    background-image: linear-gradient(
+      120deg,
+      var(--gc-shimmer-ink) 37.5%,
+      var(--gc-shimmer-peak) 50%,
+      var(--gc-shimmer-ink) 62.5%
+    );
+    background-size: 400% 100%;
+    background-position: 83.333% 0%;
+    background-repeat: no-repeat;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: gc-shimmer-text-shine 3s linear infinite;
+  }
+}
+
+@keyframes gc-fade-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes gc-flipbook {
+  0% {
+    transform: translate(0);
+  }
+  100% {
+    transform: translateX(var(--gc-flipbook-span));
+  }
+}
+
+@keyframes gc-shimmer-text-shine {
+  0%,
+  15% {
+    background-position: 83.333% 0;
+    animation-timing-function: cubic-bezier(0.714, 0.121, 0.211, 0.888);
+  }
+  85%,
+  100% {
+    background-position: 16.667% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gc-loading-fade-in,
+  .gc-flipbook {
+    animation: none;
+  }
+
+  .gc-shimmer-text {
+    animation: none;
+    background-image: none;
+    color: var(--gc-shimmer-ink);
+    -webkit-text-fill-color: currentcolor;
+  }
+}
+
+@media (forced-colors: active) {
+  .gc-shimmer-text {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: CanvasText;
+  }
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@media print {
+  header[data-site-nav='true'],
+  aside[data-sidebar='true'],
+  footer,
+  [data-print-hidden='true'] {
+    display: none !important;
+  }
+
+  body {
+    background-color: #ffffff;
+    color: #141413;
+  }
+}

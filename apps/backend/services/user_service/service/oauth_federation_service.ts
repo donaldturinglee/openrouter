@@ -345,9 +345,6 @@ export type OauthCallbackOutcome =
 export class OauthFederationService {
   private readonly nowSeconds: () => number;
   private cachedProviders: CustomOauthProviderRow[] | null = null;
-  private onSyncOauthProvidersInTx?: (
-    tx: Parameters<Parameters<DatabaseClient['transaction']>[0]>[0],
-  ) => Promise<void>;
 
   constructor(
     private readonly deps: {
@@ -364,14 +361,6 @@ export class OauthFederationService {
     },
   ) {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
-  }
-
-  setOnSyncOauthProvidersInTx(
-    hook: (
-      tx: Parameters<Parameters<DatabaseClient['transaction']>[0]>[0],
-    ) => Promise<void>,
-  ): void {
-    this.onSyncOauthProvidersInTx = hook;
   }
 
   async reloadCustomProviders(): Promise<void> {
@@ -590,7 +579,6 @@ export class OauthFederationService {
           updatedAt: nowSec,
         })
         .returning();
-      await this.onSyncOauthProvidersInTx?.(tx);
       return row!;
     });
     await this.reloadCustomProviders();
@@ -623,7 +611,6 @@ export class OauthFederationService {
         })
         .where(eq(customOauthProviders.id, id))
         .returning();
-      await this.onSyncOauthProvidersInTx?.(tx);
       return row!;
     });
     await this.reloadCustomProviders();
@@ -661,7 +648,6 @@ export class OauthFederationService {
       await tx
         .delete(customOauthProviders)
         .where(eq(customOauthProviders.id, id));
-      await this.onSyncOauthProvidersInTx?.(tx);
     });
     await this.reloadCustomProviders();
   }

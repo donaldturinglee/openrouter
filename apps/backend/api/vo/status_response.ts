@@ -36,8 +36,6 @@ export interface PublicStatusVo {
   default_collapse_sidebar: boolean;
   mj_notify_enabled: boolean;
   chats: Array<Record<string, string>>;
-  demo_site_enabled: boolean;
-  self_use_mode_enabled: boolean;
   register_enabled: boolean;
   password_login_enabled: boolean;
   password_register_enabled: boolean;
@@ -63,7 +61,6 @@ export interface PublicStatusVo {
   passkey_allow_insecure: boolean;
   passkey_user_verification: string;
   passkey_attachment: string;
-  setup: boolean;
   user_agreement_enabled: boolean;
   privacy_policy_enabled: boolean;
   checkin_enabled: boolean;

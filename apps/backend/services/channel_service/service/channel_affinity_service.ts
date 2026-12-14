@@ -250,7 +250,6 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
       channelCache: ChannelCacheManager;
       valkey?: ValkeyClientLike;
       nowSeconds?: () => number;
-      onSyncOptionsChanged?: () => Promise<void> | void;
     },
   ) {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
@@ -1111,7 +1110,6 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
       Object.fromEntries(kvEntries.map((e) => [e.key, e.value])),
     );
     this.cachedRulesJson = '';
-    await this.deps.onSyncOptionsChanged?.();
     return this.getRequestPolicySnapshot();
   }
 }

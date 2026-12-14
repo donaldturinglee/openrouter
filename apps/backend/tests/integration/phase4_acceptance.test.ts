@@ -20,8 +20,8 @@ import {DEFAULT_VENDOR_DISPLAY_IDS} from '../../services/billing_service/service
 import {ChannelType} from '../../services/channel_service/domain/channel.js';
 import {vendors} from '../../services/channel_service/domain/vendor.js';
 import {ChannelCacheManager} from '../../services/channel_service/service/channel_cache_service.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {tokens} from '../../services/token_service/domain/token.js';
 import {users} from '../../services/user_service/domain/user.js';
 import {RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER} from '../unit/valkey_lua_test_helper.js';
@@ -213,11 +213,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
     });
 
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: 'v0.4.0-test',
-      optionCenter,
-    });
-    await setupManager.checkSetupAtStartup(db);
 
     const channelCache = new ChannelCacheManager({
       db,
@@ -230,7 +225,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       config,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       channelCache,
       argon2Overrides: FAST_ARGON2,
@@ -244,14 +238,11 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       const {app} = created;
 
       // 1. Setup root user & sign in
-      const setupRes = await request(app).post('/api/setup').send({
+      await createRootAccount(db, {
         username: 'rootp4',
         password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
-        SelfUseModeEnabled: false,
-        DemoSiteEnabled: false,
+        argon2Overrides: FAST_ARGON2,
       });
-      expect(setupRes.status).toBe(200);
 
       const loginRes = await request(app).post('/api/user/login').send({
         username: 'rootp4',
@@ -456,7 +447,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         config,
         db,
         optionCenter,
-        setupManager,
         valkeyClient: undefined,
         argon2Overrides: FAST_ARGON2,
         fetchFn: mockFetch,

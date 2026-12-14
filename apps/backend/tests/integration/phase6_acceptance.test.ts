@@ -19,8 +19,8 @@ import {InMemoryWsChannelPubSubHub} from '../../infrastructure/ws/ws_manager.js'
 import {createApp} from '../../main.js';
 import {ChannelType} from '../../services/channel_service/domain/channel.js';
 import {ChannelCacheManager} from '../../services/channel_service/service/channel_cache_service.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER} from '../unit/valkey_lua_test_helper.js';
 
 const FAST_ARGON2 = {memory: 64, passes: 1, parallelism: 1};
@@ -186,11 +186,6 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
     );
 
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: 'v0.6.0-test',
-      optionCenter,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     const channelCacheA = new ChannelCacheManager({
@@ -210,7 +205,6 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
       config,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       channelCache: channelCacheA,
       wsPubSubBus: pubSubHub.createNodeBus(),
@@ -223,7 +217,6 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
       config,
       db,
       optionCenter,
-      setupManager,
       valkeyClient: valkeySim.client,
       channelCache: channelCacheB,
       wsPubSubBus: pubSubHub.createNodeBus(),
@@ -253,19 +246,27 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
 
     try {
       // 1. Setup root admin & create API key
-      const setupRes = await request(nodeA.app).post('/api/setup').send({
+      await createRootAccount(db, {
         username: 'rootp6',
         password: 'RootPassword123!',
-        confirmPassword: 'RootPassword123!',
-        SelfUseModeEnabled: true,
+        argon2Overrides: FAST_ARGON2,
       });
-      expect(setupRes.status).toBe(200);
 
       const loginRes = await request(nodeA.app)
         .post('/api/user/login')
         .send({username: 'rootp6', password: 'RootPassword123!'});
       expect(loginRes.status).toBe(200);
       const rootJwt = loginRes.body.data.access_token as string;
+
+      await request(nodeA.app)
+        .post('/api/user/setting')
+        .set('Authorization', `Bearer ${rootJwt}`)
+        .send({
+          notify_type: 'email',
+          quota_warning_threshold: 500_000,
+          accept_unset_model_ratio_model: true,
+        })
+        .expect(200);
 
       const createKeyRes = await request(nodeA.app)
         .post('/api/token/')

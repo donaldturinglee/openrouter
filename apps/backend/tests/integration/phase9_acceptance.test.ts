@@ -15,8 +15,8 @@ import {
   channels,
 } from '../../services/channel_service/domain/channel.js';
 import {TASK_STATUS, tasks} from '../../services/plugin_service/domain/task.js';
+import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {SetupManager} from '../../services/system_service/service/setup_service.js';
 import {users} from '../../services/user_service/domain/user.js';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -164,18 +164,12 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       {},
     );
     const optionCenter = new OptionCenter();
-    const setupManager = new SetupManager({
-      version: config.version,
-      optionCenter,
-    });
-    await setupManager.checkSetupAtStartup(db);
     await optionCenter.loadFromDatabase(db);
 
     const created = createApp({
       config,
       db,
       optionCenter,
-      setupManager,
       argon2Overrides: FAST_ARGON2,
       bcryptRounds: 4,
       fetchFn: mockFetch,
@@ -186,14 +180,11 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
 
     try {
       // 1. Setup root & configure task `u()` billing expression (`0.10 USD/sec`) + request plugins
-      await request(app)
-        .post('/api/setup')
-        .send({
-          username: 'rootp9',
-          password: 'RootPassword123!',
-          confirmPassword: 'RootPassword123!',
-        })
-        .expect(200);
+      await createRootAccount(db, {
+        username: 'rootp9',
+        password: 'RootPassword123!',
+        argon2Overrides: FAST_ARGON2,
+      });
 
       const loginRes = await request(app)
         .post('/api/user/login')

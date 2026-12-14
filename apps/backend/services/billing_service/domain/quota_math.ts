@@ -33,7 +33,7 @@ export const MAX_TASK_DURATION_SECONDS = 3_600;
 /** Maximum billable tool calls counted on a single request (`relaycommon.MaxBillableToolCallCount`). */
 export const MAX_BILLABLE_TOOL_CALL_COUNT = 10_000;
 
-/** Fallback model ratio when unconfigured and `SelfUseModeEnabled || AcceptUnsetRatioModel` is enabled. */
+/** Fallback model ratio when unconfigured and `AcceptUnsetRatioModel` is enabled. */
 export const UNSET_MODEL_FALLBACK_RATIO = 37.5;
 
 /** Claude 1-hour prompt cache creation multiplier relative to 5-minute write ratio (`6 / 3.75 = 1.6`). */

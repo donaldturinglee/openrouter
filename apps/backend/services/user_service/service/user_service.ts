@@ -114,7 +114,6 @@ export class UserService {
   private readonly passwordCrypto: PasswordTransportCrypto;
   private readonly passwordHashAlgorithm: PasswordHashAlgorithm;
   private readonly argon2Overrides?: Argon2Params;
-  private readonly defaultLanguage: string;
   private readonly nowSeconds: () => number;
   private readonly onLogError?: (message: string) => void;
   private readonly onInvalidateUserTokens?: (userId: number) => Promise<void>;
@@ -142,7 +141,6 @@ export class UserService {
     passwordCrypto: PasswordTransportCrypto;
     passwordHashAlgorithm: PasswordHashAlgorithm;
     argon2Overrides?: Argon2Params;
-    defaultLanguage?: string;
     nowSeconds?: () => number;
     onLogError?: (message: string) => void;
     onInvalidateUserTokens?: (userId: number) => Promise<void>;
@@ -156,7 +154,6 @@ export class UserService {
     this.passwordCrypto = deps.passwordCrypto;
     this.passwordHashAlgorithm = deps.passwordHashAlgorithm;
     this.argon2Overrides = deps.argon2Overrides;
-    this.defaultLanguage = deps.defaultLanguage ?? 'en';
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.onLogError = deps.onLogError;
     this.onInvalidateUserTokens = deps.onInvalidateUserTokens;
@@ -189,7 +186,6 @@ export class UserService {
     const code = await this.emailService.registerCode('v', normalizedEmail);
     const language = await resolveBackendLanguage({
       acceptLanguage: acceptLanguageHeader,
-      defaultLanguage: this.defaultLanguage,
     });
     await this.emailService.sendRegistrationVerificationEmail(
       normalizedEmail,
@@ -226,7 +222,6 @@ export class UserService {
         userSettingLanguage:
           typeof userLang === 'string' ? userLang : undefined,
         acceptLanguage: acceptLanguageHeader,
-        defaultLanguage: this.defaultLanguage,
       });
       await this.emailService.sendPasswordResetEmail(
         normalizedEmail,
@@ -915,7 +910,6 @@ export class UserService {
             userSettingLoaded: Boolean(userLang),
             userSettingLanguage: userLang,
             acceptLanguage: params.acceptLanguageHeader,
-            defaultLanguage: this.defaultLanguage,
           });
           await this.emailService.sendSecurityChangeNoticeEmail(
             userEmail,
