@@ -691,7 +691,7 @@ export function ChannelsPage() {
     return found?.defaultBaseUrl ?? '';
   };
 
-  const resetPhase5FormFields = () => {
+  const resetAdvancedFormFields = () => {
     setProviderSearchQuery('');
     setFormPassThroughBody(false);
     setFormSystemPrompt('');
@@ -741,7 +741,7 @@ export function ChannelsPage() {
     setFormRemark('');
     setFormUpstreamCheckEnabled(false);
     setFormUpstreamAutoAdd(false);
-    resetPhase5FormFields();
+    resetAdvancedFormFields();
   };
 
   const openEditDrawer = (ch: ChannelItem) => {

@@ -118,7 +118,7 @@ export function TaskPluginsPage() {
     data: installedPlugins,
     isLoading,
     mutate: reloadInstalled,
-  } = useSWR<InstalledPluginDto[]>('phase9-task-plugins', async () => {
+  } = useSWR<InstalledPluginDto[]>('task-plugins', async () => {
     const res = await api.get<ApiEnvelope<InstalledPluginDto[]>>(
       '/api/plugin/task',
       {disableDuplicate: true, skipErrorHandler: true},
@@ -129,17 +129,14 @@ export function TaskPluginsPage() {
 
   const {data: marketplaceCatalog, isLoading: loadingMarket} = useSWR<
     MarketplaceSourceCatalogDto[]
-  >(
-    activeTab === 'marketplace' ? 'phase9-plugin-marketplace' : null,
-    async () => {
-      const res = await api.get<ApiEnvelope<MarketplaceSourceCatalogDto[]>>(
-        '/api/plugin/task/marketplace',
-        {disableDuplicate: true, skipErrorHandler: true},
-      );
-      const checked = requireServerSuccess(res.data);
-      return Array.isArray(checked.data) ? checked.data : [];
-    },
-  );
+  >(activeTab === 'marketplace' ? 'plugin-marketplace' : null, async () => {
+    const res = await api.get<ApiEnvelope<MarketplaceSourceCatalogDto[]>>(
+      '/api/plugin/task/marketplace',
+      {disableDuplicate: true, skipErrorHandler: true},
+    );
+    const checked = requireServerSuccess(res.data);
+    return Array.isArray(checked.data) ? checked.data : [];
+  });
 
   const handleToggleEnable = async (
     plugin: InstalledPluginDto,

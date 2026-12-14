@@ -108,7 +108,7 @@ function formatPublicTaskResponse(row: {
 // 1. Console `/api/*` Router (`GET`, `POST`, `DELETE` only — Rule 6!)
 // ============================================================================
 
-export function createPhase9ConsoleRouter(deps: {
+export function createPluginAndTaskConsoleRouter(deps: {
   taskPluginService: AsyncTaskAndPluginService;
   requestPipeline: RequestPluginPipelineService;
   midjourneyService: MidjourneyService;
@@ -622,7 +622,7 @@ export function createPhase9ConsoleRouter(deps: {
 // 2. Relay `/v1/*` Async Task, Artifact Proxy, Video/Responses Bridges, & Dynamic Routes
 // ============================================================================
 
-export function createPhase9RelayTaskRouter(deps: {
+export function createRelayTaskRouter(deps: {
   taskPluginService: AsyncTaskAndPluginService;
   tokenAuthMiddleware: RequestHandler;
 }): Router {

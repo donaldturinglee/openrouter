@@ -36,7 +36,7 @@ export function DrawingLogsPage() {
   const [scope, setScope] = useState<'self' | 'all'>('self');
 
   const {data, isLoading} = useSWR<{items: MjLogItemDto[]; total: number}>(
-    ['phase9-mj-logs', scope, isAdmin],
+    ['midjourney-logs', scope, isAdmin],
     async () => {
       const endpoint = isAdmin && scope === 'all' ? '/api/mj' : '/api/mj/self';
       const res = await api.get<

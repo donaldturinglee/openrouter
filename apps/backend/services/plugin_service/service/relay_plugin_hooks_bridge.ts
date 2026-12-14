@@ -112,10 +112,10 @@ function extractSseDeltaText(
 }
 
 /**
- * Composes Phase 9's 6-stage `RequestPluginPipelineService` and host protocol bridges (`openai_responses`,
+ * Composes the 6-stage `RequestPluginPipelineService` and host protocol bridges (`openai_responses`,
  * `openai_image`, `:predictLongRunning`) into `RequestPluginHooks`, chaining any custom `userHooks` passed to `createApp`.
  */
-export function buildPhase9RequestPluginHooks(deps: {
+export function buildRequestPluginHooks(deps: {
   requestPipeline: RequestPluginPipelineService;
   taskPluginService: AsyncTaskAndPluginService;
   optionCenter: OptionCenter;

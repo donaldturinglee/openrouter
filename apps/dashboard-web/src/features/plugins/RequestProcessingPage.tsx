@@ -90,7 +90,7 @@ export function RequestProcessingPage() {
   const [runningDryRun, setRunningDryRun] = useState(false);
 
   const {data, isLoading, mutate} = useSWR<RequestPluginBootstrapDto>(
-    'phase9-request-plugins',
+    'request-plugins',
     async () => {
       const res = await api.get<ApiEnvelope<RequestPluginBootstrapDto>>(
         '/api/request_plugin',

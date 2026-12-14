@@ -48,7 +48,7 @@ export function TaskLogsPage() {
   const [previewTaskId, setPreviewTaskId] = useState<string | null>(null);
 
   const {data, isLoading} = useSWR<{items: TaskLogItemDto[]; total: number}>(
-    ['phase9-task-logs', scope, isAdmin],
+    ['task-logs', scope, isAdmin],
     async () => {
       const endpoint =
         isAdmin && scope === 'all' ? '/api/task' : '/api/task/self';
@@ -62,17 +62,14 @@ export function TaskLogsPage() {
 
   const {data: previewArtifacts, isLoading: loadingArtifacts} = useSWR<
     TaskArtifactItemDto[]
-  >(
-    previewTaskId ? ['phase9-task-artifacts', previewTaskId] : null,
-    async () => {
-      const res = await api.get<ApiEnvelope<TaskArtifactItemDto[]>>(
-        `/api/task/${encodeURIComponent(previewTaskId!)}/artifacts`,
-        {disableDuplicate: true, skipErrorHandler: true},
-      );
-      const checked = requireServerSuccess(res.data);
-      return Array.isArray(checked.data) ? checked.data : [];
-    },
-  );
+  >(previewTaskId ? ['task-artifacts', previewTaskId] : null, async () => {
+    const res = await api.get<ApiEnvelope<TaskArtifactItemDto[]>>(
+      `/api/task/${encodeURIComponent(previewTaskId!)}/artifacts`,
+      {disableDuplicate: true, skipErrorHandler: true},
+    );
+    const checked = requireServerSuccess(res.data);
+    return Array.isArray(checked.data) ? checked.data : [];
+  });
 
   return (
     <div className="space-y-6" data-testid="task-logs-page">

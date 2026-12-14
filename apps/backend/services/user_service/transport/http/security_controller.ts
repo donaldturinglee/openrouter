@@ -181,7 +181,7 @@ async function tryResolveOptionalActor(
  * - Scoped `nap_` PATs & Casbin RBAC (`/api/user/access_tokens*`, `/api/authz/catalog`, `/api/user/:id/permissions`)
  * - Permanent Separate Audit Logs (`GET /api/audit`, `GET /api/audit/self`)
  */
-export function createPhase8SecurityRouter(deps: {
+export function createSecurityRouter(deps: {
   mfaPasskeyService: MfaPasskeyVerifyService;
   oauthService: OauthFederationService;
   authzPatService: AuthzAndPatService;

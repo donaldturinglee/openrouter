@@ -97,7 +97,7 @@ import {AuthzAndPatService} from './services/user_service/service/authz_pat_serv
 import {MfaPasskeyVerifyService} from './services/user_service/service/mfa_passkey_verify_service.js';
 import {OauthFederationService} from './services/user_service/service/oauth_federation_service.js';
 import {UserService} from './services/user_service/service/user_service.js';
-import {createPhase8SecurityRouter} from './services/user_service/transport/http/security_controller.js';
+import {createSecurityRouter} from './services/user_service/transport/http/security_controller.js';
 import {
   createAnonymousUserPostRouter,
   createUserAndSessionRouter,
@@ -139,12 +139,12 @@ import {createSubscriptionRouter} from './services/subscription_service/transpor
 import {AsyncTaskAndPluginService} from './services/plugin_service/service/async_task_and_plugin_service.js';
 import {JsPluginSandboxPool} from './services/plugin_service/service/js_plugin_sandbox.js';
 import {MidjourneyService} from './services/plugin_service/service/midjourney_service.js';
-import {buildPhase9RequestPluginHooks} from './services/plugin_service/service/relay_plugin_hooks_bridge.js';
+import {buildRequestPluginHooks} from './services/plugin_service/service/relay_plugin_hooks_bridge.js';
 import {RequestPluginPipelineService} from './services/plugin_service/service/request_plugin_pipeline.js';
 import {
   createMidjourneyRouter,
-  createPhase9ConsoleRouter,
-  createPhase9RelayTaskRouter,
+  createPluginAndTaskConsoleRouter,
+  createRelayTaskRouter,
 } from './services/plugin_service/transport/http/plugin_and_task_controller.js';
 import {ChannelAffinityService} from './services/channel_service/service/channel_affinity_service.js';
 import {
@@ -156,7 +156,7 @@ import {
 import {
   IoNetDeploymentService,
   WorkerProxyService,
-} from './services/system_service/service/ionet_and_peripheral_ops_service.js';
+} from './services/system_service/service/ionet_and_peripheral_operations_service.js';
 import {
   BackgroundWorkersManager,
   SystemTaskScheduler,
@@ -166,7 +166,7 @@ import {
   runSeparateLogDatabaseMigrations,
   type SystemResourceSampler,
 } from './services/system_service/service/overload_and_logdb_service.js';
-import {createPhase10ConsoleRouter} from './services/system_service/transport/http/phase10_ops_controller.js';
+import {createOperationsRouter} from './services/system_service/transport/http/operations_controller.js';
 
 /** Dependencies wired into `createApp` for production bootstrap and isolated integration tests. */
 export interface AppDependencies {
@@ -406,7 +406,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     onInvalidateUserTokens: (userId) =>
       tokenCache.invalidateUserTokensCache(userId),
   });
-  userService.setPhase8SecurityHooks({
+  userService.setSecurityHooks({
     mfaPasskeyService,
     auditLogService,
     authzPatService,
@@ -564,7 +564,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     nowSeconds,
   });
 
-  const effectiveRequestPluginHooks = buildPhase9RequestPluginHooks({
+  const effectiveRequestPluginHooks = buildRequestPluginHooks({
     requestPipeline: requestPluginPipeline,
     taskPluginService,
     optionCenter,
@@ -824,7 +824,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
   apiRouter.use(standardJsonParser);
   apiRouter.use(adminWriteFallbackAuditMiddleware);
   apiRouter.use(
-    createPhase10ConsoleRouter({
+    createOperationsRouter({
       db,
       optionCenter,
       resolveActor,
@@ -841,7 +841,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     }),
   );
   apiRouter.use(
-    createPhase8SecurityRouter({
+    createSecurityRouter({
       mfaPasskeyService,
       oauthService,
       authzPatService,
@@ -855,7 +855,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     }),
   );
   apiRouter.use(
-    createPhase9ConsoleRouter({
+    createPluginAndTaskConsoleRouter({
       taskPluginService,
       requestPipeline: requestPluginPipeline,
       midjourneyService,
@@ -1038,10 +1038,10 @@ export function createApp(deps: AppDependencies): CreatedApp {
     sendRelayNotFound(req, res);
   });
 
-  // Phase 9 Midjourney (`/mj/*`, `/:mode/mj/*`), `/v1/tasks/*`, `/v1/videos*`, `GET /v1/responses/:id`, and dynamic native plugin routes.
+  // Midjourney (`/mj/*`, `/:mode/mj/*`), `/v1/tasks/*`, `/v1/videos*`, `GET /v1/responses/:id`, and dynamic native plugin routes.
   // Pre-match before running `decompressRequest` / `statsTracker` so unmatched `/v1/*` and SPA `web` routes are never double-read or double-counted!
-  const phase9RootRelayRouter = Router();
-  phase9RootRelayRouter.use(
+  const taskRootRelayRouter = Router();
+  taskRootRelayRouter.use(
     createMidjourneyRouter({
       midjourneyService,
       optionCenter,
@@ -1049,25 +1049,25 @@ export function createApp(deps: AppDependencies): CreatedApp {
       ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
     }),
   );
-  phase9RootRelayRouter.use(
-    createPhase9RelayTaskRouter({
+  taskRootRelayRouter.use(
+    createRelayTaskRouter({
       taskPluginService,
       tokenAuthMiddleware,
     }),
   );
-  const phase9RelayChain: RequestHandler[] = [
+  const taskRelayChain: RequestHandler[] = [
     createRouteTagMiddleware('relay'),
     relayCors,
     systemPerformanceCheckMiddleware,
     decompressRequest,
     bodyCleanup,
     statsTracker.middleware,
-    phase9RootRelayRouter,
+    taskRootRelayRouter,
   ];
   app.use((req, res, next) => {
     const pathname = (req.originalUrl || req.url).split('?')[0] || req.path;
     const upperMethod = req.method.toUpperCase();
-    const matchesPhase9 =
+    const matchesTaskRelay =
       pathname.startsWith('/mj/') ||
       /^\/(?:fast|relax|turbo)\/mj\//.test(pathname) ||
       pathname.startsWith('/v1/tasks/') ||
@@ -1078,7 +1078,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       taskPluginService.currentRoutingGeneration.dynamicRoutes.some(
         (rt) => rt.method === upperMethod && rt.regex.test(pathname),
       );
-    if (!matchesPhase9) {
+    if (!matchesTaskRelay) {
       next();
       return;
     }
@@ -1088,11 +1088,11 @@ export function createApp(deps: AppDependencies): CreatedApp {
         next(err);
         return;
       }
-      if (idx >= phase9RelayChain.length) {
+      if (idx >= taskRelayChain.length) {
         next();
         return;
       }
-      const mw = phase9RelayChain[idx++]!;
+      const mw = taskRelayChain[idx++]!;
       try {
         mw(req, res, step);
       } catch (syncErr) {

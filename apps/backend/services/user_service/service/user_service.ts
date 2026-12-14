@@ -121,7 +121,7 @@ export class UserService {
   private auditLogService?: AuditLogService;
   private authzPatService?: AuthzAndPatService;
 
-  setPhase8SecurityHooks(hooks: {
+  setSecurityHooks(hooks: {
     mfaPasskeyService: MfaPasskeyVerifyService;
     auditLogService: AuditLogService;
     authzPatService: AuthzAndPatService;

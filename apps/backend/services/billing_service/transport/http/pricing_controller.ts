@@ -27,7 +27,7 @@ import type {
 } from '../../service/tiered_expr_runtime.js';
 import type {OptionCenter} from '../../../system_service/service/option_service.js';
 import type {PerfMetricsService} from '../../../system_service/service/analytics_and_perf_service.js';
-import {createHeaderNavModuleAuthMiddleware} from '../../../system_service/service/ionet_and_peripheral_ops_service.js';
+import {createHeaderNavModuleAuthMiddleware} from '../../../system_service/service/ionet_and_peripheral_operations_service.js';
 
 async function resolveOptionalUserGroup(
   req: Request,

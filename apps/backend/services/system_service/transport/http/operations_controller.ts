@@ -24,7 +24,7 @@ import {
   createHeaderNavModuleAuthMiddleware,
   createHeaderNavModulePublicOrUserAuthMiddleware,
   fetchUptimeKumaStatus,
-} from '../../service/ionet_and_peripheral_ops_service.js';
+} from '../../service/ionet_and_peripheral_operations_service.js';
 import type {SystemTaskScheduler} from '../../service/system_task_and_workers_service.js';
 import type {OptionCenter} from '../../service/option_service.js';
 import {
@@ -47,10 +47,10 @@ function parseBodyObj(req: Request): Record<string, unknown> {
 }
 
 /**
- * Registers all Phase 10 Console `/api/*` endpoints (`ROADMAP.md:407-424`),
- * strictly using **ONLY `GET`, `POST`, and `DELETE`** per Cross-Phase Rule 6 (`ROADMAP.md:450`).
+ * Registers system operations, analytics, performance, background task, and deployment `/api/*`
+ * console endpoints, strictly using only `GET`, `POST`, and `DELETE`.
  */
-export function createPhase10ConsoleRouter(deps: {
+export function createOperationsRouter(deps: {
   db: DatabaseClient;
   optionCenter: OptionCenter;
   resolveActor: RequestActorResolver;
