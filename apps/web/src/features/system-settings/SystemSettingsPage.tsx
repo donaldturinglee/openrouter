@@ -17,6 +17,7 @@ import useSWR from 'swr';
 
 import {AdvancedPricingWorkbench} from '@/features/system-settings/AdvancedPricingWorkbench';
 import {SecurityAuthSettingsCard} from '@/features/system-settings/SecurityAuthSettingsCard';
+import {SystemSettingsCategoryDirectory} from '@/features/system-settings/SystemSettingsDrillIn';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {
@@ -841,6 +842,8 @@ function SystemSettingsWorkbench(props: {
           )}
         </Text>
       </div>
+
+      <SystemSettingsCategoryDirectory />
 
       {/* 1. Base Quota, Pre-Consume & Violation Fee */}
       <Card className="p-5">

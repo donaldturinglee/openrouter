@@ -25,6 +25,9 @@ import type {
   RawUsageForAutoExclusion,
   TieredRequestContext,
 } from '../../service/tiered_expr_runtime.js';
+import type {OptionCenter} from '../../../system_service/service/option_service.js';
+import type {PerfMetricsService} from '../../../system_service/service/analytics_and_perf_service.js';
+import {createHeaderNavModuleAuthMiddleware} from '../../../system_service/service/ionet_and_peripheral_ops_service.js';
 
 async function resolveOptionalUserGroup(
   req: Request,
@@ -83,22 +86,41 @@ export function createPricingRouter(deps: {
   ratioSyncService?: RatioSyncService;
   authCache: AuthCacheManager;
   resolveActor: RequestActorResolver;
+  optionCenter?: OptionCenter;
+  perfMetricsService?: PerfMetricsService;
 }): Router {
   const router = Router();
   const requireRoot = createRoleAuthMiddleware(
     USER_ROLE.ROOT,
     deps.resolveActor,
   );
+  const pricingNavGuard = deps.optionCenter
+    ? createHeaderNavModuleAuthMiddleware({
+        moduleKey: 'pricing',
+        optionCenter: deps.optionCenter,
+        resolveActor: deps.resolveActor,
+      })
+    : (_req: Request, _res: Response, next: () => void) => next();
 
-  router.get('/pricing', async (req: Request, res: Response): Promise<void> => {
-    const userGroup = await resolveOptionalUserGroup(
-      req,
-      deps.resolveActor,
-      deps.authCache,
-    );
-    const payload = await deps.pricingService.getPricingResponse(userGroup);
-    res.status(200).json(payload);
-  });
+  router.get(
+    '/pricing',
+    pricingNavGuard,
+    async (req: Request, res: Response): Promise<void> => {
+      const userGroup = await resolveOptionalUserGroup(
+        req,
+        deps.resolveActor,
+        deps.authCache,
+      );
+      const payload = await deps.pricingService.getPricingResponse(userGroup);
+      if (deps.perfMetricsService) {
+        const sparklines =
+          await deps.perfMetricsService.queryPricingSparklinesLast7Days();
+        res.status(200).json({...payload, sparklines});
+        return;
+      }
+      res.status(200).json(payload);
+    },
+  );
 
   router.get('/ratio_config', (_req: Request, res: Response): void => {
     const data = deps.pricingService.getExposedRatioConfig();

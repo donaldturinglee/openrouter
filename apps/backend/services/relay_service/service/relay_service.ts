@@ -96,6 +96,11 @@ import {
   selectChannelForRequest,
   type ChannelAffinityResolver,
 } from '../../channel_service/service/channel_select_service.js';
+import type {ChannelAffinityService} from '../../channel_service/service/channel_affinity_service.js';
+import type {
+  PerfMetricsService,
+  QuotaDataAnalyticsService,
+} from '../../system_service/service/analytics_and_perf_service.js';
 import {
   buildRelayConvOptions,
   isGlobalDisableStoreEnabled,
@@ -162,6 +167,10 @@ export interface RelayServiceDeps {
   readonly subscriptionHooks?: SubscriptionProviderHooks;
   readonly requestPluginHooks?: RequestPluginHooks;
   readonly affinityResolver?: ChannelAffinityResolver;
+  readonly affinityService?: ChannelAffinityService;
+  readonly quotaAnalytics?: QuotaDataAnalyticsService;
+  readonly perfMetricsService?: PerfMetricsService;
+  readonly onChannelAutoDisabled?: (channelId: number) => void;
   readonly fetchFn?: typeof fetch;
   readonly onLog?: (line: string) => void;
 }
@@ -1294,6 +1303,19 @@ export class RelayService {
       userGroupRatio,
       quotaSummary: summary,
     });
+
+    this.deps.quotaAnalytics?.recordQuotaSample({
+      userId: info.userId,
+      username: info.username,
+      tokenId: info.tokenId,
+      tokenName: info.tokenName,
+      modelName: info.getBillingModelName() || info.originModelName,
+      group: info.usingGroup,
+      channelId,
+      nodeName: this.deps.config.nodeIdentity.name,
+      quota: summary.quota,
+      tokenUsed: summary.promptTokens + summary.completionTokens,
+    });
   }
 
   private async maybeAutoEnableChannel(
@@ -1364,6 +1386,10 @@ export class RelayService {
     });
 
     if (shouldDisable) {
+      void this.deps.affinityService
+        ?.notifyChannelDisabled(selected.channelId)
+        .catch(() => undefined);
+      this.deps.onChannelAutoDisabled?.(selected.channelId);
       void this.deps.channelCache
         .updateChannelOrKeyStatus({
           channelId: selected.channelId,
@@ -1737,6 +1763,16 @@ export class RelayService {
           pass_through_body_enabled: true,
         };
       }
+      const affinitySession = ctx.affinitySession;
+      if (affinitySession?.matched) {
+        for (const [hk, hv] of Object.entries(affinitySession.passHeaders)) {
+          info.requestPluginHeaders.push({
+            action: 'set',
+            name: hk,
+            value: hv,
+          });
+        }
+      }
       info.setConvOptions(
         buildRelayConvOptions(
           this.deps.optionCenter,
@@ -1921,6 +1957,30 @@ export class RelayService {
           currentSelected.isMultiKey ? currentSelected.apiKey : '',
           observedStatusBefore,
         );
+        const latencyMs = Math.max(1, Date.now() - info.startTimeMs);
+        const ttftMs = Math.max(0, Math.round(info.ttftMs()));
+        const outToks = attemptUsage?.completion_tokens ?? 0;
+        const cachedToks =
+          attemptUsage?.prompt_tokens_details?.cached_tokens ?? 0;
+        this.deps.perfMetricsService?.recordRelaySample({
+          modelName: info.getBillingModelName() || info.originModelName,
+          group: info.usingGroup,
+          channelId: currentSelected.channelId,
+          statusCode: 200,
+          ttftMs: ttftMs > 0 ? ttftMs : latencyMs,
+          latencyMs,
+          outputTokens: outToks,
+          generationDurationMs: latencyMs,
+        });
+        if (ctx.affinitySession?.matched && this.deps.affinityService) {
+          await this.deps.affinityService.recordRequestSuccess({
+            session: ctx.affinitySession,
+            succeededChannelId: currentSelected.channelId,
+            modelName: info.originModelName,
+            usingGroup: info.usingGroup,
+            promptCacheTokens: cachedToks,
+          });
+        }
         return;
       }
 
@@ -1937,7 +1997,11 @@ export class RelayService {
       );
 
       // Once response bytes were already sent to the client (mid-stream failure), never retry on another channel!
-      if (info.hasSentResponse() || res.writableEnded) {
+      if (
+        info.hasSentResponse() ||
+        res.writableEnded ||
+        Boolean(ctx.affinitySession?.skipRetryOnFailure)
+      ) {
         break;
       }
 
@@ -1972,6 +2036,14 @@ export class RelayService {
           statusCode: 500,
         }),
     )!;
+    this.deps.perfMetricsService?.recordRelaySample({
+      modelName: info.getBillingModelName() || info.originModelName,
+      group: info.usingGroup,
+      channelId: currentSelected.channelId,
+      statusCode: finalErr.statusCode || 500,
+      errorCode: finalErr.errorCode || '',
+      latencyMs: Math.max(1, Date.now() - info.startTimeMs),
+    });
 
     // Refund pre-consumed reservation idempotently, then charge Grok violation fee if triggered (`refundFailedRequestBilling`)
     if (info.billing) {

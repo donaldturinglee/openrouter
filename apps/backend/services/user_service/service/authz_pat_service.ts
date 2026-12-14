@@ -933,6 +933,70 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
     kind: 'scope',
     scope: 'oauth_provider:write',
   }),
+
+  // --- 7. Phase 10 Analytics, Perf Metrics, Cluster HA, System Tasks, & Deployments ---
+  routeRule(['GET'], '/rankings', {kind: 'any'}),
+  routeRule(['GET'], '/uptime/status', {kind: 'any'}),
+  routeRule(['GET'], '/perf-metrics*', {kind: 'any'}),
+  routeRule(['GET'], '/data/self*', {kind: 'scope', scope: 'usage_log:read'}),
+  routeRule(['GET'], '/data*', {kind: 'scope', scope: 'admin_log:read'}),
+  routeRule(['GET'], '/log/channel_affinity_usage_cache', {
+    kind: 'scope',
+    scope: 'admin_log:read',
+  }),
+  routeRule(['POST'], '/worker/image', {kind: 'any'}),
+  routeRule(['POST'], '/worker/notify', {
+    kind: 'scope',
+    scope: 'system_option:write',
+  }),
+  routeRule(['GET'], '/update-checker', {
+    kind: 'scope',
+    scope: 'system_option:read',
+  }),
+  routeRule(['GET'], '/performance/*', {
+    kind: 'scope',
+    scope: 'system_option:read',
+  }),
+  routeRule(['POST'], '/performance/*', {
+    kind: 'scope',
+    scope: 'system_option:write',
+  }),
+  routeRule(['GET'], '/system-info/*', {
+    kind: 'scope',
+    scope: 'system_option:read',
+  }),
+  routeRule(['DELETE'], '/system-info/*', {
+    kind: 'scope',
+    scope: 'system_option:write',
+  }),
+  routeRule(['GET'], '/system-task*', {
+    kind: 'scope',
+    scope: 'system_option:read',
+  }),
+  routeRule(['POST'], '/system-task*', {
+    kind: 'scope',
+    scope: 'system_option:write',
+  }),
+  routeRule(['GET'], '/deployments/settings', {
+    kind: 'scope',
+    scope: 'system_option:read',
+  }),
+  routeRule(['POST'], '/deployments/settings', {
+    kind: 'scope',
+    scope: 'system_option:write',
+  }),
+  routeRule(['POST'], '/deployments/test-connection', {
+    kind: 'scope',
+    scope: 'system_option:write',
+  }),
+  routeRule(['GET'], '/deployments*', {
+    kind: 'scope',
+    scope: 'model_meta:read',
+  }),
+  routeRule(['POST', 'DELETE'], '/deployments*', {
+    kind: 'scope',
+    scope: 'model_meta:write',
+  }),
 ];
 
 /** Evaluates the PAT route table for `(method, apiSubPath)`; returns `null` when undeclared (fail-closed 403!). */

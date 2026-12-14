@@ -344,6 +344,10 @@ export type OauthCallbackOutcome =
  */
 export class OauthFederationService {
   private readonly nowSeconds: () => number;
+  private cachedProviders: CustomOauthProviderRow[] | null = null;
+  private onSyncOauthProvidersInTx?: (
+    tx: Parameters<Parameters<DatabaseClient['transaction']>[0]>[0],
+  ) => Promise<void>;
 
   constructor(
     private readonly deps: {
@@ -360,6 +364,25 @@ export class OauthFederationService {
     },
   ) {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
+  }
+
+  setOnSyncOauthProvidersInTx(
+    hook: (
+      tx: Parameters<Parameters<DatabaseClient['transaction']>[0]>[0],
+    ) => Promise<void>,
+  ): void {
+    this.onSyncOauthProvidersInTx = hook;
+  }
+
+  async reloadCustomProviders(): Promise<void> {
+    this.cachedProviders = await this.deps.db
+      .select()
+      .from(customOauthProviders)
+      .orderBy(asc(customOauthProviders.id));
+  }
+
+  getCachedCustomProviders(): CustomOauthProviderRow[] | null {
+    return this.cachedProviders;
   }
 
   private async outboundFetch(
@@ -399,13 +422,12 @@ export class OauthFederationService {
   }
 
   async listCustomProviders(includeDisabled = true) {
-    const rows = await this.deps.db
-      .select()
-      .from(customOauthProviders)
-      .where(
-        includeDisabled ? undefined : eq(customOauthProviders.enabled, true),
-      )
-      .orderBy(asc(customOauthProviders.id));
+    if (!this.cachedProviders) {
+      await this.reloadCustomProviders();
+    }
+    const rows = (this.cachedProviders ?? []).filter((r) =>
+      includeDisabled ? true : r.enabled,
+    );
     return rows.map((r) => this.maskProviderSecret(r));
   }
 
@@ -559,15 +581,20 @@ export class OauthFederationService {
       });
     }
 
-    const [created] = await this.deps.db
-      .insert(customOauthProviders)
-      .values({
-        ...validated,
-        createdAt: nowSec,
-        updatedAt: nowSec,
-      })
-      .returning();
-    return this.maskProviderSecret(created!);
+    const created = await this.deps.db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(customOauthProviders)
+        .values({
+          ...validated,
+          createdAt: nowSec,
+          updatedAt: nowSec,
+        })
+        .returning();
+      await this.onSyncOauthProvidersInTx?.(tx);
+      return row!;
+    });
+    await this.reloadCustomProviders();
+    return this.maskProviderSecret(created);
   }
 
   async updateCustomProvider(
@@ -587,15 +614,20 @@ export class OauthFederationService {
     }
     const validated = this.validateProviderInput(input, existing.clientSecret);
     const nowSec = this.nowSeconds();
-    const [updated] = await this.deps.db
-      .update(customOauthProviders)
-      .set({
-        ...validated,
-        updatedAt: nowSec,
-      })
-      .where(eq(customOauthProviders.id, id))
-      .returning();
-    return this.maskProviderSecret(updated!);
+    const updated = await this.deps.db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(customOauthProviders)
+        .set({
+          ...validated,
+          updatedAt: nowSec,
+        })
+        .where(eq(customOauthProviders.id, id))
+        .returning();
+      await this.onSyncOauthProvidersInTx?.(tx);
+      return row!;
+    });
+    await this.reloadCustomProviders();
+    return this.maskProviderSecret(updated);
   }
 
   /** Refuses deletion while ANY `user_oauth_bindings` rows reference this provider (`ROADMAP.md:351`)! */
@@ -629,7 +661,9 @@ export class OauthFederationService {
       await tx
         .delete(customOauthProviders)
         .where(eq(customOauthProviders.id, id));
+      await this.onSyncOauthProvidersInTx?.(tx);
     });
+    await this.reloadCustomProviders();
   }
 
   // ==========================================================================

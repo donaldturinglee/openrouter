@@ -217,6 +217,7 @@ describe('Phase 9 unit: isolated jsplugin sandbox, static validator, transaction
           channelBaseUrl: 'https://secret-channel.internal',
           declaredAllowedHosts: ['moderation.trusted.test'],
           input: {},
+          timeoutMs: 8000,
         }),
       ).rejects.toMatchObject({kind: 'fetch_denied'});
 
@@ -230,6 +231,7 @@ describe('Phase 9 unit: isolated jsplugin sandbox, static validator, transaction
           category: 'request_processing',
           declaredAllowedHosts: ['moderation.trusted.test'],
           input: {},
+          timeoutMs: 8000,
         }),
       ).rejects.toMatchObject({kind: 'fetch_denied'});
 
@@ -243,6 +245,7 @@ describe('Phase 9 unit: isolated jsplugin sandbox, static validator, transaction
           category: 'task_driver',
           channelBaseUrl: 'https://api.kling.test',
           input: {},
+          timeoutMs: 8000,
         }),
       ).rejects.toMatchObject({kind: 'fetch_denied'});
 
@@ -255,6 +258,7 @@ describe('Phase 9 unit: isolated jsplugin sandbox, static validator, transaction
           category: 'task_driver',
           channelBaseUrl: 'https://api.kling.test',
           input: {},
+          timeoutMs: 8000,
         },
       );
       expect(allowedGet.result.status).toBe(200);
@@ -262,7 +266,7 @@ describe('Phase 9 unit: isolated jsplugin sandbox, static validator, transaction
     } finally {
       await pool.dispose();
     }
-  }, 20_000);
+  }, 30_000);
 
   it('enforces all-or-nothing transactional requestpatch guards, Aho-Corasick + PII redaction across UTF-16 streaming hold-back, and 64-vector task u() isolation', async () => {
     // 1. Transactional `requestpatch`: modifying a billing-guarded field in `outbound` rolls back ALL earlier ops!

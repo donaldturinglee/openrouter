@@ -11,9 +11,14 @@ import {
   toast,
 } from '@gamecrafters/base-ui/react';
 import {useMemo, useState} from 'react';
+import {Link} from 'react-router';
 import useSWR from 'swr';
 
 import {PublicLayout} from '@/components/layout/PublicLayout';
+import {
+  SparklineMiniSvg,
+  type ModelSparklineDto,
+} from '@/features/pricing/ModelRankingsAndDetailPages';
 import {useAuthStore} from '@/stores/auth';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
@@ -67,6 +72,7 @@ export interface PricingCatalogPayload {
   supported_endpoint: Record<string, PricingEndpointInfo>;
   auto_groups: string[];
   pricing_version?: string;
+  sparklines?: Record<string, ModelSparklineDto>;
 }
 
 async function fetchPricingCatalog(): Promise<PricingCatalogPayload> {
@@ -422,12 +428,12 @@ export function PricingPage() {
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <Text
-                            weight="semibold"
-                            className="truncate font-mono text-sm text-ink"
+                          <Link
+                            to={`/pricing/${encodeURIComponent(item.model_name)}`}
+                            className="truncate font-mono text-sm font-semibold text-ink hover:underline"
                           >
                             {item.model_name}
-                          </Text>
+                          </Link>
                         </div>
                         <Text size="small" className="text-ink-muted">
                           {vendorLabel}
@@ -541,6 +547,27 @@ export function PricingPage() {
                         </span>
                       ))}
                     </div>
+                    {data?.sparklines?.[item.model_name] && (
+                      <div
+                        className="flex items-center justify-between border-t border-line pt-2 text-xs text-ink-muted"
+                        data-testid={`sparkline-${item.model_name}`}
+                      >
+                        <span>
+                          {data.sparklines[
+                            item.model_name
+                          ]!.availability_pct.at(-1) ?? 100}
+                          % ·{' '}
+                          {data.sparklines[item.model_name]!.tps.at(-1) ?? 0}{' '}
+                          TPS
+                        </span>
+                        <SparklineMiniSvg
+                          values={
+                            data.sparklines[item.model_name]!.availability_pct
+                          }
+                          label={`${item.model_name} availability`}
+                        />
+                      </div>
+                    )}
                   </div>
                 </Card>
               );

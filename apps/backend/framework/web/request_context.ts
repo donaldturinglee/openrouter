@@ -3,6 +3,7 @@ import type {Request} from 'express';
 import type {BackendLanguage} from '../../api/enums/language.js';
 import type {AuthenticatedActor} from '../security/auth_middleware.js';
 import type {RelayAuthState} from '../security/token_auth_middleware.js';
+import type {ActiveAffinitySessionContext} from '../../services/channel_service/service/channel_affinity_service.js';
 import type {SelectedChannelState} from './distribute_middleware.js';
 
 /** Route classification tag written to access logs and error formatters. */
@@ -22,6 +23,7 @@ export interface RequestContextState {
   actor?: AuthenticatedActor;
   relayAuth?: RelayAuthState;
   selectedChannel?: SelectedChannelState;
+  affinitySession?: ActiveAffinitySessionContext;
   expectedTaskPluginKey?: string;
   taskArtifactAccessToken?: string;
   bodyTempFiles: string[];

@@ -152,6 +152,29 @@ import {
   createPhase9ConsoleRouter,
   createPhase9RelayTaskRouter,
 } from './services/plugin_service/transport/http/plugin_and_task_controller.js';
+import {ChannelAffinityService} from './services/channel_service/service/channel_affinity_service.js';
+import {
+  PerfMetricsService,
+  QuotaDataAnalyticsService,
+  flushRegisteredQuotaDataCache,
+  registerActiveQuotaDataFlusher,
+} from './services/system_service/service/analytics_and_perf_service.js';
+import {
+  IoNetDeploymentService,
+  WorkerProxyService,
+} from './services/system_service/service/ionet_and_peripheral_ops_service.js';
+import {
+  ClusterSyncAndInstanceService,
+  DistributedSystemTaskScheduler,
+  MasterBackgroundWorkersManager,
+  type SyncTopicName,
+} from './services/system_service/service/node_sync_and_scheduler_service.js';
+import {
+  SystemPerformanceMonitor,
+  runSeparateLogDatabaseMigrations,
+  type SystemResourceSampler,
+} from './services/system_service/service/overload_and_logdb_service.js';
+import {createPhase10ConsoleRouter} from './services/system_service/transport/http/phase10_ops_controller.js';
 
 /** Dependencies wired into `createApp` for production bootstrap and isolated integration tests. */
 export interface AppDependencies {
@@ -198,6 +221,8 @@ export interface AppDependencies {
     code: string;
   }) => void;
   extraConsoleRouter?: Router;
+  resourceSampler?: SystemResourceSampler;
+  startClusterSyncLoops?: boolean;
 }
 
 /** Constructed Express application alongside its active-connection tracker and disposable resources. */
@@ -224,6 +249,15 @@ export interface CreatedApp {
   readonly requestPluginPipeline: RequestPluginPipelineService;
   readonly taskPluginService: AsyncTaskAndPluginService;
   readonly midjourneyService: MidjourneyService;
+  readonly affinityService: ChannelAffinityService;
+  readonly quotaAnalytics: QuotaDataAnalyticsService;
+  readonly perfMetricsService: PerfMetricsService;
+  readonly perfMonitor: SystemPerformanceMonitor;
+  readonly clusterSync: ClusterSyncAndInstanceService;
+  readonly taskScheduler: DistributedSystemTaskScheduler;
+  readonly masterWorkers: MasterBackgroundWorkersManager;
+  readonly workerProxy: WorkerProxyService;
+  readonly ionetService: IoNetDeploymentService;
   readonly tokenAuthMiddleware: RequestHandler;
   readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
@@ -550,6 +584,154 @@ export function createApp(deps: AppDependencies): CreatedApp {
     ...(deps.requestPluginHooks ? {userHooks: deps.requestPluginHooks} : {}),
   });
 
+  const statsTracker = createStatsTracker();
+
+  const perfMonitor = new SystemPerformanceMonitor({
+    optionCenter,
+    ...(deps.resourceSampler ? {sampler: deps.resourceSampler} : {}),
+    nowMs,
+  });
+  const systemPerformanceCheckMiddleware = perfMonitor.createMiddleware();
+
+  let lateClusterSync: ClusterSyncAndInstanceService | null = null;
+
+  const affinityService = new ChannelAffinityService({
+    optionCenter,
+    channelCache,
+    ...(deps.valkeyClient ? {valkey: deps.valkeyClient} : {}),
+    nowSeconds,
+    onSyncOptionsChanged: async () => {
+      await lateClusterSync?.emitSyncTopic('options');
+    },
+  });
+
+  const quotaAnalytics = new QuotaDataAnalyticsService({
+    db,
+    optionCenter,
+    nodeName: config.nodeIdentity.name,
+    nowSeconds,
+    ...(deps.writeLogLine ? {onLogError: deps.writeLogLine} : {}),
+  });
+  registerActiveQuotaDataFlusher(() =>
+    quotaAnalytics.flush().then(() => undefined),
+  );
+
+  const perfMetricsService = new PerfMetricsService({
+    db,
+    optionCenter,
+    ...(deps.valkeyClient ? {valkey: deps.valkeyClient} : {}),
+    nowSeconds,
+    ...(deps.writeLogLine ? {onLogError: deps.writeLogLine} : {}),
+  });
+
+  const masterWorkers = new MasterBackgroundWorkersManager({
+    db,
+    isMasterNode: config.isMasterNode,
+    syncFrequencySeconds: config.syncFrequencySeconds,
+    sessionHourlyAlertThreshold: config.userSessionHourlyAlertThreshold,
+    refreshCodexSingleKeyChannel: async (chId) => {
+      await channelService.refreshCodexChannelOAuth(chId);
+    },
+    nowSeconds,
+  });
+
+  const clusterSync = new ClusterSyncAndInstanceService({
+    db,
+    nodeName: config.nodeIdentity.name,
+    nodeType: config.nodeType,
+    isMasterNode: config.isMasterNode,
+    memoryCacheEnabled: config.memoryCacheEnabled,
+    hasValkey: Boolean(deps.valkeyClient || config.valkeyUrl !== ''),
+    host: `${config.host || '0.0.0.0'}:${config.port}`,
+    version: config.version,
+    syncFrequencySeconds: config.syncFrequencySeconds,
+    getResourceMetrics: () => {
+      const snap = perfMonitor.getSnapshot();
+      return {
+        cpuPercent: snap.sample.cpuPercent,
+        memoryPercent: snap.sample.memoryPercent,
+        diskPercent: snap.sample.diskPercent,
+        activeConnections: statsTracker.getActiveConnections(),
+        overloadTripped: snap.tripped,
+      };
+    },
+    onMasterChannelsReloaded: () => {
+      void masterWorkers.pluginScheduler.scan().catch(() => undefined);
+    },
+    nowSeconds,
+    ...(deps.writeLogLine ? {onLog: deps.writeLogLine} : {}),
+  });
+  lateClusterSync = clusterSync;
+
+  clusterSync.registerTopics({
+    options: async () => {
+      await optionCenter.loadFromDatabase(db);
+      pricingService.invalidateCaches();
+    },
+    channels: async () => {
+      await channelCache.initChannelCache();
+    },
+    authz: async () => {
+      authzPatService.invalidateRbacCache();
+    },
+    plugins: async () => {
+      await taskPluginService.reloadRoutingGeneration();
+    },
+    oauth_providers: async () => {
+      await oauthService.reloadCustomProviders();
+    },
+    models: async () => {
+      await optionCenter.loadFromDatabase(db);
+      pricingService.invalidateCaches();
+    },
+    subscription_plans: async () => {
+      await subscriptionService.invalidatePlanCaches();
+    },
+  });
+
+  oauthService.setOnSyncOauthProvidersInTx(async (tx) => {
+    await clusterSync.emitSyncTopic('oauth_providers', tx);
+  });
+
+  const taskScheduler = new DistributedSystemTaskScheduler({
+    db,
+    logDb,
+    optionCenter,
+    nodeName: config.nodeIdentity.name,
+    isMasterNode: config.isMasterNode,
+    nowMs,
+    ...(deps.writeLogLine ? {onLog: deps.writeLogLine} : {}),
+  });
+  taskScheduler.registerBuiltinHandlers({
+    pollAsyncTasks: () => taskPluginService.pollAllActiveTasks(),
+    pollMidjourneyTasks: () => midjourneyService.pollActiveMjTasks(),
+    detectUpstreamModelUpdates: async () => {
+      const res = await channelService.detectAllUpstreamModelUpdates();
+      return {channels_checked: Array.isArray(res) ? res.length : 1};
+    },
+  });
+
+  const workerProxy = new WorkerProxyService({
+    optionCenter,
+    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+  });
+
+  const ionetService = new IoNetDeploymentService({
+    db,
+    optionCenter,
+    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+    nowSeconds,
+  });
+
+  if (deps.startClusterSyncLoops) {
+    clusterSync.startBackgroundLoops();
+    taskScheduler.startLoops();
+    masterWorkers.startWorkers();
+    perfMonitor.startSampling();
+    quotaAnalytics.startTimer();
+    perfMetricsService.startTimer();
+  }
+
   const relayService = new RelayService({
     db,
     config,
@@ -562,7 +744,13 @@ export function createApp(deps: AppDependencies): CreatedApp {
     notificationService,
     subscriptionHooks: effectiveSubscriptionHooks,
     requestPluginHooks: effectiveRequestPluginHooks,
-    affinityResolver: deps.affinityResolver,
+    affinityResolver: deps.affinityResolver ?? affinityService,
+    affinityService,
+    quotaAnalytics,
+    perfMetricsService,
+    onChannelAutoDisabled: (chId) => {
+      masterWorkers.pluginScheduler.notifyChannelAutoDisabled(chId);
+    },
     fetchFn: deps.fetchFn,
     onLog: deps.writeLogLine,
   });
@@ -570,7 +758,8 @@ export function createApp(deps: AppDependencies): CreatedApp {
   const distributeMiddleware = createDistributeMiddleware({
     channelCache,
     optionCenter,
-    affinityResolver: deps.affinityResolver,
+    affinityResolver: deps.affinityResolver ?? affinityService,
+    ...(deps.affinityResolver ? {} : {affinityService}),
     onWarnLog: deps.writeLogLine,
   });
   const modelRateLimiter = new ModelRequestRateLimiter({
@@ -603,7 +792,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
   });
 
   const originGuardMiddleware = createSessionCookieOriginGuard(config);
-  const statsTracker = createStatsTracker();
 
   const wsManager =
     deps.wsManager ??
@@ -722,7 +910,109 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   // Remaining `/api/*` routes use standard JSON parsing.
   apiRouter.use(standardJsonParser);
+  // Automatic 7-topic sync bus emitter for mutating console writes (`ROADMAP.md:418, 439`):
+  // Commits `sync_<topic>` rows and advances local node watermark BEFORE sending the HTTP response!
+  apiRouter.use((req, res, next) => {
+    const upper = req.method.toUpperCase();
+    if (upper !== 'POST' && upper !== 'DELETE') {
+      next();
+      return;
+    }
+    const subPath = (req.path || '/').split('?')[0] || '/';
+    const topicsToEmit: SyncTopicName[] = [];
+    if (
+      subPath.startsWith('/option/model_pricing') ||
+      subPath === '/option/rest_model_ratio'
+    ) {
+      topicsToEmit.push('options', 'models');
+    } else if (
+      subPath === '/option' ||
+      subPath.startsWith('/option/') ||
+      subPath.startsWith('/ratio_sync/') ||
+      subPath.startsWith('/request_plugin')
+    ) {
+      if (subPath !== '/option/channel_affinity_cache') {
+        topicsToEmit.push('options');
+      }
+    } else if (
+      subPath === '/channel' ||
+      subPath.startsWith('/channel/') ||
+      subPath.endsWith('/bind-channel')
+    ) {
+      if (!/\/key$/.test(subPath) && subPath !== '/channel/fetch_models') {
+        topicsToEmit.push('channels');
+      }
+    } else if (
+      subPath.startsWith('/authz') ||
+      /^\/user\/\d+\/permissions/.test(subPath) ||
+      subPath === '/user/manage' ||
+      /^\/user\/\d+$/.test(subPath)
+    ) {
+      topicsToEmit.push('authz');
+    } else if (
+      subPath.startsWith('/plugin/task') &&
+      !subPath.endsWith('/dry_run')
+    ) {
+      topicsToEmit.push('plugins');
+    } else if (
+      subPath.startsWith('/models') ||
+      subPath.startsWith('/vendors') ||
+      subPath.startsWith('/prefill_group')
+    ) {
+      topicsToEmit.push('models');
+    } else if (subPath.startsWith('/subscription/admin/plans')) {
+      topicsToEmit.push('subscription_plans');
+    }
+
+    const isCustomOauthMutation = subPath.startsWith('/custom-oauth-provider');
+    if (topicsToEmit.length === 0 && !isCustomOauthMutation) {
+      next();
+      return;
+    }
+
+    const origJson = res.json.bind(res);
+    let emitted = false;
+    res.json = ((body: unknown) => {
+      if (!emitted && res.statusCode >= 200 && res.statusCode < 400) {
+        emitted = true;
+        void (async () => {
+          try {
+            for (const topic of topicsToEmit) {
+              await clusterSync.emitSyncTopic(topic);
+            }
+            await clusterSync.pollSyncBusTick();
+          } catch {
+            // Best-effort sync bus emission
+          }
+          origJson(body);
+        })();
+        return res;
+      }
+      return origJson(body);
+    }) as typeof res.json;
+
+    next();
+  });
+
   apiRouter.use(adminWriteFallbackAuditMiddleware);
+  apiRouter.use(
+    createPhase10ConsoleRouter({
+      db,
+      optionCenter,
+      resolveActor,
+      affinityService,
+      quotaAnalytics,
+      perfMetricsService,
+      perfMonitor,
+      clusterSync,
+      taskScheduler,
+      workerProxy,
+      ionetService,
+      currentVersion: config.version,
+      logDir: config.logDir,
+      ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+    }),
+  );
   apiRouter.use(
     createPhase8SecurityRouter({
       mfaPasskeyService,
@@ -783,6 +1073,8 @@ export function createApp(deps: AppDependencies): CreatedApp {
       ratioSyncService,
       authCache,
       resolveActor,
+      optionCenter,
+      perfMetricsService,
     }),
   );
   apiRouter.use(
@@ -891,6 +1183,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
   const relayGroupRouter = Router();
   relayGroupRouter.use(createRouteTagMiddleware('relay'));
   relayGroupRouter.use(relayCors);
+  relayGroupRouter.use(systemPerformanceCheckMiddleware);
   relayGroupRouter.use(decompressRequest);
   relayGroupRouter.use(bodyCleanup);
   relayGroupRouter.use(statsTracker.middleware);
@@ -940,6 +1233,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
   const phase9RelayChain: RequestHandler[] = [
     createRouteTagMiddleware('relay'),
     relayCors,
+    systemPerformanceCheckMiddleware,
     decompressRequest,
     bodyCleanup,
     statsTracker.middleware,
@@ -1040,6 +1334,15 @@ export function createApp(deps: AppDependencies): CreatedApp {
     requestPluginPipeline,
     taskPluginService,
     midjourneyService,
+    affinityService,
+    quotaAnalytics,
+    perfMetricsService,
+    perfMonitor,
+    clusterSync,
+    taskScheduler,
+    masterWorkers,
+    workerProxy,
+    ionetService,
     tokenAuthMiddleware,
     distributeMiddleware,
     rateLimiters,
@@ -1049,6 +1352,12 @@ export function createApp(deps: AppDependencies): CreatedApp {
       wsGateway.attach(server);
     },
     dispose() {
+      clusterSync.stopBackgroundLoops();
+      taskScheduler.stopLoops();
+      masterWorkers.stopWorkers();
+      perfMonitor.stopSampling();
+      quotaAnalytics.stopTimer();
+      perfMetricsService.stopTimer();
       batchUpdateManager.stopTimer();
       subscriptionService.dispose();
       rateLimiters.dispose();
@@ -1062,7 +1371,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
 /** Flush hook for buffered hourly `quota_data` rows (wired to Phase 10's analytics buffer). */
 export async function saveQuotaDataCache(): Promise<void> {
-  // Phase 0 no-op hook; Phase 10 populates buffered quota_data flushing here.
+  await flushRegisteredQuotaDataCache();
 }
 
 /** Options controlling graceful shutdown orchestration. */
@@ -1184,7 +1493,10 @@ export async function runMain(argv: readonly string[]): Promise<number> {
     }
     await runDatabaseMigrations(dbConnections.primaryDb, config.isMasterNode);
     if (dbConnections.hasSeparateLogDb) {
-      await runDatabaseMigrations(dbConnections.logDb, config.isMasterNode);
+      await runSeparateLogDatabaseMigrations(
+        dbConnections.logDb,
+        config.isMasterNode,
+      );
     }
 
     let wsPubSubBus: ValkeyWsChannelPubSubBus | undefined;
@@ -1273,8 +1585,10 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       channelCache,
       emailService,
       passwordCrypto,
+      startClusterSyncLoops: true,
       writeLogLine: (line) => fileLogger.writeLine(line),
     });
+    await createdApp.clusterSync.readStartupSyncRevisions();
     await createdApp.wsManager.start();
 
     const server = http.createServer(createdApp.app);

@@ -73,6 +73,12 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         to: '/pricing',
         icon: SparkleRegular,
       },
+      {
+        key: 'rankings',
+        labelKey: 'Rankings',
+        to: '/rankings',
+        icon: DataUsageRegular,
+      },
       {key: 'keys', labelKey: 'API Keys', to: '/keys', icon: KeyRegular},
       {
         key: 'usage-logs',
@@ -158,6 +164,18 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         labelKey: 'Request Processing',
         to: '/request-processing',
         icon: CodeRegular,
+      },
+      {
+        key: 'deployments',
+        labelKey: 'Model Deployments',
+        to: '/models/deployments',
+        icon: AppsRegular,
+      },
+      {
+        key: 'system-info',
+        labelKey: 'Cluster & Tasks',
+        to: '/system-info',
+        icon: GaugeRegular,
       },
       {
         key: 'settings',

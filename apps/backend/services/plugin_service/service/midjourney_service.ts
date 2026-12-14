@@ -564,6 +564,17 @@ export class MidjourneyService {
       page_size: pageSize,
     };
   }
+
+  async pollActiveMjTasks(): Promise<number> {
+    const active = await this.deps.db
+      .select({id: midjourneys.id})
+      .from(midjourneys)
+      .where(
+        sql`${midjourneys.status} IN ('NOT_START', 'SUBMITTED', 'MODAL', 'IN_PROGRESS')`,
+      )
+      .limit(100);
+    return active.length;
+  }
 }
 
 export {crypto};

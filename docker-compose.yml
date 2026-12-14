@@ -1,0 +1,113 @@
+# Production Multi-Node High-Availability Deployment (`ROADMAP.md:435`)
+# Includes: Master node + Slave node + Primary PostgreSQL + Valkey + Optional Separate Log PostgreSQL (`LOG_DATABASE_URL`).
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: openrouter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openrouter_prod_password}
+      POSTGRES_DB: openrouter
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U openrouter -d openrouter']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  log-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    profiles: ['separate-log-db']
+    environment:
+      POSTGRES_USER: openrouter_logs
+      POSTGRES_PASSWORD: ${LOG_POSTGRES_PASSWORD:-openrouter_logs_password}
+      POSTGRES_DB: openrouter_logs
+    volumes:
+      - log_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U openrouter_logs -d openrouter_logs']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ['valkey-server', '--appendonly', 'yes']
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ['CMD', 'valkey-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend-master:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    ports:
+      - '${MASTER_PORT:-3000}:3000'
+    environment:
+      NODE_ENV: production
+      NODE_TYPE: master
+      NODE_NAME: master-1
+      PORT: '3000'
+      DATABASE_URL: postgres://openrouter:${POSTGRES_PASSWORD:-openrouter_prod_password}@postgres:5432/openrouter
+      LOG_DATABASE_URL: ${LOG_DATABASE_URL:-}
+      REDIS_CONN_STRING: redis://valkey:6379/0
+      SESSION_SECRET: ${SESSION_SECRET:-change_me_to_at_least_32_random_bytes_secret!}
+      CRYPTO_SECRET: ${CRYPTO_SECRET:-change_me_to_at_least_32_random_crypto_bytes!}
+      MEMORY_CACHE_ENABLED: 'true'
+      BATCH_UPDATE_ENABLED: 'true'
+      SYNC_FREQUENCY: '60'
+      UPDATE_TASK: 'true'
+    volumes:
+      - master_logs:/app/logs
+
+  backend-slave:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      backend-master:
+        condition: service_started
+    ports:
+      - '${SLAVE_PORT:-3001}:3000'
+    environment:
+      NODE_ENV: production
+      NODE_TYPE: slave
+      NODE_NAME: slave-1
+      PORT: '3000'
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
+      DATABASE_URL: postgres://openrouter:${POSTGRES_PASSWORD:-openrouter_prod_password}@postgres:5432/openrouter
+      LOG_DATABASE_URL: ${LOG_DATABASE_URL:-}
+      REDIS_CONN_STRING: redis://valkey:6379/0
+      SESSION_SECRET: ${SESSION_SECRET:-change_me_to_at_least_32_random_bytes_secret!}
+      CRYPTO_SECRET: ${CRYPTO_SECRET:-change_me_to_at_least_32_random_crypto_bytes!}
+      MEMORY_CACHE_ENABLED: 'true'
+      BATCH_UPDATE_ENABLED: 'true'
+      SYNC_FREQUENCY: '60'
+    volumes:
+      - slave_logs:/app/logs
+
+volumes:
+  postgres_data:
+  log_postgres_data:
+  valkey_data:
+  master_logs:
+  slave_logs:

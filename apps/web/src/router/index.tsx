@@ -4,7 +4,7 @@ import {
   ThemeProvider,
   Toaster,
 } from '@gamecrafters/base-ui/react';
-import {Suspense, useEffect, useMemo} from 'react';
+import {Suspense, useEffect, useMemo, useRef} from 'react';
 import {
   Outlet,
   RouterProvider,
@@ -55,11 +55,15 @@ function SwrAndCrossTabSessionSync() {
   const sid = useAuthStore((state) => state.session?.sid);
   const {cache} = useSWRConfig();
   const navigate = useNavigate();
+  const prevSidRef = useRef(sid);
 
   useEffect(() => {
     // Clear cached SWR entries whenever the active session SID rotates or signs out.
-    if (cache instanceof Map) {
-      cache.clear();
+    if (prevSidRef.current !== sid) {
+      prevSidRef.current = sid;
+      if (cache instanceof Map) {
+        cache.clear();
+      }
     }
   }, [cache, sid]);
 
@@ -95,10 +99,12 @@ function RootLayout() {
   const location = useLocation();
 
   const swrConfig = useMemo(
-    () =>
-      createAppSwrConfig(() => {
+    () => ({
+      ...createAppSwrConfig(() => {
         void navigate('/500');
       }),
+      provider: () => new Map(),
+    }),
     [navigate],
   );
 

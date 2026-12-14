@@ -10,6 +10,7 @@ import type {
   CachedChannelEntry,
   ChannelCacheManager,
 } from '../../services/channel_service/service/channel_cache_service.js';
+import type {ChannelAffinityService} from '../../services/channel_service/service/channel_affinity_service.js';
 import {
   ChannelConstraints,
   RetryParam,
@@ -313,6 +314,7 @@ export interface DistributeMiddlewareDeps {
   channelCache: ChannelCacheManager;
   optionCenter: OptionCenter;
   affinityResolver?: ChannelAffinityResolver;
+  affinityService?: ChannelAffinityService;
   onWarnLog?: (message: string) => void;
 }
 
@@ -420,15 +422,70 @@ export function createDistributeMiddleware(
       });
 
       if (pinned || modelRequest.shouldSelectChannel) {
-        const selection = await selectChannelForRequest({
-          channelCache: deps.channelCache,
-          optionCenter: deps.optionCenter,
-          constraints,
-          modelName: modelRequest.model,
-          retryParam,
-          affinityResolver: deps.affinityResolver,
-          onWarnLog: deps.onWarnLog,
-        });
+        let affinitySession = ctx.affinitySession;
+        if (!pinned && deps.affinityService) {
+          let parsedJsonBody: unknown;
+          const ct = (req.header('Content-Type') ?? '').toLowerCase();
+          if (ct.includes('json') || ct === '') {
+            try {
+              const st = await getOrLoadRequestBodyStorage(req, {
+                diskCacheEnabled: false,
+                diskCacheThresholdMb: 10,
+                diskCacheMaxSizeMb: 1024,
+                diskCachePath: '',
+              });
+              const rawStr = (await st.bytes()).toString('utf8').trim();
+              if (rawStr.startsWith('{')) {
+                parsedJsonBody = JSON.parse(rawStr) as unknown;
+              }
+            } catch {
+              parsedJsonBody = undefined;
+            }
+          }
+          const flatHeaders: Record<string, string | undefined> = {};
+          for (const [hk, hv] of Object.entries(req.headers)) {
+            if (typeof hv === 'string') flatHeaders[hk] = hv;
+            else if (Array.isArray(hv) && hv[0]) flatHeaders[hk] = hv[0];
+          }
+          affinitySession = await deps.affinityService.evaluateRequestAffinity({
+            modelName: modelRequest.model,
+            requestPath: fullPath,
+            usingGroup: relayAuth.usingGroup,
+            headers: flatHeaders,
+            parsedBody: parsedJsonBody,
+            contextInts: {
+              user_id: relayAuth.user.id,
+              token_id: relayAuth.token.id,
+            },
+            contextStrings: {
+              using_group: relayAuth.usingGroup,
+              user_group: relayAuth.user.group,
+              username: relayAuth.user.username,
+              client_ip: ctx.clientIp,
+              request_id: ctx.requestId,
+              token_name: relayAuth.token.name,
+            },
+          });
+          updateRequestContext(req, {affinitySession});
+        }
+
+        const runSelect = () =>
+          selectChannelForRequest({
+            channelCache: deps.channelCache,
+            optionCenter: deps.optionCenter,
+            constraints,
+            modelName: modelRequest.model,
+            retryParam,
+            affinityResolver: deps.affinityResolver ?? deps.affinityService,
+            onWarnLog: deps.onWarnLog,
+          });
+        const selection =
+          affinitySession && deps.affinityService
+            ? await deps.affinityService.runWithSessionContext(
+                affinitySession,
+                runSelect,
+              )
+            : await runSelect();
         if (!selection.ok) {
           sendOpenAiError(
             res,

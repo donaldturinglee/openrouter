@@ -127,6 +127,7 @@ function toLogResponseDto(
  */
 export class LogService {
   private readonly nowSeconds: () => number;
+  private readonly activeExportUsers = new Set<number>();
 
   constructor(private readonly deps: LogServiceDeps) {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
@@ -653,57 +654,69 @@ export class LogService {
     filter: LogQueryFilter,
     selfOnly: boolean,
   ): Promise<{lines: string[]; count: number}> {
-    if (
-      selfOnly &&
-      actor.role < USER_ROLE.ADMIN &&
-      !this.deps.optionCenter.getBool('log_setting.user_export_enabled', true)
-    ) {
+    if (this.activeExportUsers.has(actor.userId)) {
       throw new ResponseError({
-        statusCode: 403,
-        message: createMessage('Log export is disabled'),
+        statusCode: 429,
+        code: 'EXPORT_ALREADY_IN_PROGRESS',
+        message: 'Another log export is already in progress for this user',
       });
     }
+    this.activeExportUsers.add(actor.userId);
+    try {
+      if (
+        selfOnly &&
+        actor.role < USER_ROLE.ADMIN &&
+        !this.deps.optionCenter.getBool('log_setting.user_export_enabled', true)
+      ) {
+        throw new ResponseError({
+          statusCode: 403,
+          message: createMessage('Log export is disabled'),
+        });
+      }
 
-    const boundedTime = this.limitUserLogTimeRange(
-      selfOnly ? USER_ROLE.COMMON : actor.role,
-      filter.startTimestamp,
-      filter.endTimestamp,
-    );
+      const boundedTime = this.limitUserLogTimeRange(
+        selfOnly ? USER_ROLE.COMMON : actor.role,
+        filter.startTimestamp,
+        filter.endTimestamp,
+      );
 
-    const effectiveFilter: LogQueryFilter = selfOnly
-      ? {
-          type: filter.type,
-          modelName: filter.modelName,
-          tokenName: filter.tokenName,
-          group: filter.group,
-          requestId: filter.requestId,
-          upstreamRequestId: filter.upstreamRequestId,
-          userId: actor.userId,
-          startTimestamp: boundedTime.startTimestamp,
-          endTimestamp: boundedTime.endTimestamp,
-        }
-      : filter;
+      const effectiveFilter: LogQueryFilter = selfOnly
+        ? {
+            type: filter.type,
+            modelName: filter.modelName,
+            tokenName: filter.tokenName,
+            group: filter.group,
+            requestId: filter.requestId,
+            upstreamRequestId: filter.upstreamRequestId,
+            userId: actor.userId,
+            startTimestamp: boundedTime.startTimestamp,
+            endTimestamp: boundedTime.endTimestamp,
+          }
+        : filter;
 
-    const rows = await queryLogsForExport(this.deps.logDb, effectiveFilter);
-    const visibility: LogOtherVisibility = selfOnly
-      ? 'user'
-      : actor.role >= USER_ROLE.ROOT
-        ? 'root'
-        : 'admin';
-    const channelNames =
-      visibility === 'user'
-        ? new Map<number, string>()
-        : await this.resolveChannelNames(rows);
+      const rows = await queryLogsForExport(this.deps.logDb, effectiveFilter);
+      const visibility: LogOtherVisibility = selfOnly
+        ? 'user'
+        : actor.role >= USER_ROLE.ROOT
+          ? 'root'
+          : 'admin';
+      const channelNames =
+        visibility === 'user'
+          ? new Map<number, string>()
+          : await this.resolveChannelNames(rows);
 
-    const lines = rows.map((row, idx) =>
-      JSON.stringify(
-        toLogResponseDto(row, {
-          visibility,
-          displayId: visibility === 'user' ? idx + 1 : undefined,
-          channelName: channelNames.get(row.channelId) ?? '',
-        }),
-      ),
-    );
-    return {lines, count: lines.length};
+      const lines = rows.map((row, idx) =>
+        JSON.stringify(
+          toLogResponseDto(row, {
+            visibility,
+            displayId: visibility === 'user' ? idx + 1 : undefined,
+            channelName: channelNames.get(row.channelId) ?? '',
+          }),
+        ),
+      );
+      return {lines, count: lines.length};
+    } finally {
+      this.activeExportUsers.delete(actor.userId);
+    }
   }
 }

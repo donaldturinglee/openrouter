@@ -57,6 +57,84 @@ const LazyDashboardOverview = lazy(async () => {
   return {default: DashboardOverview};
 });
 
+const LazyDashboardModels = lazy(async () => {
+  const {DashboardModelsPage} =
+    await import('@/features/dashboard/DashboardPages');
+  return {default: DashboardModelsPage};
+});
+
+const LazyDashboardFlow = lazy(async () => {
+  const {DashboardFlowPage} =
+    await import('@/features/dashboard/DashboardPages');
+  return {default: DashboardFlowPage};
+});
+
+const LazyDashboardUsers = lazy(async () => {
+  const {DashboardUsersPage} =
+    await import('@/features/dashboard/DashboardPages');
+  return {default: DashboardUsersPage};
+});
+
+const LazyModelRankings = lazy(async () => {
+  const {ModelRankingsPage} =
+    await import('@/features/pricing/ModelRankingsAndDetailPages');
+  return {default: ModelRankingsPage};
+});
+
+const LazyPricingModelDetail = lazy(async () => {
+  const {PricingModelDetailPage} =
+    await import('@/features/pricing/ModelRankingsAndDetailPages');
+  return {default: PricingModelDetailPage};
+});
+
+const LazySystemInfo = lazy(async () => {
+  const {SystemInfoPage} =
+    await import('@/features/operations/ClusterAndPeripheralPages');
+  return {default: SystemInfoPage};
+});
+
+const LazyIoNetDeployments = lazy(async () => {
+  const {IoNetDeploymentsPage} =
+    await import('@/features/operations/ClusterAndPeripheralPages');
+  return {default: IoNetDeploymentsPage};
+});
+
+const LazyAbout = lazy(async () => {
+  const {AboutPage} =
+    await import('@/features/operations/ClusterAndPeripheralPages');
+  return {default: AboutPage};
+});
+
+const LazyPrivacyPolicy = lazy(async () => {
+  const {PrivacyPolicyPage} =
+    await import('@/features/operations/ClusterAndPeripheralPages');
+  return {default: PrivacyPolicyPage};
+});
+
+const LazyUserAgreement = lazy(async () => {
+  const {UserAgreementPage} =
+    await import('@/features/operations/ClusterAndPeripheralPages');
+  return {default: UserAgreementPage};
+});
+
+const LazyChat2Link = lazy(async () => {
+  const {Chat2LinkPage} =
+    await import('@/features/operations/ClusterAndPeripheralPages');
+  return {default: Chat2LinkPage};
+});
+
+const LazyEmbeddedChat = lazy(async () => {
+  const {EmbeddedChatPage} =
+    await import('@/features/operations/ClusterAndPeripheralPages');
+  return {default: EmbeddedChatPage};
+});
+
+const LazySystemSettingsDrillIn = lazy(async () => {
+  const {SystemSettingsDrillInPage} =
+    await import('@/features/system-settings/SystemSettingsDrillIn');
+  return {default: SystemSettingsDrillInPage};
+});
+
 const LazyProfile = lazy(async () => {
   const {ProfilePage} = await import('@/features/profile/ProfilePage');
   return {default: ProfilePage};
@@ -212,6 +290,36 @@ export const ROUTES = [
     layout: 'root',
   },
   {
+    key: 'pricing-detail',
+    path: '/pricing/:modelId',
+    component: LazyPricingModelDetail,
+    layout: 'root',
+  },
+  {
+    key: 'rankings',
+    path: '/rankings',
+    component: LazyModelRankings,
+    layout: 'root',
+  },
+  {
+    key: 'about',
+    path: '/about',
+    component: LazyAbout,
+    layout: 'root',
+  },
+  {
+    key: 'privacy-policy',
+    path: '/privacy-policy',
+    component: LazyPrivacyPolicy,
+    layout: 'root',
+  },
+  {
+    key: 'user-agreement',
+    path: '/user-agreement',
+    component: LazyUserAgreement,
+    layout: 'root',
+  },
+  {
     key: 'setup',
     path: '/setup',
     component: LazySetupWizard,
@@ -303,6 +411,43 @@ export const ROUTES = [
     layout: 'authenticated',
   },
   {
+    key: 'dashboard-overview',
+    path: '/dashboard/overview',
+    component: LazyDashboardOverview,
+    layout: 'authenticated',
+  },
+  {
+    key: 'dashboard-models',
+    path: '/dashboard/models',
+    component: LazyDashboardModels,
+    layout: 'authenticated',
+  },
+  {
+    key: 'dashboard-flow',
+    path: '/dashboard/flow',
+    component: LazyDashboardFlow,
+    layout: 'authenticated',
+  },
+  {
+    key: 'dashboard-users',
+    path: '/dashboard/users',
+    component: LazyDashboardUsers,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
+    key: 'chat2link',
+    path: '/chat2link',
+    component: LazyChat2Link,
+    layout: 'authenticated',
+  },
+  {
+    key: 'embedded-chat',
+    path: '/chat/:chatId',
+    component: LazyEmbeddedChat,
+    layout: 'authenticated',
+  },
+  {
     key: 'playground',
     path: '/playground',
     component: LazyPlayground,
@@ -378,6 +523,13 @@ export const ROUTES = [
     minRole: 10,
   },
   {
+    key: 'models-deployments',
+    path: '/models/deployments',
+    component: LazyIoNetDeployments,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
     key: 'users',
     path: '/users',
     component: LazyUsers,
@@ -413,9 +565,30 @@ export const ROUTES = [
     minRole: 100,
   },
   {
+    key: 'system-info',
+    path: '/system-info',
+    component: LazySystemInfo,
+    layout: 'authenticated',
+    minRole: 100,
+  },
+  {
     key: 'system-settings',
     path: '/system-settings',
     component: LazySystemSettings,
+    layout: 'authenticated',
+    minRole: 100,
+  },
+  {
+    key: 'system-settings-category',
+    path: '/system-settings/:category',
+    component: LazySystemSettingsDrillIn,
+    layout: 'authenticated',
+    minRole: 100,
+  },
+  {
+    key: 'system-settings-section',
+    path: '/system-settings/:category/:section',
+    component: LazySystemSettingsDrillIn,
     layout: 'authenticated',
     minRole: 100,
   },
