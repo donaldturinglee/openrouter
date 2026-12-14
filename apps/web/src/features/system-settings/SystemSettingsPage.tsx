@@ -15,6 +15,7 @@ import {
 import {useMemo, useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
+import {AdvancedPricingWorkbench} from '@/features/system-settings/AdvancedPricingWorkbench';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {
@@ -54,6 +55,7 @@ interface ModelPricingPreviewDto {
 interface ModelPricingConvertDto {
   expression?: string;
   unsupported_reason?: string;
+  differences?: string[];
 }
 
 async function fetchVisibleOptions(): Promise<Record<string, string>> {
@@ -704,6 +706,9 @@ function SystemSettingsWorkbench(props: {
       if (converted?.expression) {
         setBillingMode('tiered_expr');
         setBillingExprInput(converted.expression);
+        if (converted.differences && converted.differences.length > 0) {
+          setPreviewSummary(converted.differences.join(' '));
+        }
         toast.success(t('Converted to billing expression'));
       }
     } catch (err) {
@@ -1570,6 +1575,22 @@ function SystemSettingsWorkbench(props: {
           </div>
         </form>
       </Card>
+
+      <AdvancedPricingWorkbench
+        optionMap={optionMap}
+        selectedModelName={selectedModelName}
+        currentExpr={billingExprInput}
+        onApplyComposedExpression={(composed) => {
+          setBillingMode('tiered_expr');
+          setBillingExprInput(composed);
+        }}
+        onMutateOptions={mutateOptions}
+        onMutateSnapshot={mutateSnapshot}
+        entryVersionByModel={
+          new Map(pricingSnapshot.entries.map((e) => [e.model_name, e.version]))
+        }
+        emptyVersion={pricingSnapshot.empty_version}
+      />
     </div>
   );
 }

@@ -18,7 +18,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    pool: 'threads',
+    pool: 'forks',
+    maxWorkers: 1,
     fileParallelism: false,
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.{ts,tsx}', 'src/tests/**/*.test.{ts,tsx}'],

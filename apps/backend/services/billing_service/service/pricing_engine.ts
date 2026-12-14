@@ -39,6 +39,7 @@ import {
   evaluateTieredExpr,
   exprUsesFixedPricing,
   type TieredBillingSnapshot,
+  type TieredRequestContext,
 } from './tiered_expr_runtime.js';
 
 const DEFAULT_CACHE_READ_FALLBACK = 1.0;
@@ -705,6 +706,7 @@ export interface PrepareModelPricingInput {
   readonly tokenCountMeta?: TokenCountMeta;
   readonly isImageRequest?: boolean;
   readonly imageRequestN?: number;
+  readonly requestContext?: TieredRequestContext;
   readonly optionCenter: OptionCenter;
   readonly nowMs?: number;
   readonly onSysError?: QuotaSysErrorLogger;
@@ -818,6 +820,7 @@ export function prepareModelPricing(
           image_count: imageCount,
         },
         input.nowMs,
+        input.requestContext,
       );
 
       let quotaBeforeGroup = (evalOut.rawCost / 1_000_000) * quotaPerUnit;
@@ -851,6 +854,7 @@ export function prepareModelPricing(
         estimatedBillingUnit: evalOut.billingUnit,
         estimatedFixedPrice: evalOut.fixedPrice,
         estimatedImageCount: evalOut.imageCount,
+        requestContext: input.requestContext,
       };
 
       const priceData = new PriceData({

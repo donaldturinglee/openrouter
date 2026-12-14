@@ -16,6 +16,7 @@ import {
 import {useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
+import {CheckinCalendarCard} from '@/features/profile/CheckinCalendarCard';
 import {
   parseNormalizedUserSettings,
   type NotifyType,
@@ -249,6 +250,9 @@ export function ProfilePage() {
           </div>
         </div>
       </Card>
+
+      {/* Daily Check-In Calendar Card */}
+      <CheckinCalendarCard onCheckedIn={reloadProfile} />
 
       {/* Basic Profile Form */}
       <Card padding="normal">

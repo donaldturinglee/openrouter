@@ -118,6 +118,18 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
       },
       {key: 'users', labelKey: 'Users', to: '/users', icon: PeopleRegular},
       {
+        key: 'redemption-codes',
+        labelKey: 'Redemption Codes',
+        to: '/redemption-codes',
+        icon: KeyRegular,
+      },
+      {
+        key: 'subscriptions',
+        labelKey: 'Subscriptions',
+        to: '/subscriptions',
+        icon: WalletRegular,
+      },
+      {
         key: 'settings',
         labelKey: 'System Settings',
         to: '/system-settings',

@@ -20,6 +20,8 @@ import {
 import {getQuotaPerUnit} from './pricing_engine.js';
 import {
   evaluateTieredExpr,
+  resolveAutoExcludedTokenParams,
+  type RequestRuleTrace,
   type TieredBillingSnapshot,
 } from './tiered_expr_runtime.js';
 import {
@@ -66,6 +68,7 @@ export interface TextQuotaSummary {
   matchedTier?: string;
   billingUnit?: 'token' | 'request';
   fixedPrice?: number;
+  requestRules?: RequestRuleTrace[];
   hasBillableUsage: boolean;
   firstClamp: QuotaClamp | null;
 }
@@ -443,6 +446,7 @@ export function calculateTextQuotaSummary(
   let matchedTier: string | undefined;
   let billingUnit: 'token' | 'request' | undefined;
   let fixedPrice: number | undefined;
+  let requestRules: RequestRuleTrace[] | undefined;
   let finalQuota = legacyQuota;
 
   const hasBillableTokensOrTools =
@@ -456,40 +460,38 @@ export function calculateTextQuotaSummary(
 
   if (input.tieredSnapshot) {
     const snap = input.tieredSnapshot;
-    const contextLen = isClaudeUsageSemantic
-      ? promptTokens +
-        cacheTokens +
-        cacheCreationTokens +
-        cacheCreationTokens5m +
-        cacheCreationTokens1h
-      : promptTokens;
+    const excludedTokens = resolveAutoExcludedTokenParams(snap.exprString, {
+      isClaudeSemantic: isClaudeUsageSemantic,
+      promptTokens,
+      completionTokens,
+      cacheReadTokens: cacheTokens,
+      cacheCreationTokens,
+      cacheCreation5mTokens: cacheCreationTokens5m,
+      cacheCreation1hTokens: cacheCreationTokens1h,
+      cacheCreation12hTokens: cacheCreationTokens12h,
+      imageInputTokens: imageTokens,
+      cachedImageInputTokens:
+        effectiveUsage.prompt_tokens_details?.cached_tokens_details
+          ?.image_tokens ?? 0,
+      imageOutputTokens:
+        effectiveUsage.completion_tokens_details?.image_tokens ?? 0,
+      audioInputTokens: audioTokens,
+      audioOutputTokens: outputAudioTokens,
+      imageCount: snap.estimatedImageCount ?? 1,
+    });
 
     const evalOut = evaluateTieredExpr(
       snap.exprString,
-      {
-        p: Math.max(0, promptTokens),
-        c: Math.max(0, completionTokens),
-        len: Math.max(0, contextLen),
-        cr: cacheTokens,
-        cc: cacheCreationTokens,
-        cc1h: cacheCreationTokens1h,
-        cc12h: cacheCreationTokens12h,
-        img: imageTokens,
-        img_cr:
-          effectiveUsage.prompt_tokens_details?.cached_tokens_details
-            ?.image_tokens ?? 0,
-        img_o: effectiveUsage.completion_tokens_details?.image_tokens ?? 0,
-        ai: audioTokens,
-        ao: outputAudioTokens,
-        image_count: snap.estimatedImageCount ?? 1,
-      },
+      excludedTokens,
       input.nowMs,
+      snap.requestContext,
     );
 
     tieredBillingApplied = true;
     matchedTier = evalOut.matchedTier;
     billingUnit = evalOut.billingUnit;
     fixedPrice = evalOut.fixedPrice;
+    requestRules = evalOut.requestRules;
     fixedPriceBilling = evalOut.billingUnit === 'request';
     if (fixedPriceBilling) {
       audioInputPrice = 0;
@@ -571,6 +573,7 @@ export function calculateTextQuotaSummary(
     matchedTier,
     billingUnit,
     fixedPrice,
+    ...(requestRules && requestRules.length > 0 ? {requestRules} : {}),
     hasBillableUsage,
     firstClamp,
   };

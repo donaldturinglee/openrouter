@@ -40,11 +40,18 @@ import {
 import {getGroupGroupRatio, getQuotaPerUnit} from './pricing_engine.js';
 import {
   compileTieredExpr,
+  convertExprCostToQuotaChecked,
+  evaluateTieredExpr,
   exprUsedUsageKeys,
   exprUsedVars,
   exprUsesChatQuantities,
   exprUsesFixedPricing,
+  resolveAutoExcludedTokenParams,
   smokeTestTieredExpr,
+  type RawUsageForAutoExclusion,
+  type RequestRuleTrace,
+  type TieredRequestContext,
+  type TieredTokenParams,
 } from './tiered_expr_runtime.js';
 import {getGeminiInputAudioPricePerMillionTokens} from './tool_pricing.js';
 
@@ -255,6 +262,21 @@ export interface ModelPricingIssue {
 export interface ModelPricingConversion extends ModelPricingDescription {
   readonly expression?: string;
   readonly unsupported_reason?: string;
+  readonly differences: string[];
+}
+
+/** Live billing simulation output returned by `POST /api/option/model_pricing/simulate`. */
+export interface ModelPricingSimulationResult {
+  readonly expression: string;
+  readonly excluded_tokens: TieredTokenParams;
+  readonly raw_cost: number;
+  readonly matched_tier: string;
+  readonly billing_unit: 'token' | 'request';
+  readonly fixed_price?: number;
+  readonly image_count?: number;
+  readonly request_rules: RequestRuleTrace[];
+  readonly quota_before_group: number;
+  readonly quota_after_group: number;
 }
 
 /** Sentinel error thrown when `expected_version` does not match current SHA-256 version (`409 Conflict`). */
@@ -538,17 +560,74 @@ export function resolveCacheWriteMode(
   return 'none';
 }
 
+const CONVERSION_DIFFERENCE_NOTICES = [
+  'Tiered expressions round quota half-away-from-zero (QuotaRound) instead of truncating toward zero, and never enforce the legacy 1-quota minimum charge.',
+  'Token expressions apply pre_consume_multiplier to the expression evaluated at c=0, whereas fixed() request expressions reserve the exact per-request amount.',
+] as const;
+
+const TASK_ONLY_CHANNEL_TYPES = new Set<number>([
+  ChannelType.Midjourney,
+  ChannelType.MidjourneyPlus,
+  ChannelType.SunoAPI,
+  ChannelType.Sora,
+  ChannelType.Kling,
+  ChannelType.Jimeng,
+  ChannelType.Vidu,
+  ChannelType.DoubaoVideo,
+]);
+
+function isAsyncTaskOrVideoModelName(modelName: string): {
+  isTaskPlugin: boolean;
+  isVideo: boolean;
+} {
+  const lower = modelName.toLowerCase();
+  if (
+    lower.startsWith('sora') ||
+    lower.startsWith('veo-') ||
+    lower.includes('video')
+  ) {
+    return {isTaskPlugin: false, isVideo: true};
+  }
+  if (
+    lower.startsWith('mj_') ||
+    lower === 'swap_face' ||
+    lower.startsWith('suno_') ||
+    lower.startsWith('kling') ||
+    lower.startsWith('jimeng') ||
+    lower.startsWith('vidu')
+  ) {
+    return {isTaskPlugin: true, isVideo: false};
+  }
+  return {isTaskPlugin: false, isVideo: false};
+}
+
 function legacyDallePricingRules(
   modelName: string,
 ): Array<{condition: string; multiplier: number}> | undefined {
   const lower = modelName.toLowerCase();
   if (lower === 'dall-e-3') {
     return [
-      {condition: 'req("quality") == "hd"', multiplier: 2},
       {
-        condition: 'req("size") == "1024x1792" || req("size") == "1792x1024"',
+        condition:
+          'param("quality") == "hd" && (param("size") == "1024x1792" || param("size") == "1792x1024")',
+        multiplier: 1.5,
+      },
+      {
+        condition:
+          'param("quality") == "hd" && param("size") != "1024x1792" && param("size") != "1792x1024"',
         multiplier: 2,
       },
+      {
+        condition:
+          'param("size") == "1024x1792" || param("size") == "1792x1024"',
+        multiplier: 2,
+      },
+    ];
+  }
+  if (lower === 'dall-e-2') {
+    return [
+      {condition: 'param("size") == "256x256"', multiplier: 0.8},
+      {condition: 'param("size") == "512x512"', multiplier: 0.9},
     ];
   }
   return undefined;
@@ -1582,6 +1661,7 @@ export class PricingCatalogService {
     if (draft['billing_setting.billing_mode'] === 'tiered_expr') {
       return {
         billing_details: {},
+        differences: [...CONVERSION_DIFFERENCE_NOTICES],
         unsupported_reason: 'This model already uses an expression.',
       };
     }
@@ -1601,6 +1681,7 @@ export class PricingCatalogService {
     if (conflictingAudioPrices) {
       return {
         billing_details: details,
+        differences: [...CONVERSION_DIFFERENCE_NOTICES],
         unsupported_reason:
           'Gemini and OpenAI audio prices differ for this model. Use separate billing model names to convert them.',
       };
@@ -1608,8 +1689,124 @@ export class PricingCatalogService {
     if (modelName.toLowerCase().includes('realtime')) {
       return {
         billing_details: details,
+        differences: [...CONVERSION_DIFFERENCE_NOTICES],
         unsupported_reason: 'Realtime pricing must be converted manually.',
       };
+    }
+
+    const nameFlags = isAsyncTaskOrVideoModelName(modelName);
+    if (nameFlags.isVideo) {
+      return {
+        billing_details: details,
+        differences: [...CONVERSION_DIFFERENCE_NOTICES],
+        unsupported_reason: 'Video pricing must be converted manually.',
+      };
+    }
+    if (
+      nameFlags.isTaskPlugin ||
+      Object.prototype.hasOwnProperty.call(
+        draft,
+        'billing_setting.plugin_billing_expr',
+      ) ||
+      Object.prototype.hasOwnProperty.call(
+        previous,
+        'billing_setting.plugin_billing_expr',
+      )
+    ) {
+      return {
+        billing_details: details,
+        differences: [...CONVERSION_DIFFERENCE_NOTICES],
+        unsupported_reason:
+          'Async task plugin pricing uses u() expressions and must be configured per task plugin.',
+      };
+    }
+
+    // Inspect enabled channel routing for unverifiable model_mapping, task channels, or OpenRouter Claude cost back-calculation.
+    const routingRows = await this.deps.db.execute(
+      sql`SELECT c.type AS channel_type, c.model_mapping AS model_mapping, c.setting AS setting
+          FROM abilities a
+          INNER JOIN channels c ON c.id = a.channel_id
+          WHERE a.enabled = true AND a.model = ${modelName}`,
+    );
+    const activeRoutes = (
+      Array.isArray(routingRows)
+        ? routingRows
+        : ((routingRows as {rows?: unknown[]}).rows ?? [])
+    ) as Array<{
+      channel_type: number;
+      model_mapping: string | null;
+      setting: string | null;
+    }>;
+
+    const cacheWriteModeCheck = resolveCacheWriteMode(modelName, draft);
+    for (const route of activeRoutes) {
+      if (TASK_ONLY_CHANNEL_TYPES.has(Number(route.channel_type))) {
+        return {
+          billing_details: details,
+          differences: [...CONVERSION_DIFFERENCE_NOTICES],
+          unsupported_reason:
+            'Async task plugin pricing uses u() expressions and must be configured per task plugin.',
+        };
+      }
+      if (route.setting && route.setting.trim() !== '') {
+        try {
+          const parsedSetting = JSON.parse(route.setting) as {
+            task_plugin_key?: unknown;
+          };
+          if (
+            typeof parsedSetting.task_plugin_key === 'string' &&
+            parsedSetting.task_plugin_key.trim() !== ''
+          ) {
+            return {
+              billing_details: details,
+              differences: [...CONVERSION_DIFFERENCE_NOTICES],
+              unsupported_reason:
+                'Models bound to a task plugin cannot be auto-converted from legacy token ratios.',
+            };
+          }
+        } catch {
+          // Ignore invalid JSON
+        }
+      }
+      if (route.model_mapping && route.model_mapping.trim() !== '') {
+        try {
+          const mapping = JSON.parse(route.model_mapping) as Record<
+            string,
+            unknown
+          >;
+          const mappedTarget = mapping[modelName];
+          if (
+            typeof mappedTarget === 'string' &&
+            mappedTarget.trim() !== '' &&
+            mappedTarget.trim() !== modelName
+          ) {
+            return {
+              billing_details: details,
+              differences: [...CONVERSION_DIFFERENCE_NOTICES],
+              unsupported_reason: `Routing maps "${modelName}" to "${mappedTarget.trim()}", so upstream usage semantics cannot be verified automatically.`,
+            };
+          }
+        } catch {
+          return {
+            billing_details: details,
+            differences: [...CONVERSION_DIFFERENCE_NOTICES],
+            unsupported_reason:
+              'Channel model_mapping is invalid JSON; routing configuration cannot be verified.',
+          };
+        }
+      }
+      if (
+        Number(route.channel_type) === ChannelType.OpenRouter &&
+        cacheWriteModeCheck === 'claude_ttl' &&
+        effective.CreateCacheRatio !== 1
+      ) {
+        return {
+          billing_details: details,
+          differences: [...CONVERSION_DIFFERENCE_NOTICES],
+          unsupported_reason:
+            'OpenRouter Claude channels rely on usage.cost back-calculation for prompt cache creation tokens, which cannot be represented as a static token expression.',
+        };
+      }
     }
 
     const allMeta = await listAllActiveModelsMeta(this.deps.db);
@@ -1620,6 +1817,7 @@ export class PricingCatalogService {
       if (meta.endpoints.includes('openai-video')) {
         return {
           billing_details: details,
+          differences: [...CONVERSION_DIFFERENCE_NOTICES],
           unsupported_reason: 'Video pricing must be converted manually.',
         };
       }
@@ -1646,6 +1844,7 @@ export class PricingCatalogService {
       if (typeof effective.ModelRatio !== 'number') {
         return {
           billing_details: details,
+          differences: [...CONVERSION_DIFFERENCE_NOTICES],
           unsupported_reason:
             'Configure an input price before converting this model.',
         };
@@ -1745,6 +1944,7 @@ export class PricingCatalogService {
         effective,
         cache_write_mode: cacheWriteMode,
         billing_details: details,
+        differences: [...CONVERSION_DIFFERENCE_NOTICES],
         expression,
       };
     }
@@ -1759,7 +1959,63 @@ export class PricingCatalogService {
       effective,
       cache_write_mode: resolveCacheWriteMode(modelName, draft),
       billing_details: details,
+      differences: [...CONVERSION_DIFFERENCE_NOTICES],
       expression,
+    };
+  }
+
+  /**
+   * Simulates evaluating a `tiered_expr` against raw OpenAI/Claude usage and request parameters
+   * (`POST /api/option/model_pricing/simulate`).
+   */
+  simulateModelPricing(params: {
+    expression: string;
+    usage: RawUsageForAutoExclusion;
+    groupRatio?: number;
+    nowMs?: number;
+    requestContext?: TieredRequestContext;
+  }): ModelPricingSimulationResult {
+    const expr = params.expression.trim();
+    if (!expr) {
+      throw new Error('billing expression is required');
+    }
+    compileTieredExpr(expr);
+    const excluded = resolveAutoExcludedTokenParams(expr, params.usage);
+    const evalOut = evaluateTieredExpr(
+      expr,
+      excluded,
+      params.nowMs ?? this.nowMs(),
+      params.requestContext,
+    );
+    const quotaPerUnit = getQuotaPerUnit(this.deps.optionCenter);
+    const groupRatio =
+      typeof params.groupRatio === 'number' &&
+      Number.isFinite(params.groupRatio) &&
+      params.groupRatio >= 0
+        ? params.groupRatio
+        : 1;
+    const converted = convertExprCostToQuotaChecked({
+      rawCost: evalOut.rawCost,
+      quotaPerUnit,
+      groupRatio,
+      mode: 'token',
+    });
+
+    return {
+      expression: expr,
+      excluded_tokens: excluded,
+      raw_cost: evalOut.rawCost,
+      matched_tier: evalOut.matchedTier,
+      billing_unit: evalOut.billingUnit,
+      ...(evalOut.fixedPrice !== undefined
+        ? {fixed_price: evalOut.fixedPrice}
+        : {}),
+      ...(evalOut.imageCount !== undefined
+        ? {image_count: evalOut.imageCount}
+        : {}),
+      request_rules: evalOut.requestRules,
+      quota_before_group: converted.quotaBeforeGroup,
+      quota_after_group: converted.quota,
     };
   }
 

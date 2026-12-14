@@ -104,6 +104,23 @@ const LazySystemSettings = lazy(async () => {
   return {default: SystemSettingsPage};
 });
 
+const LazyWallet = lazy(async () => {
+  const {WalletPage} = await import('@/features/wallet/WalletPage');
+  return {default: WalletPage};
+});
+
+const LazyRedemptionCodes = lazy(async () => {
+  const {RedemptionCodesPage} =
+    await import('@/features/redemptions/RedemptionCodesPage');
+  return {default: RedemptionCodesPage};
+});
+
+const LazySubscriptionsAdmin = lazy(async () => {
+  const {SubscriptionsAdminPage} =
+    await import('@/features/subscriptions/SubscriptionsAdminPage');
+  return {default: SubscriptionsAdminPage};
+});
+
 const LazyUnauthorized = lazy(async () => {
   const {UnauthorizedErrorPage} = await import('@/features/errors/ErrorPages');
   return {default: UnauthorizedErrorPage};
@@ -236,6 +253,12 @@ export const ROUTES = [
     layout: 'authenticated',
   },
   {
+    key: 'wallet',
+    path: '/wallet',
+    component: LazyWallet,
+    layout: 'authenticated',
+  },
+  {
     key: 'security',
     path: '/security',
     component: LazySecurity,
@@ -272,6 +295,20 @@ export const ROUTES = [
     key: 'users',
     path: '/users',
     component: LazyUsers,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
+    key: 'redemption-codes',
+    path: '/redemption-codes',
+    component: LazyRedemptionCodes,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
+    key: 'subscriptions',
+    path: '/subscriptions',
+    component: LazySubscriptionsAdmin,
     layout: 'authenticated',
     minRole: 10,
   },

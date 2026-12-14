@@ -1,4 +1,4 @@
-import {eq} from 'drizzle-orm';
+import {and, eq, isNull, lte, sql} from 'drizzle-orm';
 
 import type {
   AdminCreateUserRequestDto,
@@ -38,6 +38,8 @@ import {
 } from '../../../framework/security/passwords.js';
 import {createMessage} from '../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
+import {LogOther, LogType} from '../../relay_service/domain/log.js';
+import {insertLogRow} from '../../relay_service/repository/log_repository.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {parseUserSetting, users, type UserSettingJson} from '../domain/user.js';
 import {
@@ -98,6 +100,7 @@ function validateHttpUrl(raw: string, requireHttpScheme: boolean): boolean {
  */
 export class UserService {
   private readonly db: DatabaseClient;
+  private readonly logDb: DatabaseClient;
   private readonly optionCenter: OptionCenter;
   private readonly authCache: AuthCacheManager;
   private readonly authSession: AuthSessionService;
@@ -106,11 +109,13 @@ export class UserService {
   private readonly passwordHashAlgorithm: PasswordHashAlgorithm;
   private readonly argon2Overrides?: Argon2Params;
   private readonly defaultLanguage: string;
+  private readonly nowSeconds: () => number;
   private readonly onLogError?: (message: string) => void;
   private readonly onInvalidateUserTokens?: (userId: number) => Promise<void>;
 
   constructor(deps: {
     db: DatabaseClient;
+    logDb?: DatabaseClient;
     optionCenter: OptionCenter;
     authCache: AuthCacheManager;
     authSession: AuthSessionService;
@@ -119,10 +124,12 @@ export class UserService {
     passwordHashAlgorithm: PasswordHashAlgorithm;
     argon2Overrides?: Argon2Params;
     defaultLanguage?: string;
+    nowSeconds?: () => number;
     onLogError?: (message: string) => void;
     onInvalidateUserTokens?: (userId: number) => Promise<void>;
   }) {
     this.db = deps.db;
+    this.logDb = deps.logDb ?? deps.db;
     this.optionCenter = deps.optionCenter;
     this.authCache = deps.authCache;
     this.authSession = deps.authSession;
@@ -131,6 +138,7 @@ export class UserService {
     this.passwordHashAlgorithm = deps.passwordHashAlgorithm;
     this.argon2Overrides = deps.argon2Overrides;
     this.defaultLanguage = deps.defaultLanguage ?? 'en';
+    this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.onLogError = deps.onLogError;
     this.onInvalidateUserTokens = deps.onInvalidateUserTokens;
   }
@@ -340,12 +348,28 @@ export class UserService {
     const inviterId = dto.aff_code
       ? await findInviterIdByAffCode(this.db, dto.aff_code)
       : 0;
-    const initialQuota = Math.max(
+    const complianceConfirmed =
+      this.optionCenter.isPaymentComplianceConfirmed();
+    const quotaForNewUser = Math.max(
       0,
-      this.optionCenter.getNumber('QuotaForNewUser', 0),
+      this.optionCenter.getInt('QuotaForNewUser', 0),
+    );
+    const quotaForInvitee =
+      inviterId > 0 && complianceConfirmed
+        ? Math.max(0, this.optionCenter.getInt('QuotaForInvitee', 0))
+        : 0;
+    const quotaForInviter =
+      inviterId > 0 && complianceConfirmed
+        ? Math.max(0, this.optionCenter.getInt('QuotaForInviter', 0))
+        : 0;
+    const initialQuota = Math.min(
+      MAX_WALLET_QUOTA,
+      quotaForNewUser + quotaForInvitee,
     );
     const passwordHash = await this.hashPassword(dto.password);
 
+    let createdNewUserId = 0;
+    let inviterUsername = '';
     await this.db.transaction(async (tx) => {
       if (verifiedEmail) {
         const available = await ensureEmailAvailableInTx(tx, verifiedEmail);
@@ -366,7 +390,7 @@ export class UserService {
         });
       }
 
-      await insertUser(tx, {
+      const createdUser = await insertUser(tx, {
         username,
         passwordHash,
         displayName: username,
@@ -376,7 +400,69 @@ export class UserService {
         quota: initialQuota,
         inviterId,
       });
+      createdNewUserId = createdUser.id;
+
+      if (inviterId > 0) {
+        const updatedInviter = await tx
+          .update(users)
+          .set({
+            affCount: sql`${users.affCount} + 1`,
+            ...(quotaForInviter > 0
+              ? {
+                  affQuota: sql`${users.affQuota} + ${quotaForInviter}`,
+                  affHistory: sql`${users.affHistory} + ${quotaForInviter}`,
+                }
+              : {}),
+          })
+          .where(
+            and(
+              eq(users.id, inviterId),
+              isNull(users.deletedAt),
+              ...(quotaForInviter > 0
+                ? [
+                    lte(users.affQuota, MAX_WALLET_QUOTA - quotaForInviter),
+                    lte(users.affHistory, MAX_WALLET_QUOTA - quotaForInviter),
+                  ]
+                : []),
+            ),
+          )
+          .returning({username: users.username});
+        inviterUsername = updatedInviter[0]?.username ?? '';
+      }
     });
+
+    const nowSec = this.nowSeconds();
+    if (createdNewUserId > 0 && quotaForInvitee > 0) {
+      const other = new LogOther();
+      const content = other.setContent([{key: 'Invitation signup reward'}]);
+      await insertLogRow(this.logDb, {
+        userId: createdNewUserId,
+        createdAt: nowSec,
+        type: LogType.Topup,
+        content,
+        username,
+        quota: quotaForInvitee,
+        other: other.jsonString(),
+      });
+    }
+    if (inviterId > 0 && quotaForInviter > 0) {
+      const other = new LogOther();
+      const content = other.setContent([
+        {
+          key: 'Referral reward for inviting {{invitee}}',
+          params: {invitee: username},
+        },
+      ]);
+      await insertLogRow(this.logDb, {
+        userId: inviterId,
+        createdAt: nowSec,
+        type: LogType.Topup,
+        content,
+        username: inviterUsername,
+        quota: quotaForInviter,
+        other: other.jsonString(),
+      });
+    }
 
     if (verifiedEmail) {
       await this.emailService.deleteCode('v', verifiedEmail);
@@ -1170,9 +1256,16 @@ export class UserService {
   async adminManageUser(
     myRole: number,
     dto: AdminManageUserRequestDto,
+    operator?: {userId: number; username: string; ip?: string},
   ): Promise<{role: number; status: number} | null> {
     if (dto.action === 'add_quota') {
-      await this.adminAdjustUserQuota(myRole, dto.id, dto.mode, dto.value);
+      await this.adminAdjustUserQuota({
+        myRole,
+        targetId: dto.id,
+        modeRaw: dto.mode,
+        valueRaw: dto.value,
+        operator,
+      });
       return null;
     }
 
@@ -1274,17 +1367,30 @@ export class UserService {
     return {role: nextRole, status: nextStatus};
   }
 
-  private async adminAdjustUserQuota(
-    myRole: number,
-    targetId: number,
-    modeRaw: 'add' | 'subtract' | 'override' | undefined,
-    valueRaw: number | undefined,
-  ): Promise<void> {
-    const mode = modeRaw ?? 'add';
-    if (valueRaw === undefined || !Number.isFinite(valueRaw)) {
+  /**
+   * Manual admin quota adjustment (`add` / `subtract` / `override`, `ROADMAP.md:321`):
+   * - `override` is bounded to `[-MAX_WALLET_QUOTA, +MAX_WALLET_QUOTA]`.
+   * - Root may adjust peers and itself (`canManageTargetRole`).
+   * - Syncs ONLY the committed delta to `authCache`.
+   * - Writes BOTH a top-up log entry (`LogType.Topup`) and an audit/manage log entry (`LogType.Manage`).
+   */
+  async adminAdjustUserQuota(params: {
+    myRole: number;
+    targetId: number;
+    modeRaw: 'add' | 'subtract' | 'override' | undefined;
+    valueRaw: number | undefined;
+    remark?: string;
+    operator?: {userId: number; username: string; ip?: string};
+  }): Promise<{
+    previous_quota: number;
+    quota: number;
+    delta: number;
+  }> {
+    const mode = params.modeRaw ?? 'add';
+    if (params.valueRaw === undefined || !Number.isFinite(params.valueRaw)) {
       throw new ResponseError({message: createMessage('Invalid parameters')});
     }
-    const amount = Math.trunc(valueRaw);
+    const amount = Math.trunc(params.valueRaw);
     if ((mode === 'add' || mode === 'subtract') && amount <= 0) {
       throw new ResponseError({
         message: createMessage('Quota change amount cannot be zero'),
@@ -1294,15 +1400,19 @@ export class UserService {
       throw new ResponseError({message: createMessage('Invalid parameters')});
     }
 
+    let previousQuota = 0;
+    let finalQuota = 0;
     let delta = 0;
+    let targetUsername = '';
+
     await this.db.transaction(async (tx) => {
-      const target = await findUserByIdForUpdate(tx, targetId);
+      const target = await findUserByIdForUpdate(tx, params.targetId);
       if (!target) {
         throw new ResponseError({
           message: createMessage('User does not exist'),
         });
       }
-      if (!canManageTargetRole(myRole, target.role)) {
+      if (!canManageTargetRole(params.myRole, target.role)) {
         throw new ResponseError({
           message: createMessage(
             'No permission to update users of same or higher permission level',
@@ -1327,14 +1437,92 @@ export class UserService {
         throw new ResponseError({message: createMessage('Invalid parameters')});
       }
 
+      previousQuota = target.quota;
+      finalQuota = nextQuota;
       delta = nextQuota - target.quota;
+      targetUsername = target.username;
+
       await tx
         .update(users)
         .set({quota: nextQuota})
-        .where(eq(users.id, targetId));
+        .where(eq(users.id, params.targetId));
     });
 
-    await this.authCache.applyUserQuotaDelta(targetId, delta);
+    await this.authCache.applyUserQuotaDelta(params.targetId, delta);
+
+    const nowSec = this.nowSeconds();
+    const operatorName = params.operator?.username || 'admin';
+    const operatorId = params.operator?.userId ?? 0;
+    const remark = (params.remark ?? '').trim();
+
+    // 1. Top-up log entry (`LogType.Topup`)
+    const topupOther = new LogOther();
+    topupOther.setPublic('adjustment_mode', mode);
+    topupOther.setPublic('previous_quota', previousQuota);
+    topupOther.setPublic('new_quota', finalQuota);
+    if (remark) {
+      topupOther.setPublic('remark', remark);
+    }
+    topupOther.setAudit('operator_id', operatorId);
+    topupOther.setAudit('operator_username', operatorName);
+    const topupContent = topupOther.setContent([
+      {
+        key: 'Administrator {{operator}} adjusted wallet quota ({{mode}})',
+        params: {operator: operatorName, mode},
+      },
+    ]);
+    await insertLogRow(this.logDb, {
+      userId: params.targetId,
+      createdAt: nowSec,
+      type: LogType.Topup,
+      content: topupContent,
+      username: targetUsername,
+      quota: delta,
+      ip: params.operator?.ip ?? '',
+      other: topupOther.jsonString(),
+    });
+
+    // 2. Audit/manage log entry (`LogType.Manage`)
+    const auditOther = new LogOther();
+    auditOther.setAudit('event', 'manual_quota_adjustment');
+    auditOther.setAudit('operator_id', operatorId);
+    auditOther.setAudit('operator_username', operatorName);
+    auditOther.setAudit('target_user_id', params.targetId);
+    auditOther.setAudit('target_username', targetUsername);
+    auditOther.setAudit('mode', mode);
+    auditOther.setAudit('previous_quota', previousQuota);
+    auditOther.setAudit('new_quota', finalQuota);
+    auditOther.setAudit('delta', delta);
+    if (remark) {
+      auditOther.setAudit('remark', remark);
+    }
+    const auditContent = auditOther.setContent([
+      {
+        key: 'Audit: {{operator}} adjusted quota of {{target}} from {{before}} to {{after}}',
+        params: {
+          operator: operatorName,
+          target: targetUsername,
+          before: previousQuota,
+          after: finalQuota,
+        },
+      },
+    ]);
+    await insertLogRow(this.logDb, {
+      userId: params.targetId,
+      createdAt: nowSec,
+      type: LogType.Manage,
+      content: auditContent,
+      username: targetUsername,
+      quota: delta,
+      ip: params.operator?.ip ?? '',
+      other: auditOther.jsonString(),
+    });
+
+    return {
+      previous_quota: previousQuota,
+      quota: finalQuota,
+      delta,
+    };
   }
 
   /**

@@ -1525,6 +1525,16 @@ export class RelayService {
     }
 
     // Two-phase billing preparation & atomic pre-consumption (`prepareRequestBilling`)
+    const isMultipartInput = (req.header('content-type') ?? '')
+      .toLowerCase()
+      .includes('multipart/form-data');
+    const requestContext = {
+      rawBodyJson:
+        !isMultipartInput && rawBodyBytes.length > 0
+          ? rawBodyBytes.toString('utf8')
+          : undefined,
+      headers: req.headers,
+    };
     try {
       const prepared = prepareModelPricing({
         originModelName: info.originModelName,
@@ -1536,6 +1546,7 @@ export class RelayService {
         tokenCountMeta: parsedProtocol.tokenCountMeta,
         isImageRequest: info.isImageRequest,
         imageRequestN: info.imageRequestCount,
+        requestContext,
         optionCenter: this.deps.optionCenter,
         onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
       });

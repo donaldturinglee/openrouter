@@ -89,6 +89,10 @@ export interface SubscriptionProviderHooks {
     subscriptionId: number,
     delta: number,
   ): Promise<void>;
+  reserveUserSubscriptionDelta?(
+    subscriptionId: number,
+    delta: number,
+  ): Promise<void>;
   refundSubscriptionPreConsume(requestId: string): Promise<void>;
 }
 
@@ -247,6 +251,20 @@ export class SubscriptionFunding implements FundingSource {
       this.subscriptionId,
       delta,
     );
+  }
+
+  async reserveDelta(delta: number): Promise<void> {
+    if (delta <= 0) {
+      return;
+    }
+    if (this.params.hooks.reserveUserSubscriptionDelta) {
+      await this.params.hooks.reserveUserSubscriptionDelta(
+        this.subscriptionId,
+        delta,
+      );
+      return;
+    }
+    await this.settle(delta);
   }
 
   async refund(): Promise<void> {
@@ -641,7 +659,7 @@ export class BillingSession {
 
     if (this.funding instanceof SubscriptionFunding) {
       try {
-        await this.funding.settle(delta);
+        await this.funding.reserveDelta(delta);
         return;
       } catch (err) {
         throw new NewApiError(

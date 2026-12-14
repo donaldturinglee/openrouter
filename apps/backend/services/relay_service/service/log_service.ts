@@ -323,6 +323,9 @@ export class LogService {
         if (quotaSummary.fixedPrice !== undefined) {
           other.setPublic('fixed_price', quotaSummary.fixedPrice);
         }
+        if (quotaSummary.requestRules && quotaSummary.requestRules.length > 0) {
+          other.setPublic('request_rules', quotaSummary.requestRules);
+        }
       }
     }
 

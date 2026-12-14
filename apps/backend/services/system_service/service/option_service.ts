@@ -516,6 +516,65 @@ export class OptionCenter {
     );
   }
 
+  /**
+   * Atomically confirms `v1` payment compliance (`POST /api/option/payment_compliance`, `ROADMAP.md:315`).
+   * May only be invoked by a root administrator from a browser session (never via generic `POST /api/option/` or PATs).
+   */
+  async confirmPaymentCompliance(params: {
+    db: DatabaseClient;
+    actorUserId: number;
+    clientIp: string;
+    confirmedAtSeconds: number;
+    termsVersion: string;
+  }): Promise<{
+    confirmed: true;
+    terms_version: 'v1';
+    confirmed_at: number;
+    confirmed_by: number;
+    confirmed_ip: string;
+  }> {
+    if (params.termsVersion !== 'v1') {
+      throw new ResponseError({
+        statusCode: 400,
+        message: 'Unsupported compliance terms version (expected "v1")',
+      });
+    }
+    const entries: Array<{key: string; value: string}> = [
+      {key: 'payment_setting.compliance_confirmed', value: 'true'},
+      {key: 'payment_setting.compliance_terms_version', value: 'v1'},
+      {
+        key: 'payment_setting.compliance_confirmed_at',
+        value: String(params.confirmedAtSeconds),
+      },
+      {
+        key: 'payment_setting.compliance_confirmed_by',
+        value: String(params.actorUserId),
+      },
+      {
+        key: 'payment_setting.compliance_confirmed_ip',
+        value: params.clientIp,
+      },
+    ];
+
+    await params.db.transaction(async (tx) => {
+      await optionRepository.upsertOptionsBatch(tx, entries);
+    });
+
+    const record: Record<string, string> = {};
+    for (const item of entries) {
+      record[item.key] = item.value;
+    }
+    this.applyCommittedOptionMapEntries(record);
+
+    return {
+      confirmed: true,
+      terms_version: 'v1',
+      confirmed_at: params.confirmedAtSeconds,
+      confirmed_by: params.actorUserId,
+      confirmed_ip: params.clientIp,
+    };
+  }
+
   private computeEffectiveBilling(map: ReadonlyMap<string, string>): {
     modes: Record<string, string>;
     exprs: Record<string, string>;

@@ -29,6 +29,13 @@
       "when": 1796026910840,
       "tag": "0003_legal_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797218531738,
+      "tag": "0004_slimy_speed",
+      "breakpoints": true
     }
   ]
 }

@@ -17,6 +17,14 @@ import {
   type PricingCatalogService,
   type PricingValues,
 } from '../../service/pricing_catalog_service.js';
+import type {
+  RatioSyncService,
+  RatioSyncUpstreamInput,
+} from '../../service/ratio_sync_service.js';
+import type {
+  RawUsageForAutoExclusion,
+  TieredRequestContext,
+} from '../../service/tiered_expr_runtime.js';
 
 async function resolveOptionalUserGroup(
   req: Request,
@@ -72,6 +80,7 @@ function parseQueryModelArray(req: Request): string[] {
  */
 export function createPricingRouter(deps: {
   pricingService: PricingCatalogService;
+  ratioSyncService?: RatioSyncService;
   authCache: AuthCacheManager;
   resolveActor: RequestActorResolver;
 }): Router {
@@ -204,6 +213,129 @@ export function createPricingRouter(deps: {
       sendApiSuccess(res, null, createMessage('Model ratios reset'));
     },
   );
+
+  router.post(
+    '/option/model_pricing/simulate',
+    requireRoot,
+    (req: Request, res: Response): void => {
+      const body =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as {
+              expression?: unknown;
+              usage?: Partial<RawUsageForAutoExclusion>;
+              group_ratio?: unknown;
+              now_ms?: unknown;
+              request_body?: unknown;
+              request_headers?: unknown;
+            })
+          : null;
+      const expression =
+        typeof body?.expression === 'string' ? body.expression : '';
+      const rawUsage = body?.usage ?? {};
+      const usage: RawUsageForAutoExclusion = {
+        isClaudeSemantic: Boolean(rawUsage.isClaudeSemantic),
+        promptTokens: Number(rawUsage.promptTokens ?? 0),
+        completionTokens: Number(rawUsage.completionTokens ?? 0),
+        cacheReadTokens: Number(rawUsage.cacheReadTokens ?? 0),
+        cacheCreationTokens: Number(rawUsage.cacheCreationTokens ?? 0),
+        cacheCreation5mTokens: Number(rawUsage.cacheCreation5mTokens ?? 0),
+        cacheCreation1hTokens: Number(rawUsage.cacheCreation1hTokens ?? 0),
+        cacheCreation12hTokens: Number(rawUsage.cacheCreation12hTokens ?? 0),
+        imageInputTokens: Number(rawUsage.imageInputTokens ?? 0),
+        cachedImageInputTokens: Number(rawUsage.cachedImageInputTokens ?? 0),
+        imageOutputTokens: Number(rawUsage.imageOutputTokens ?? 0),
+        audioInputTokens: Number(rawUsage.audioInputTokens ?? 0),
+        audioOutputTokens: Number(rawUsage.audioOutputTokens ?? 0),
+        imageCount:
+          rawUsage.imageCount !== undefined ? Number(rawUsage.imageCount) : 1,
+      };
+      const requestContext: TieredRequestContext = {
+        body: body?.request_body,
+        headers:
+          body?.request_headers &&
+          typeof body.request_headers === 'object' &&
+          !Array.isArray(body.request_headers)
+            ? (body.request_headers as Record<string, string>)
+            : undefined,
+      };
+      try {
+        const result = deps.pricingService.simulateModelPricing({
+          expression,
+          usage,
+          groupRatio:
+            typeof body?.group_ratio === 'number' ? body.group_ratio : 1,
+          nowMs: typeof body?.now_ms === 'number' ? body.now_ms : undefined,
+          requestContext,
+        });
+        sendApiSuccess(res, result);
+      } catch (err) {
+        res.status(400).json({
+          success: false,
+          message: err instanceof Error ? err.message : 'Invalid parameters',
+        });
+      }
+    },
+  );
+
+  if (deps.ratioSyncService) {
+    const ratioSync = deps.ratioSyncService;
+    router.get(
+      '/ratio_sync/channels',
+      requireRoot,
+      async (_req: Request, res: Response): Promise<void> => {
+        const channels = await ratioSync.listSyncableChannels();
+        sendApiSuccess(res, channels);
+      },
+    );
+
+    router.post(
+      '/ratio_sync/fetch',
+      requireRoot,
+      async (req: Request, res: Response): Promise<void> => {
+        const body =
+          req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+            ? (req.body as {
+                channel_ids?: unknown;
+                upstreams?: unknown;
+                endpoint?: unknown;
+                timeout?: unknown;
+              })
+            : {};
+        const channelIds = Array.isArray(body.channel_ids)
+          ? body.channel_ids
+              .map((n) => Number(n))
+              .filter((n) => Number.isSafeInteger(n))
+          : [];
+        const upstreams = Array.isArray(body.upstreams)
+          ? (body.upstreams as RatioSyncUpstreamInput[])
+          : [];
+        const endpoint =
+          typeof body.endpoint === 'string' ? body.endpoint : undefined;
+        const timeoutSeconds =
+          typeof body.timeout === 'number' && Number.isFinite(body.timeout)
+            ? body.timeout
+            : undefined;
+
+        try {
+          const outcome = await ratioSync.fetchAndCompareUpstreams({
+            channelIds,
+            upstreams,
+            endpoint,
+            timeoutSeconds,
+          });
+          sendApiSuccess(res, outcome);
+        } catch (err) {
+          res.status(400).json({
+            success: false,
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Failed to sync upstream pricing',
+          });
+        }
+      },
+    );
+  }
 
   return router;
 }

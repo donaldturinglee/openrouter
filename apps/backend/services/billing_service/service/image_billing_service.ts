@@ -32,6 +32,8 @@ import {
 import {resolveImageRequestCount} from './request_validation.js';
 import {
   evaluateTieredExpr,
+  resolveAutoExcludedTokenParams,
+  type RequestRuleTrace,
   type TieredBillingSnapshot,
 } from './tiered_expr_runtime.js';
 
@@ -199,12 +201,17 @@ export async function recheckOutboundImageBilling(params: {
   try {
     if (info.tieredSnapshot !== null) {
       const snap = info.tieredSnapshot;
-      const evalOut = evaluateTieredExpr(snap.exprString, {
-        p: snap.estimatedPromptTokens,
-        c: 0,
-        len: snap.estimatedPromptTokens,
-        image_count: count,
-      });
+      const evalOut = evaluateTieredExpr(
+        snap.exprString,
+        {
+          p: snap.estimatedPromptTokens,
+          c: 0,
+          len: snap.estimatedPromptTokens,
+          image_count: count,
+        },
+        Date.now(),
+        snap.requestContext,
+      );
       let quotaBeforeGroup = (evalOut.rawCost / 1_000_000) * snap.quotaPerUnit;
       if (evalOut.billingUnit !== 'request') {
         quotaBeforeGroup *= snap.preConsumeMultiplier;
@@ -475,6 +482,7 @@ export function calculateImageSettlementQuota(params: {
 }): {
   quota: number;
   clamp: QuotaClamp | null;
+  requestRules?: RequestRuleTrace[];
 } {
   const {priceData, tieredSnapshot, chargedImageCount, usage, optionCenter} =
     params;
@@ -483,18 +491,33 @@ export function calculateImageSettlementQuota(params: {
   if (tieredSnapshot !== null) {
     const promptTokens = usage.prompt_tokens ?? 0;
     const completionTokens = usage.completion_tokens ?? 0;
-    const imageInputTokens = usage.prompt_tokens_details?.image_tokens ?? 0;
-    const evalOut = evaluateTieredExpr(tieredSnapshot.exprString, {
-      p: Math.max(0, promptTokens - imageInputTokens),
-      c: completionTokens,
-      len: promptTokens,
-      img: imageInputTokens,
-      img_o: completionTokens,
-      image_count: chargedImageCount,
+    const excluded = resolveAutoExcludedTokenParams(tieredSnapshot.exprString, {
+      isClaudeSemantic: false,
+      promptTokens,
+      completionTokens,
+      cacheReadTokens: usage.prompt_tokens_details?.cached_tokens ?? 0,
+      imageInputTokens: usage.prompt_tokens_details?.image_tokens ?? 0,
+      cachedImageInputTokens:
+        usage.prompt_tokens_details?.cached_tokens_details?.image_tokens ?? 0,
+      imageOutputTokens:
+        usage.completion_tokens_details?.image_tokens ?? completionTokens,
+      imageCount: chargedImageCount,
     });
+    const evalOut = evaluateTieredExpr(
+      tieredSnapshot.exprString,
+      excluded,
+      Date.now(),
+      tieredSnapshot.requestContext,
+    );
     const rawQuota =
       (evalOut.rawCost / 1_000_000) * tieredSnapshot.quotaPerUnit * groupRatio;
-    return quotaRoundChecked(rawQuota, params.onSysError);
+    const rounded = quotaRoundChecked(rawQuota, params.onSysError);
+    return {
+      ...rounded,
+      ...(evalOut.requestRules.length > 0
+        ? {requestRules: evalOut.requestRules}
+        : {}),
+    };
   }
 
   const quotaPerUnit = getQuotaPerUnit(optionCenter);

@@ -125,8 +125,13 @@ import {QuotaAccountingStore} from './services/billing_service/repository/quota_
 import {BatchUpdateManager} from './services/billing_service/service/batch_update_service.js';
 import type {SubscriptionProviderHooks} from './services/billing_service/service/billing_session.js';
 import {UserNotificationService} from './services/billing_service/service/notification_service.js';
+import {MonetizationService} from './services/billing_service/service/monetization_service.js';
 import {PricingCatalogService} from './services/billing_service/service/pricing_catalog_service.js';
+import {RatioSyncService} from './services/billing_service/service/ratio_sync_service.js';
+import {createMonetizationRouter} from './services/billing_service/transport/http/monetization_controller.js';
 import {createPricingRouter} from './services/billing_service/transport/http/pricing_controller.js';
+import {SubscriptionService} from './services/subscription_service/service/subscription_service.js';
+import {createSubscriptionRouter} from './services/subscription_service/transport/http/subscription_controller.js';
 
 /** Dependencies wired into `createApp` for production bootstrap and isolated integration tests. */
 export interface AppDependencies {
@@ -173,6 +178,9 @@ export interface CreatedApp {
   readonly quotaStore: QuotaAccountingStore;
   readonly notificationService: UserNotificationService;
   readonly pricingService: PricingCatalogService;
+  readonly ratioSyncService: RatioSyncService;
+  readonly subscriptionService: SubscriptionService;
+  readonly monetizationService: MonetizationService;
   readonly tokenAuthMiddleware: RequestHandler;
   readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
@@ -266,8 +274,11 @@ export function createApp(deps: AppDependencies): CreatedApp {
       onLog: deps.writeLogLine,
     });
 
+  const logDb = deps.logDb ?? db;
+
   const userService = new UserService({
     db,
+    logDb,
     optionCenter,
     authCache,
     authSession,
@@ -276,6 +287,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     passwordHashAlgorithm: config.accountPasswordHashAlgorithm,
     argon2Overrides: deps.argon2Overrides,
     defaultLanguage: config.defaultLanguage,
+    nowSeconds,
     onLogError: deps.writeLogLine,
     onInvalidateUserTokens: (userId) =>
       tokenCache.invalidateUserTokensCache(userId),
@@ -302,7 +314,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     nowSeconds,
   });
 
-  const logDb = deps.logDb ?? db;
   if (deps.writeLogLine) {
     setQuotaSysErrorLogger((line) => deps.writeLogLine?.(`[SYS_ERR] ${line}`));
   }
@@ -346,6 +357,40 @@ export function createApp(deps: AppDependencies): CreatedApp {
     onLog: deps.writeLogLine,
   });
 
+  const ratioSyncService = new RatioSyncService({
+    db,
+    optionCenter,
+    pricingService,
+    fetchFn: deps.fetchFn,
+  });
+
+  const subscriptionService = new SubscriptionService({
+    db,
+    logDb,
+    optionCenter,
+    authCache,
+    valkey: deps.valkeyClient,
+    isMasterNode: config.isMasterNode,
+    nowSeconds,
+    onLog: deps.writeLogLine,
+  });
+  subscriptionService.startBackgroundWorkers();
+
+  const monetizationService = new MonetizationService({
+    db,
+    logDb,
+    optionCenter,
+    authCache,
+    subscriptionService,
+    fetchFn: deps.fetchFn,
+    nowSeconds,
+    jitterSleepFn: deps.nowMs ? async () => undefined : undefined,
+    onLog: deps.writeLogLine,
+  });
+
+  const effectiveSubscriptionHooks =
+    deps.subscriptionHooks ?? subscriptionService;
+
   const logService = new LogService({
     primaryDb: db,
     logDb,
@@ -366,7 +411,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     logService,
     quotaStore,
     notificationService,
-    subscriptionHooks: deps.subscriptionHooks,
+    subscriptionHooks: effectiveSubscriptionHooks,
     requestPluginHooks: deps.requestPluginHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
@@ -432,7 +477,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     wsManager,
     rateLimiters,
     notificationService,
-    subscriptionHooks: deps.subscriptionHooks,
+    subscriptionHooks: effectiveSubscriptionHooks,
     requestPluginHooks: deps.requestPluginHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
@@ -476,7 +521,13 @@ export function createApp(deps: AppDependencies): CreatedApp {
     config.anonymousRequestBodyLimitKb,
   );
   const maxBodyLimit = `${config.maxRequestBodyMb}mb`;
-  const standardJsonParser = express.json({limit: maxBodyLimit});
+  const standardJsonParser = express.json({
+    limit: maxBodyLimit,
+    verify: (req, _res, buf) => {
+      (req as express.Request & {rawBody?: string}).rawBody =
+        buf.toString('utf8');
+    },
+  });
   const setupJsonParser = express.json({
     limit:
       config.anonymousRequestBodyLimitKb > 0
@@ -536,13 +587,30 @@ export function createApp(deps: AppDependencies): CreatedApp {
       db,
       optionCenter,
       resolveActor,
+      nowSeconds,
     }),
   );
   apiRouter.use(
     createPricingRouter({
       pricingService,
+      ratioSyncService,
       authCache,
       resolveActor,
+    }),
+  );
+  apiRouter.use(
+    createSubscriptionRouter({
+      subscriptionService,
+      resolveActor,
+      verifyEpayCallback: (p) => monetizationService.verifyEpayCallback(p),
+    }),
+  );
+  apiRouter.use(
+    createMonetizationRouter({
+      monetizationService,
+      resolveActor,
+      rateLimiters,
+      turnstileMiddleware,
     }),
   );
   apiRouter.use((req, res, next) => {
@@ -703,6 +771,9 @@ export function createApp(deps: AppDependencies): CreatedApp {
     quotaStore,
     notificationService,
     pricingService,
+    ratioSyncService,
+    subscriptionService,
+    monetizationService,
     tokenAuthMiddleware,
     distributeMiddleware,
     rateLimiters,
@@ -713,6 +784,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     },
     dispose() {
       batchUpdateManager.stopTimer();
+      subscriptionService.dispose();
       rateLimiters.dispose();
       channelCache.dispose();
       ownedCodeCache?.dispose();
