@@ -1,5 +1,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as vm from 'node:vm';
+
+import {
+  PluginValidationError,
+  validateJsPluginSourceStatic,
+  validatePluginIconDataUri,
+} from '../../services/plugin_service/service/aho_corasick_and_utils.js';
+import {
+  JsPluginSandboxPool,
+  type PluginHookKind,
+  type PluginSurfaceCategory,
+} from '../../services/plugin_service/service/js_plugin_sandbox.js';
 
 /** Parsed command-line invocation mode and options. */
 export type ParsedCliAction =
@@ -75,7 +87,7 @@ export function parseCliArgs(
 }
 
 /**
- * Dispatches the reserved `plugin` CLI subcommand entry point (full sandbox runtime arrives in Phase 9).
+ * Dispatches the `openrouter plugin <lint|test>` CLI subcommand (`ROADMAP.md:379`).
  */
 export function runPluginSubcommand(
   args: readonly string[],
@@ -95,15 +107,37 @@ export function runPluginSubcommand(
       stderr.write(usage);
       return 2;
     }
-    const target = path.resolve(args[1]);
+    const target = path.resolve(args[1]!);
     if (!fs.existsSync(target)) {
       stderr.write(`plugin file not found: ${target}\n`);
       return 1;
     }
-    stdout.write(
-      `plugin CLI scaffold ready for ${path.basename(target)} (Phase 9 sandbox runtime)\n`,
-    );
-    return 0;
+    try {
+      const source = fs.readFileSync(target, 'utf8');
+      validateJsPluginSourceStatic(source);
+      const transformed = source.replace(
+        /^\s*export\s+default\s+/m,
+        'module.exports = ',
+      );
+      new vm.Script(transformed, {filename: path.basename(target)});
+
+      // Optional sidecar icon validation (`<plugin>.icon.txt` if present)
+      const sidecarIconPath = `${target}.icon`;
+      if (fs.existsSync(sidecarIconPath)) {
+        validatePluginIconDataUri(fs.readFileSync(sidecarIconPath, 'utf8'));
+      }
+      stdout.write(`OK: ${path.basename(target)} passed static plugin lint\n`);
+      return 0;
+    } catch (err) {
+      const msg =
+        err instanceof PluginValidationError
+          ? `[${err.code}] ${err.message}`
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      stderr.write(`plugin lint failed: ${msg}\n`);
+      return 1;
+    }
   }
 
   if (command === 'test') {
@@ -112,20 +146,141 @@ export function runPluginSubcommand(
       stderr.write(usage);
       return 2;
     }
-    const target = path.resolve(args[1]);
+    const target = path.resolve(args[1]!);
     const fixture = path.resolve(args[3]);
     if (!fs.existsSync(target) || !fs.existsSync(fixture)) {
       stderr.write('plugin or fixture file not found\n');
       return 1;
     }
-    stdout.write(
-      `plugin fixture CLI scaffold ready for ${path.basename(target)}\n`,
-    );
-    return 0;
+    try {
+      const source = fs.readFileSync(target, 'utf8');
+      validateJsPluginSourceStatic(source);
+      const fixtureObj = JSON.parse(fs.readFileSync(fixture, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      const transformed = source.replace(
+        /^\s*export\s+default\s+/m,
+        'module.exports = ',
+      );
+      if (
+        typeof fixtureObj.hook === 'string' &&
+        fixtureObj.hook.trim() !== ''
+      ) {
+        const modObj: {exports: Record<string, unknown>} = {exports: {}};
+        const ctx = vm.createContext(
+          {module: modObj, exports: modObj.exports, JSON, Math, Date},
+          {codeGeneration: {strings: false, wasm: false}},
+        );
+        new vm.Script(transformed, {
+          filename: path.basename(target),
+        }).runInContext(ctx);
+        const plugin = (modObj.exports.default ?? modObj.exports) as Record<
+          string,
+          unknown
+        >;
+        const fn = plugin[fixtureObj.hook];
+        if (typeof fn !== 'function') {
+          stderr.write(`hook "${fixtureObj.hook}" not found on plugin\n`);
+          return 1;
+        }
+        const actual = (fn as (i: unknown, c: unknown) => unknown)(
+          fixtureObj.input,
+          fixtureObj.context ?? {},
+        );
+        if (
+          fixtureObj.expected !== undefined &&
+          JSON.stringify(actual) !== JSON.stringify(fixtureObj.expected)
+        ) {
+          stderr.write(
+            `fixture assertion failed: expected ${JSON.stringify(fixtureObj.expected)}, got ${JSON.stringify(actual)}\n`,
+          );
+          return 1;
+        }
+      }
+      stdout.write(`OK: ${path.basename(target)} passed fixture test\n`);
+      return 0;
+    } catch (err) {
+      stderr.write(
+        `plugin test failed: ${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      return 1;
+    }
   }
 
   stderr.write(usage);
   return 2;
+}
+
+/**
+ * Full isolated worker-thread fixture test runner (`openrouter plugin test <plugin.js> --fixture <fixture.json>`).
+ */
+export async function runPluginSubcommandAsync(
+  args: readonly string[],
+  stdout: Pick<NodeJS.WriteStream, 'write'> = process.stdout,
+  stderr: Pick<NodeJS.WriteStream, 'write'> = process.stderr,
+): Promise<number> {
+  if (args[0] !== 'test') {
+    return runPluginSubcommand(args, stdout, stderr);
+  }
+  const fixtureIdx = args.indexOf('--fixture');
+  if (args.length !== 4 || fixtureIdx !== 2 || !args[1] || !args[3]) {
+    return runPluginSubcommand(args, stdout, stderr);
+  }
+  const target = path.resolve(args[1]);
+  const fixture = path.resolve(args[3]);
+  if (!fs.existsSync(target) || !fs.existsSync(fixture)) {
+    stderr.write('plugin or fixture file not found\n');
+    return 1;
+  }
+  const pool = new JsPluginSandboxPool({maxIdleWorkers: 1});
+  try {
+    const source = fs.readFileSync(target, 'utf8');
+    const inspected = await pool.inspectAndValidatePlugin({source});
+    const fixtureObj = JSON.parse(fs.readFileSync(fixture, 'utf8')) as {
+      hook?: PluginHookKind;
+      category?: PluginSurfaceCategory;
+      input?: unknown;
+      context?: Record<string, unknown>;
+      expected?: unknown;
+    };
+    if (fixtureObj.hook) {
+      const execOut = await pool.executeHook({
+        pluginKey: inspected.meta.key,
+        source,
+        hook: fixtureObj.hook,
+        category: fixtureObj.category ?? 'task_driver',
+        input: fixtureObj.input,
+        ...(fixtureObj.context ? {context: fixtureObj.context} : {}),
+        ...(inspected.meta.requiredCapabilities
+          ? {capabilities: inspected.meta.requiredCapabilities}
+          : {}),
+        ...(inspected.meta.allowedHosts
+          ? {declaredAllowedHosts: inspected.meta.allowedHosts}
+          : {}),
+      });
+      if (
+        fixtureObj.expected !== undefined &&
+        JSON.stringify(execOut.result) !== JSON.stringify(fixtureObj.expected)
+      ) {
+        stderr.write(
+          `fixture mismatch: expected ${JSON.stringify(fixtureObj.expected)}, got ${JSON.stringify(execOut.result)}\n`,
+        );
+        return 1;
+      }
+    }
+    stdout.write(
+      `OK: ${inspected.meta.key}@${inspected.meta.version} passed\n`,
+    );
+    return 0;
+  } catch (err) {
+    stderr.write(
+      `plugin sandbox test failed: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    return 1;
+  } finally {
+    await pool.dispose();
+  }
 }
 
 /** Handle to a rolling server log writer created for `--log-dir`. */

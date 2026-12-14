@@ -411,16 +411,16 @@ function applyChannelSystemPromptToGemini(
   }
 }
 
-function runOutboundPluginHook(
+async function runOutboundPluginHook(
   req: Request,
   info: RelayInfo,
   jsonText: string,
   hooks: RequestPluginHooks | undefined,
-): string {
+): Promise<string> {
   if (!hooks?.outbound) {
     return jsonText;
   }
-  const res = hooks.outbound(req, info, jsonText);
+  const res = await hooks.outbound(req, info, jsonText);
   assertSameBillingFields(jsonText, res.jsonBody);
   for (const eff of res.headerEffects ?? []) {
     if (!isRequestPluginProtectedHeader(eff.name)) {
@@ -451,14 +451,14 @@ function runParamOverrideStage(
   return overrideRes.jsonText;
 }
 
-function runStandardPostConvertPipeline(params: {
+async function runStandardPostConvertPipeline(params: {
   req: Request;
   info: RelayInfo;
   adaptor: ChannelAdaptor;
   jsonText: string;
   ctx: OutboundPipelineContext;
   isResponsesTarget: boolean;
-}): string {
+}): Promise<string> {
   const {req, info, adaptor, ctx, isResponsesTarget} = params;
   const globalDisableStore = isGlobalDisableStoreEnabled(ctx.optionCenter);
   let json = removeDisabledFields(
@@ -467,12 +467,17 @@ function runStandardPostConvertPipeline(params: {
     false,
     globalDisableStore,
   );
-  json = runOutboundPluginHook(req, info, json, ctx.requestPluginHooks);
+  json = await runOutboundPluginHook(req, info, json, ctx.requestPluginHooks);
   json = runParamOverrideStage(req, info, json);
   if (isResponsesTarget && adaptor.finalizeResponsesRequest) {
     json = adaptor.finalizeResponsesRequest(info, json);
   }
-  ctx.requestPluginHooks?.egress?.(req, info, json, info.requestPluginHeaders);
+  await ctx.requestPluginHooks?.egress?.(
+    req,
+    info,
+    json,
+    info.requestPluginHeaders,
+  );
   return json;
 }
 
@@ -496,7 +501,12 @@ async function runAutoUpgradeToResponsesPipeline(params: {
     false,
     globalDisableStore,
   );
-  preJson = runOutboundPluginHook(req, info, preJson, ctx.requestPluginHooks);
+  preJson = await runOutboundPluginHook(
+    req,
+    info,
+    preJson,
+    ctx.requestPluginHooks,
+  );
   preJson = runParamOverrideStage(req, info, preJson);
 
   const mutatedPreDto = JSON.parse(preJson) as unknown;
@@ -521,7 +531,7 @@ async function runAutoUpgradeToResponsesPipeline(params: {
   if (adaptor.finalizeResponsesRequest) {
     respJson = adaptor.finalizeResponsesRequest(info, respJson);
   }
-  ctx.requestPluginHooks?.egress?.(
+  await ctx.requestPluginHooks?.egress?.(
     req,
     info,
     respJson,
@@ -530,14 +540,14 @@ async function runAutoUpgradeToResponsesPipeline(params: {
   return respJson;
 }
 
-function parseAndValidateProtocolPayload(params: {
+async function parseAndValidateProtocolPayload(params: {
   req: Request;
   rawBytes: Buffer;
   relayMode: RelayModeValue;
   rawPathname: string;
   originModelName: string;
   requestPluginHooks?: RequestPluginHooks;
-}): ParsedProtocolPayload {
+}): Promise<ParsedProtocolPayload> {
   const {req, rawBytes, rawPathname, originModelName, requestPluginHooks} =
     params;
   let effectiveMode = params.relayMode;
@@ -581,7 +591,7 @@ function parseAndValidateProtocolPayload(params: {
 
   let rawStr = rawBytes.toString('utf8');
   if (requestPluginHooks?.ingress) {
-    rawStr = requestPluginHooks.ingress(req, detectedFormat, rawStr);
+    rawStr = await requestPluginHooks.ingress(req, detectedFormat, rawStr);
   }
 
   let rawJson: unknown;
@@ -1429,7 +1439,7 @@ export class RelayService {
     const rawBodyBytes = await storage.bytes();
     let parsedProtocol: ParsedProtocolPayload;
     try {
-      parsedProtocol = parseAndValidateProtocolPayload({
+      parsedProtocol = await parseAndValidateProtocolPayload({
         req,
         rawBytes: rawBodyBytes,
         relayMode,
@@ -1781,7 +1791,11 @@ export class RelayService {
             'param_override',
             'finalize_responses_request',
           ];
-          this.deps.requestPluginHooks?.passThrough?.(req, info, rawBodyBytes);
+          await this.deps.requestPluginHooks?.passThrough?.(
+            req,
+            info,
+            rawBodyBytes,
+          );
           outboundBody = rawBodyBytes;
         } else {
           outboundBody = await parsedProtocol.buildAttemptBody(
@@ -1838,11 +1852,19 @@ export class RelayService {
           );
           attemptError = httpErr;
         } else {
-          // 3. 2xx upstream response -> sync JSON or SSE `StreamScannerHandler`
+          // 3. 2xx upstream response -> `reply` plugin transform (sync or UTF-16 hold-back SSE) -> `doResponse`
+          const transformedResp = this.deps.requestPluginHooks
+            ?.transformUpstreamResponse
+            ? await this.deps.requestPluginHooks.transformUpstreamResponse(
+                req,
+                info,
+                upstreamResp,
+              )
+            : upstreamResp;
           const respResult = await adaptor.doResponse(
             req,
             res,
-            upstreamResp,
+            transformedResp,
             info,
           );
           if (respResult.error) {

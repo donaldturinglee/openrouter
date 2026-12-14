@@ -716,6 +716,10 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['GET'], '/log/self*', {kind: 'scope', scope: 'usage_log:read'}),
   routeRule(['GET'], '/audit/self', {kind: 'scope', scope: 'usage_log:read'}),
   routeRule(['GET'], '/task/self*', {kind: 'scope', scope: 'usage_log:read'}),
+  routeRule(['GET'], '/task/:key/artifacts', {
+    kind: 'scope',
+    scope: 'usage_log:read',
+  }),
   routeRule(['GET'], '/mj/self*', {kind: 'scope', scope: 'usage_log:read'}),
 
   // `wallet`
@@ -869,8 +873,45 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['GET'], '/log/stat', {kind: 'scope', scope: 'admin_log:read'}),
   routeRule(['GET'], '/log', {kind: 'scope', scope: 'admin_log:read'}),
   routeRule(['DELETE'], '/log', {kind: 'scope', scope: 'admin_log:write'}),
+  routeRule(['GET'], '/task', {kind: 'scope', scope: 'admin_log:read'}),
+  routeRule(['GET'], '/mj', {kind: 'scope', scope: 'admin_log:read'}),
+
+  // `task_plugin` (`authz.Catalog()`) & `channel` plugin options
+  routeRule(['GET'], '/task_plugin_options', {
+    kind: 'scope',
+    scope: 'channel:read',
+  }),
+  routeRule(['GET'], '/plugin/task/:key/icon', {kind: 'any'}),
+  routeRule(['POST'], '/channel/plugin_login/callback', {
+    kind: 'scope',
+    scope: 'task_plugin:bind',
+  }),
+  routeRule(['POST'], '/channel/:id/plugin_login*', {
+    kind: 'scope',
+    scope: 'task_plugin:bind',
+  }),
+  routeRule(['GET'], '/channel/:id/plugin_credentials', {
+    kind: 'scope',
+    scope: 'task_plugin:bind',
+  }),
 
   // --- 6. `scope` routes (`system` root group) ---
+  routeRule(['GET'], '/plugin/task*', {
+    kind: 'scope',
+    scope: 'plugin_admin:read',
+  }),
+  routeRule(['POST', 'DELETE'], '/plugin/task*', {
+    kind: 'scope',
+    scope: 'plugin_admin:write',
+  }),
+  routeRule(['GET'], '/request_plugin*', {
+    kind: 'scope',
+    scope: 'plugin_admin:read',
+  }),
+  routeRule(['POST', 'DELETE'], '/request_plugin*', {
+    kind: 'scope',
+    scope: 'plugin_admin:write',
+  }),
   routeRule(['GET'], '/option*', {kind: 'scope', scope: 'system_option:read'}),
   routeRule(['POST', 'DELETE'], '/option*', {
     kind: 'scope',

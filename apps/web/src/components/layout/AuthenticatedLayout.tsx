@@ -86,6 +86,18 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         to: '/usage-logs/audit',
         icon: ShieldLockRegular,
       },
+      {
+        key: 'task-logs',
+        labelKey: 'Task Logs',
+        to: '/usage-logs/task',
+        icon: DataUsageRegular,
+      },
+      {
+        key: 'drawing-logs',
+        labelKey: 'Drawing Logs',
+        to: '/usage-logs/drawing',
+        icon: SparkleRegular,
+      },
     ],
   },
   {
@@ -134,6 +146,18 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         labelKey: 'Subscriptions',
         to: '/subscriptions',
         icon: WalletRegular,
+      },
+      {
+        key: 'task-plugins',
+        labelKey: 'Task Plugins',
+        to: '/task-plugins',
+        icon: AppsRegular,
+      },
+      {
+        key: 'request-processing',
+        labelKey: 'Request Processing',
+        to: '/request-processing',
+        icon: CodeRegular,
       },
       {
         key: 'settings',

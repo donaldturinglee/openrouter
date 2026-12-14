@@ -108,6 +108,34 @@ const LazyAuditLogs = lazy(async () => {
   return {default: AuditLogsPage};
 });
 
+const LazyTaskLogs = lazy(async () => {
+  const {TaskLogsPage} = await import('@/features/usage-logs/TaskLogsPage');
+  return {default: TaskLogsPage};
+});
+
+const LazyDrawingLogs = lazy(async () => {
+  const {DrawingLogsPage} =
+    await import('@/features/usage-logs/DrawingLogsPage');
+  return {default: DrawingLogsPage};
+});
+
+const LazyTaskPlugins = lazy(async () => {
+  const {TaskPluginsPage} = await import('@/features/plugins/TaskPluginsPage');
+  return {default: TaskPluginsPage};
+});
+
+const LazyRequestProcessing = lazy(async () => {
+  const {RequestProcessingPage} =
+    await import('@/features/plugins/RequestProcessingPage');
+  return {default: RequestProcessingPage};
+});
+
+const LazyPluginOauthCallback = lazy(async () => {
+  const {PluginOauthCallbackPage} =
+    await import('@/features/plugins/PluginOauthCallbackPage');
+  return {default: PluginOauthCallbackPage};
+});
+
 const LazyPricing = lazy(async () => {
   const {PricingPage} = await import('@/features/pricing/PricingPage');
   return {default: PricingPage};
@@ -226,6 +254,13 @@ export const ROUTES = [
     layout: 'root',
   },
   {
+    key: 'oauth-plugin-callback',
+    path: '/oauth/plugin/:key/callback',
+    component: LazyPluginOauthCallback,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
     key: 'oauth-provider',
     path: '/oauth/:provider',
     component: LazyOauthCallback,
@@ -283,6 +318,18 @@ export const ROUTES = [
     key: 'usage-logs-audit',
     path: '/usage-logs/audit',
     component: LazyAuditLogs,
+    layout: 'authenticated',
+  },
+  {
+    key: 'usage-logs-task',
+    path: '/usage-logs/task',
+    component: LazyTaskLogs,
+    layout: 'authenticated',
+  },
+  {
+    key: 'usage-logs-drawing',
+    path: '/usage-logs/drawing',
+    component: LazyDrawingLogs,
     layout: 'authenticated',
   },
   {
@@ -350,6 +397,20 @@ export const ROUTES = [
     component: LazySubscriptionsAdmin,
     layout: 'authenticated',
     minRole: 10,
+  },
+  {
+    key: 'task-plugins',
+    path: '/task-plugins',
+    component: LazyTaskPlugins,
+    layout: 'authenticated',
+    minRole: 100,
+  },
+  {
+    key: 'request-processing',
+    path: '/request-processing',
+    component: LazyRequestProcessing,
+    layout: 'authenticated',
+    minRole: 100,
   },
   {
     key: 'system-settings',

@@ -142,6 +142,16 @@ import {createMonetizationRouter} from './services/billing_service/transport/htt
 import {createPricingRouter} from './services/billing_service/transport/http/pricing_controller.js';
 import {SubscriptionService} from './services/subscription_service/service/subscription_service.js';
 import {createSubscriptionRouter} from './services/subscription_service/transport/http/subscription_controller.js';
+import {AsyncTaskAndPluginService} from './services/plugin_service/service/async_task_and_plugin_service.js';
+import {JsPluginSandboxPool} from './services/plugin_service/service/js_plugin_sandbox.js';
+import {MidjourneyService} from './services/plugin_service/service/midjourney_service.js';
+import {buildPhase9RequestPluginHooks} from './services/plugin_service/service/relay_plugin_hooks_bridge.js';
+import {RequestPluginPipelineService} from './services/plugin_service/service/request_plugin_pipeline.js';
+import {
+  createMidjourneyRouter,
+  createPhase9ConsoleRouter,
+  createPhase9RelayTaskRouter,
+} from './services/plugin_service/transport/http/plugin_and_task_controller.js';
 
 /** Dependencies wired into `createApp` for production bootstrap and isolated integration tests. */
 export interface AppDependencies {
@@ -210,6 +220,10 @@ export interface CreatedApp {
   readonly mfaPasskeyService: MfaPasskeyVerifyService;
   readonly oauthService: OauthFederationService;
   readonly modelRateLimiter: ModelRequestRateLimiter;
+  readonly jsPluginSandboxPool: JsPluginSandboxPool;
+  readonly requestPluginPipeline: RequestPluginPipelineService;
+  readonly taskPluginService: AsyncTaskAndPluginService;
+  readonly midjourneyService: MidjourneyService;
   readonly tokenAuthMiddleware: RequestHandler;
   readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
@@ -483,6 +497,59 @@ export function createApp(deps: AppDependencies): CreatedApp {
     onLog: deps.writeLogLine,
   });
 
+  const tokenAuthDeps: TokenAuthMiddlewareDeps = {
+    tokenCache,
+    authCache,
+    optionCenter,
+    resolveActor,
+    onLogError: deps.writeLogLine,
+  };
+  const tokenAuthMiddleware = createTokenAuthMiddleware(tokenAuthDeps);
+
+  const jsPluginSandboxPool = new JsPluginSandboxPool({
+    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+  });
+
+  // Late-bound custom request plugin resolver so pipeline & taskPluginService share one instance cleanly
+  let lateTaskPluginService: AsyncTaskAndPluginService | null = null;
+  const requestPluginPipeline = new RequestPluginPipelineService({
+    optionCenter,
+    sandboxPool: jsPluginSandboxPool,
+    resolveCustomPluginSource: (key) =>
+      lateTaskPluginService?.resolveCustomRequestPlugin(key) ?? null,
+    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+  });
+
+  const taskPluginService = new AsyncTaskAndPluginService({
+    db,
+    optionCenter,
+    sandboxPool: jsPluginSandboxPool,
+    requestPipeline: requestPluginPipeline,
+    quotaStore,
+    logService,
+    sessionSecret: config.sessionSecret,
+    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+    nowSeconds,
+  });
+  lateTaskPluginService = taskPluginService;
+
+  const midjourneyService = new MidjourneyService({
+    db,
+    optionCenter,
+    requestPipeline: requestPluginPipeline,
+    quotaStore,
+    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+    nowSeconds,
+  });
+
+  const effectiveRequestPluginHooks = buildPhase9RequestPluginHooks({
+    requestPipeline: requestPluginPipeline,
+    taskPluginService,
+    optionCenter,
+    tokenAuthMiddleware,
+    ...(deps.requestPluginHooks ? {userHooks: deps.requestPluginHooks} : {}),
+  });
+
   const relayService = new RelayService({
     db,
     config,
@@ -494,20 +561,12 @@ export function createApp(deps: AppDependencies): CreatedApp {
     quotaStore,
     notificationService,
     subscriptionHooks: effectiveSubscriptionHooks,
-    requestPluginHooks: deps.requestPluginHooks,
+    requestPluginHooks: effectiveRequestPluginHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
     onLog: deps.writeLogLine,
   });
 
-  const tokenAuthDeps: TokenAuthMiddlewareDeps = {
-    tokenCache,
-    authCache,
-    optionCenter,
-    resolveActor,
-    onLogError: deps.writeLogLine,
-  };
-  const tokenAuthMiddleware = createTokenAuthMiddleware(tokenAuthDeps);
   const distributeMiddleware = createDistributeMiddleware({
     channelCache,
     optionCenter,
@@ -575,7 +634,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     rateLimiters,
     notificationService,
     subscriptionHooks: effectiveSubscriptionHooks,
-    requestPluginHooks: deps.requestPluginHooks,
+    requestPluginHooks: effectiveRequestPluginHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
     wsDialer: deps.wsDialer,
@@ -676,6 +735,18 @@ export function createApp(deps: AppDependencies): CreatedApp {
       ...(deps.onEmailCodeDelivered
         ? {onEmailCodeDelivered: deps.onEmailCodeDelivered}
         : {}),
+    }),
+  );
+  apiRouter.use(
+    createPhase9ConsoleRouter({
+      taskPluginService,
+      requestPipeline: requestPluginPipeline,
+      midjourneyService,
+      sandboxPool: jsPluginSandboxPool,
+      optionCenter,
+      db,
+      authzPatService,
+      resolveActor,
     }),
   );
   if (deps.extraConsoleRouter) {
@@ -828,7 +899,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       db,
       optionCenter,
       tokenAuthDeps,
-      predictLongRunningHook: deps.requestPluginHooks?.predictLongRunning,
+      predictLongRunningHook: effectiveRequestPluginHooks.predictLongRunning,
     }),
   );
   if (deps.extraRelayRouter) {
@@ -842,12 +913,76 @@ export function createApp(deps: AppDependencies): CreatedApp {
       distributeMiddleware,
       modelRateLimitMiddleware,
       resolveActor,
-      requestPluginHooks: deps.requestPluginHooks,
+      requestPluginHooks: effectiveRequestPluginHooks,
     }),
   );
   relayGroupRouter.use((req, res) => {
     sendRelayNotFound(req, res);
   });
+
+  // Phase 9 Midjourney (`/mj/*`, `/:mode/mj/*`), `/v1/tasks/*`, `/v1/videos*`, `GET /v1/responses/:id`, and dynamic native plugin routes.
+  // Pre-match before running `decompressRequest` / `statsTracker` so unmatched `/v1/*` and SPA `web` routes are never double-read or double-counted!
+  const phase9RootRelayRouter = Router();
+  phase9RootRelayRouter.use(
+    createMidjourneyRouter({
+      midjourneyService,
+      optionCenter,
+      tokenAuthMiddleware,
+      ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+    }),
+  );
+  phase9RootRelayRouter.use(
+    createPhase9RelayTaskRouter({
+      taskPluginService,
+      tokenAuthMiddleware,
+    }),
+  );
+  const phase9RelayChain: RequestHandler[] = [
+    createRouteTagMiddleware('relay'),
+    relayCors,
+    decompressRequest,
+    bodyCleanup,
+    statsTracker.middleware,
+    phase9RootRelayRouter,
+  ];
+  app.use((req, res, next) => {
+    const pathname = (req.originalUrl || req.url).split('?')[0] || req.path;
+    const upperMethod = req.method.toUpperCase();
+    const matchesPhase9 =
+      pathname.startsWith('/mj/') ||
+      /^\/(?:fast|relax|turbo)\/mj\//.test(pathname) ||
+      pathname.startsWith('/v1/tasks/') ||
+      pathname === '/v1/videos' ||
+      pathname.startsWith('/v1/videos/') ||
+      pathname.startsWith('/v1/video/generations') ||
+      (upperMethod === 'GET' && /^\/v1\/responses\/[^/]+\/?$/.test(pathname)) ||
+      taskPluginService.currentRoutingGeneration.dynamicRoutes.some(
+        (rt) => rt.method === upperMethod && rt.regex.test(pathname),
+      );
+    if (!matchesPhase9) {
+      next();
+      return;
+    }
+    let idx = 0;
+    const step = (err?: unknown): void => {
+      if (err) {
+        next(err);
+        return;
+      }
+      if (idx >= phase9RelayChain.length) {
+        next();
+        return;
+      }
+      const mw = phase9RelayChain[idx++]!;
+      try {
+        mw(req, res, step);
+      } catch (syncErr) {
+        next(syncErr);
+      }
+    };
+    step();
+  });
+
   app.use(['/v1', '/v1beta', '/pg', '/mj'], relayGroupRouter);
 
   // Dynamic SPA & precompressed static asset fallback:
@@ -901,6 +1036,10 @@ export function createApp(deps: AppDependencies): CreatedApp {
     mfaPasskeyService,
     oauthService,
     modelRateLimiter,
+    jsPluginSandboxPool,
+    requestPluginPipeline,
+    taskPluginService,
+    midjourneyService,
     tokenAuthMiddleware,
     distributeMiddleware,
     rateLimiters,
@@ -915,6 +1054,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       rateLimiters.dispose();
       channelCache.dispose();
       ownedCodeCache?.dispose();
+      void jsPluginSandboxPool.dispose();
       void wsManager.drainAndClose();
     },
   };

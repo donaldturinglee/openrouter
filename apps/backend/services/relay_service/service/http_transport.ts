@@ -334,9 +334,13 @@ export function assertSameBillingFields(
   }
 }
 
-/** Pluggable request-plugin lifecycle hooks (`ingress`, `request`, `outbound`, `passThrough`, `egress`). */
+/** Pluggable request-plugin lifecycle hooks (`ingress`, `request`, `outbound`, `passThrough`, `egress`, `reply`, `report`). */
 export interface RequestPluginHooks {
-  ingress?: (req: Request, format: RelayFormat, rawBody: string) => string;
+  ingress?: (
+    req: Request,
+    format: RelayFormat,
+    rawBody: string,
+  ) => Promise<string> | string;
   request?: (
     info: RelayInfo,
     currentEffort: string,
@@ -345,21 +349,32 @@ export interface RequestPluginHooks {
     req: Request,
     info: RelayInfo,
     jsonBody: string,
-  ) => {
-    jsonBody: string;
-    headerEffects?: RequestPluginHeaderEffect[];
-  };
+  ) =>
+    | Promise<{
+        jsonBody: string;
+        headerEffects?: RequestPluginHeaderEffect[];
+      }>
+    | {
+        jsonBody: string;
+        headerEffects?: RequestPluginHeaderEffect[];
+      };
   passThrough?: (
     req: Request,
     info: RelayInfo,
     rawBody: Uint8Array | string | null,
-  ) => void;
+  ) => Promise<void> | void;
   egress?: (
     req: Request,
     info: RelayInfo,
     finalJsonBody: string,
     headerEffects: readonly RequestPluginHeaderEffect[],
-  ) => void;
+  ) => Promise<void> | void;
+  /** Transforms non-streaming or SSE streaming upstream responses (`reply` stage + UTF-16 hold-back window). */
+  transformUpstreamResponse?: (
+    req: Request,
+    info: RelayInfo,
+    upstreamResp: globalThis.Response,
+  ) => Promise<globalThis.Response>;
   /** Pre-auth `/v1beta/models/*:predictLongRunning` plugin dispatcher; returns `true` if handled. */
   predictLongRunning?: (
     req: Request,
@@ -367,4 +382,9 @@ export interface RequestPluginHooks {
   ) => Promise<boolean> | boolean;
   /** Phase 9 `openai_image` plugin bridge on `/v1/images/{generations,edits}`; returns `true` if handled. */
   openAiImage?: (req: Request, res: Response) => Promise<boolean> | boolean;
+  /** Phase 9 `openai_responses` async plugin bridge on `POST /v1/responses`; returns `true` if handled. */
+  openAiResponsesBackground?: (
+    req: Request,
+    res: Response,
+  ) => Promise<boolean> | boolean;
 }

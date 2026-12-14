@@ -261,6 +261,20 @@ export function createRelayRouter(deps: {
     '/responses',
     v1OnlyGuard,
     deps.tokenAuthMiddleware,
+    async (req, res, next) => {
+      try {
+        if (deps.requestPluginHooks?.openAiResponsesBackground) {
+          const handled =
+            await deps.requestPluginHooks.openAiResponsesBackground(req, res);
+          if (handled || res.headersSent) {
+            return;
+          }
+        }
+        next();
+      } catch (err) {
+        next(err);
+      }
+    },
     deps.distributeMiddleware,
     runRelayHandler,
   );

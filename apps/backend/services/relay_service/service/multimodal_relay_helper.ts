@@ -251,7 +251,7 @@ export function parseMultimodalProtocolPayload(params: {
           isGlobalDisableStoreEnabled(ctx.optionCenter),
         );
         if (ctx.requestPluginHooks?.outbound) {
-          const outRes = ctx.requestPluginHooks.outbound(
+          const outRes = await ctx.requestPluginHooks.outbound(
             curReq,
             info,
             jsonText,
@@ -279,7 +279,7 @@ export function parseMultimodalProtocolPayload(params: {
           info.paramOverrideAudit = overridden.audit;
           jsonText = overridden.jsonText;
         }
-        ctx.requestPluginHooks?.egress?.(
+        await ctx.requestPluginHooks?.egress?.(
           curReq,
           info,
           jsonText,

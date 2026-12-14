@@ -43,6 +43,13 @@
       "when": 1797221861302,
       "tag": "0005_even_zaladane",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797225756851,
+      "tag": "0006_huge_kabuki",
+      "breakpoints": true
     }
   ]
 }
