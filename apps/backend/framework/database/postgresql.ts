@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {sql} from 'drizzle-orm';
 import {drizzle, type NodePgDatabase} from 'drizzle-orm/node-postgres';
@@ -202,11 +203,17 @@ export async function ensureUserQuotaColumnsBigInt(
   }
 }
 
-/** Default path to the centralized Drizzle SQL migrations directory. */
-export const DEFAULT_MIGRATIONS_FOLDER = path.resolve(
+/** Default path to the centralized Drizzle SQL migrations directory (works under both `tsx` and compiled `build/`). */
+const SOURCE_MIGRATIONS_FOLDER = path.resolve(
   import.meta.dirname,
   '../../services/user_service/migrations',
 );
+export const DEFAULT_MIGRATIONS_FOLDER = fs.existsSync(SOURCE_MIGRATIONS_FOLDER)
+  ? SOURCE_MIGRATIONS_FOLDER
+  : path.resolve(
+      import.meta.dirname,
+      '../../../services/user_service/migrations',
+    );
 
 /**
  * Runs DDL migrations on the primary PostgreSQL database when `isMasterNode` is true.

@@ -1,0 +1,127 @@
+# Production overrides for compose.yml:
+#   podman compose -f compose.yml -f compose.production.yml up -d
+# Runs a multi-node high-availability backend cluster (master node `api` +
+# slave node `api-slave`) backed by PostgreSQL and Valkey.
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: runtime
+    image: ${API_IMAGE:-openrouter-backend}
+    env_file:
+      - path: .env.production
+        required: false
+    labels:
+      io.gamecrafters.env-file-digest: ${ENV_FILE_DIGEST:-}
+    environment:
+      NODE_ENV: production
+      NODE_TYPE: master
+      NODE_NAME: ${MASTER_NODE_NAME:-master-1}
+      PORT: '3000'
+      DATABASE_URL: ${DATABASE_URL:-postgres://openrouter:openrouter@postgres:5432/openrouter}
+      LOG_DATABASE_URL: ${LOG_DATABASE_URL:-}
+      VALKEY_URL: ${VALKEY_URL:-redis://valkey:6379/0}
+      MEMORY_CACHE_ENABLED: 'true'
+      BATCH_UPDATE_ENABLED: 'true'
+      SYNC_FREQUENCY: '${SYNC_FREQUENCY:-60}'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - http://127.0.0.1:3000/api/status
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    volumes:
+      - master-logs:/app/apps/backend/logs
+    ports:
+      - '127.0.0.1:${MASTER_PORT:-3000}:3000'
+    restart: unless-stopped
+  # Stateless slave relay node (`NODE_TYPE=slave`) that skips DDL migrations
+  # and background master schedulers while hot-syncing all 7 configuration
+  # topics in <5s via the shared database sync bus.
+  api-slave:
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: runtime
+    image: ${API_IMAGE:-openrouter-backend}
+    env_file:
+      - path: .env.production
+        required: false
+    labels:
+      io.gamecrafters.env-file-digest: ${ENV_FILE_DIGEST:-}
+    environment:
+      NODE_ENV: production
+      NODE_TYPE: slave
+      NODE_NAME: ${SLAVE_NODE_NAME:-slave-1}
+      PORT: '3000'
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://127.0.0.1:3000}
+      DATABASE_URL: ${DATABASE_URL:-postgres://openrouter:openrouter@postgres:5432/openrouter}
+      LOG_DATABASE_URL: ${LOG_DATABASE_URL:-}
+      VALKEY_URL: ${VALKEY_URL:-redis://valkey:6379/0}
+      MEMORY_CACHE_ENABLED: 'true'
+      BATCH_UPDATE_ENABLED: 'true'
+      SYNC_FREQUENCY: '${SYNC_FREQUENCY:-60}'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - --show-error
+        - http://127.0.0.1:3000/api/status
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    volumes:
+      - slave-logs:/app/apps/backend/logs
+    ports:
+      - '127.0.0.1:${SLAVE_PORT:-3001}:3000'
+    restart: unless-stopped
+  postgres:
+    env_file:
+      - path: .env.production
+        required: false
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-openrouter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openrouter}
+      POSTGRES_DB: ${POSTGRES_DB:-openrouter}
+    restart: unless-stopped
+  log-postgres:
+    env_file:
+      - path: .env.production
+        required: false
+    environment:
+      POSTGRES_USER: ${LOG_POSTGRES_USER:-openrouter_logs}
+      POSTGRES_PASSWORD: ${LOG_POSTGRES_PASSWORD:-openrouter_logs}
+      POSTGRES_DB: ${LOG_POSTGRES_DB:-openrouter_logs}
+    restart: unless-stopped
+  valkey:
+    env_file:
+      - path: .env.production
+        required: false
+    labels:
+      io.gamecrafters.env-file-digest: ${ENV_FILE_DIGEST:-}
+    restart: unless-stopped
+volumes:
+  master-logs:
+  slave-logs:

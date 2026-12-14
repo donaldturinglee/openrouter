@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
@@ -508,9 +509,15 @@ export function loadAppConfig(
     warnings.push('FRONTEND_BASE_URL is ignored on master node');
   }
 
+  const sourceWebBuildDir = path.resolve(
+    import.meta.dirname,
+    '../../../web/build',
+  );
+  const defaultWebBuildDir = fs.existsSync(sourceWebBuildDir)
+    ? sourceWebBuildDir
+    : path.resolve(import.meta.dirname, '../../../../web/build');
   const frontendBuildDir = path.resolve(
-    (env.FRONTEND_BUILD_DIR ?? '').trim() ||
-      path.resolve(import.meta.dirname, '../../../web/build'),
+    (env.FRONTEND_BUILD_DIR ?? '').trim() || defaultWebBuildDir,
   );
 
   const syncFrequencySeconds = Math.max(

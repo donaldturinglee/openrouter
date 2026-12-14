@@ -1,0 +1,73 @@
+# PostgreSQL and Valkey shared by every environment, plus an optional separate
+# log PostgreSQL instance (profile: separate-log-db) for LOG_DATABASE_URL.
+# Combine this file with one of the per-environment files from apps/backend:
+#   podman compose -f compose.yml -f compose.development.yml up -d
+#   podman compose -f compose.yml -f compose.production.yml up -d
+services:
+  # The production backend reaches PostgreSQL as postgres. Development exposes
+  # it on localhost through compose.development.yml.
+  postgres:
+    image: docker.io/library/postgres:18-alpine
+    healthcheck:
+      # Checks over TCP, which the server only listens on once it's set up.
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready --host 127.0.0.1 --username "$${POSTGRES_USER:-openrouter}"
+          --dbname "$${POSTGRES_DB:-openrouter}"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # PostgreSQL 18 images keep their data under /var/lib/postgresql.
+    volumes:
+      - postgres-data:/var/lib/postgresql
+  # Optional dedicated log database storing logs and permanent audit_logs when
+  # LOG_DATABASE_URL is configured (`--profile separate-log-db`).
+  log-postgres:
+    image: docker.io/library/postgres:18-alpine
+    profiles:
+      - separate-log-db
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready --host 127.0.0.1
+          --username "$${LOG_POSTGRES_USER:-openrouter_logs}"
+          --dbname "$${LOG_POSTGRES_DB:-openrouter_logs}"
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - log-postgres-data:/var/lib/postgresql
+  # The production backend reaches Valkey as valkey. Development exposes it on
+  # localhost through compose.development.yml.
+  valkey:
+    image: docker.io/valkey/valkey:9-alpine
+    # Passes VALKEY_PASSWORD to valkey-server when set (or empty for no auth)
+    # and enables AOF persistence for quota reservations and rate-limit state.
+    command:
+      - sh
+      - -c
+      - >-
+        exec docker-entrypoint.sh valkey-server
+        --appendonly yes
+        --requirepass "$${VALKEY_PASSWORD:-}"
+    healthcheck:
+      # Pings with the server's password, if it has one, which valkey-cli reads
+      # from VALKEYCLI_AUTH, and verifies PONG in the output.
+      test:
+        - CMD-SHELL
+        - >-
+          [ -z "$${VALKEY_PASSWORD:-}" ]
+          || export VALKEYCLI_AUTH="$${VALKEY_PASSWORD}";
+          valkey-cli ping | grep -q PONG
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # The server saves its snapshots and AOF files under /data.
+    volumes:
+      - valkey-data:/data
+volumes:
+  postgres-data:
+  log-postgres-data:
+  valkey-data:
