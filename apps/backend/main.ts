@@ -78,6 +78,12 @@ import {
   type AppConfig,
 } from './infrastructure/configuration/application.js';
 import {createStatusTestRouter} from './infrastructure/health/status_test_controller.js';
+import {
+  ValkeyWsChannelPubSubBus,
+  WsManager,
+  extractValkeyLogicalDb,
+  type WsChannelPubSubBus,
+} from './infrastructure/ws/ws_manager.js';
 import {OptionCenter} from './services/system_service/service/option_service.js';
 import {SetupManager} from './services/system_service/service/setup_service.js';
 import {createOptionRouter} from './services/system_service/transport/http/option_controller.js';
@@ -104,6 +110,10 @@ import type {RequestPluginHooks} from './services/relay_service/service/http_tra
 import {RelayService} from './services/relay_service/service/relay_service.js';
 import {createLogRouter} from './services/relay_service/transport/http/log_controller.js';
 import {createRelayRouter} from './services/relay_service/transport/http/relay_controller.js';
+import {
+  WsRelayGateway,
+  type UpstreamWebSocketDialer,
+} from './services/relay_service/transport/ws/ws_relay_gateway.js';
 import {TokenCacheManager} from './services/token_service/service/token_cache_service.js';
 import {TokenService} from './services/token_service/service/token_service.js';
 import {
@@ -146,6 +156,9 @@ export interface AppDependencies {
   extraRelayRouter?: Router;
   subscriptionHooks?: SubscriptionProviderHooks;
   requestPluginHooks?: RequestPluginHooks;
+  wsManager?: WsManager;
+  wsPubSubBus?: WsChannelPubSubBus;
+  wsDialer?: UpstreamWebSocketDialer;
 }
 
 /** Constructed Express application alongside its active-connection tracker and disposable resources. */
@@ -163,6 +176,9 @@ export interface CreatedApp {
   readonly tokenAuthMiddleware: RequestHandler;
   readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
+  readonly wsManager: WsManager;
+  readonly wsGateway: WsRelayGateway;
+  attachWebSockets(server: http.Server): void;
   dispose(): void;
 }
 
@@ -387,6 +403,43 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   const originGuardMiddleware = createSessionCookieOriginGuard(config);
   const statsTracker = createStatsTracker();
+
+  const wsManager =
+    deps.wsManager ??
+    new WsManager({
+      logicalDb: extractValkeyLogicalDb(config.valkeyUrl),
+      pubSubBus: deps.wsPubSubBus,
+      statsTracker,
+      onLog: deps.writeLogLine,
+    });
+  void wsManager.start().catch((err) => {
+    deps.writeLogLine?.(
+      `[WSMANAGER_ERR] failed to subscribe pub/sub: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  });
+  channelCache.setOnChannelClosed((channelId, reason) => {
+    void wsManager.notifyChannelClosed(channelId, reason);
+  });
+
+  const wsGateway = new WsRelayGateway({
+    config,
+    optionCenter,
+    authCache,
+    tokenCache,
+    channelCache,
+    quotaStore,
+    logService,
+    wsManager,
+    rateLimiters,
+    notificationService,
+    subscriptionHooks: deps.subscriptionHooks,
+    requestPluginHooks: deps.requestPluginHooks,
+    affinityResolver: deps.affinityResolver,
+    fetchFn: deps.fetchFn,
+    wsDialer: deps.wsDialer,
+    nowSeconds,
+    onLog: deps.writeLogLine,
+  });
 
   // 1. Trusted proxies client IP resolution
   app.use(createTrustedProxiesMiddleware(config.trustedProxies));
@@ -653,11 +706,17 @@ export function createApp(deps: AppDependencies): CreatedApp {
     tokenAuthMiddleware,
     distributeMiddleware,
     rateLimiters,
+    wsManager,
+    wsGateway,
+    attachWebSockets(server: http.Server) {
+      wsGateway.attach(server);
+    },
     dispose() {
       batchUpdateManager.stopTimer();
       rateLimiters.dispose();
       channelCache.dispose();
       ownedCodeCache?.dispose();
+      void wsManager.drainAndClose();
     },
   };
 }
@@ -674,6 +733,7 @@ export interface GracefulShutdownOptions {
   optionCenter: OptionCenter;
   valkeyClient?: ValkeyClientLike;
   batchUpdateManager?: BatchUpdateManager;
+  wsManager?: WsManager;
   closeDatabases: () => Promise<void>;
   saveQuotaData?: () => Promise<void>;
   writeLogLine?: (line: string) => void;
@@ -711,6 +771,10 @@ export async function gracefulShutdown(
       resolve();
     });
   });
+
+  if (options.wsManager) {
+    await options.wsManager.drainAndClose();
+  }
 
   if (options.batchUpdateManager) {
     await options.batchUpdateManager.dispose();
@@ -784,11 +848,14 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       await runDatabaseMigrations(dbConnections.logDb, config.isMasterNode);
     }
 
+    let wsPubSubBus: ValkeyWsChannelPubSubBus | undefined;
     if (config.valkeyUrl !== '') {
       valkeyClient = await createValkeyClient(
         config.valkeyUrl,
         config.valkeyPoolSize,
       );
+      wsPubSubBus = new ValkeyWsChannelPubSubBus(config.valkeyUrl);
+      await wsPubSubBus.connect();
       fileLogger.writeLine(`[SYS] ${logText('Valkey connected successfully')}`);
     }
 
@@ -863,13 +930,16 @@ export async function runMain(argv: readonly string[]): Promise<number> {
       optionCenter,
       setupManager,
       valkeyClient,
+      wsPubSubBus,
       channelCache,
       emailService,
       passwordCrypto,
       writeLogLine: (line) => fileLogger.writeLine(line),
     });
+    await createdApp.wsManager.start();
 
     const server = http.createServer(createdApp.app);
+    createdApp.attachWebSockets(server);
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       if (config.host) {
@@ -901,6 +971,7 @@ export async function runMain(argv: readonly string[]): Promise<number> {
             optionCenter,
             valkeyClient,
             batchUpdateManager: createdApp.batchUpdateManager,
+            wsManager: createdApp.wsManager,
             closeDatabases: () => dbConnections.close(),
             writeLogLine: (line) => fileLogger.writeLine(line),
           });

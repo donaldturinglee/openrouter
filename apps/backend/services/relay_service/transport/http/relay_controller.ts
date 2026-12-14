@@ -283,13 +283,63 @@ export function createRelayRouter(deps: {
     deps.distributeMiddleware,
     runRelayHandler,
   );
+  const runImageRelayHandler: RequestHandler = async (req, res, next) => {
+    try {
+      if (deps.requestPluginHooks?.openAiImage) {
+        const claimed = await deps.requestPluginHooks.openAiImage(req, res);
+        if (claimed || res.headersSent) {
+          return;
+        }
+      }
+      await deps.relayService.handleRelayRequest(req, res);
+    } catch (err) {
+      next(err);
+    }
+  };
+
   router.post(
     '/images/generations',
     v1OnlyGuard,
     deps.tokenAuthMiddleware,
     deps.distributeMiddleware,
+    runImageRelayHandler,
+  );
+  router.post(
+    '/images/edits',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runImageRelayHandler,
+  );
+  router.post(
+    '/audio/speech',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
     runRelayHandler,
   );
+  router.post(
+    '/audio/transcriptions',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/audio/translations',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+
+  // Non-upgrade HTTP GET fallback for WebSocket routes (`/v1/realtime`, `/v1/responses`)
+  const upgradeRequiredHandler: RequestHandler = (_req, res) => {
+    res.setHeader('Upgrade', 'websocket');
+    sendOpenAiError(res, 426, 'WebSocket upgrade required', 'upgrade_required');
+  };
+  router.get('/realtime', v1OnlyGuard, upgradeRequiredHandler);
+  router.get('/responses', v1OnlyGuard, upgradeRequiredHandler);
 
   // Gemini native routes (`POST /v1beta/models/*path` & `POST /v1/models/*path`)
   const v1OrV1BetaGuard: RequestHandler = (req, _res, next) => {

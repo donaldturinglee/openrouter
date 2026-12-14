@@ -327,6 +327,7 @@ export interface ChannelCacheManagerOptions {
   onInvalidatePricingCache?: () => void;
   onRebuildTaskAliasView?: () => void;
   onBumpSyncTopicChannels?: () => void;
+  onChannelClosed?: (channelId: number, reason: string) => void;
   onLog?: (message: string) => void;
 }
 
@@ -345,6 +346,7 @@ export class ChannelCacheManager {
   private readonly onInvalidatePricingCache?: () => void;
   private readonly onRebuildTaskAliasView?: () => void;
   private readonly onBumpSyncTopicChannels?: () => void;
+  private onChannelClosed?: (channelId: number, reason: string) => void;
   private readonly onLog?: (message: string) => void;
 
   private group2model2channels = new Map<string, Map<string, number[]>>();
@@ -374,7 +376,20 @@ export class ChannelCacheManager {
     this.onInvalidatePricingCache = options.onInvalidatePricingCache;
     this.onRebuildTaskAliasView = options.onRebuildTaskAliasView;
     this.onBumpSyncTopicChannels = options.onBumpSyncTopicChannels;
+    this.onChannelClosed = options.onChannelClosed;
     this.onLog = options.onLog;
+  }
+
+  /** Registers or replaces the cluster-wide `wsmanager` eviction callback. */
+  setOnChannelClosed(
+    cb: ((channelId: number, reason: string) => void) | undefined,
+  ): void {
+    this.onChannelClosed = cb;
+  }
+
+  /** Notifies active WebSocket relays that `channelId` was disabled, auto-banned, or deleted. */
+  notifyChannelClosed(channelId: number, reason: string): void {
+    this.onChannelClosed?.(channelId, reason);
   }
 
   /** Current local watermark bumped whenever channels/abilities change (`SyncTopicChannels`). */
@@ -1085,6 +1100,12 @@ export class ChannelCacheManager {
           params.channelId,
           nextChannelStatus === CHANNEL_STATUS_ENABLED,
         );
+        if (nextChannelStatus !== CHANNEL_STATUS_ENABLED) {
+          this.notifyChannelClosed(
+            params.channelId,
+            params.reason || 'channel auto-disabled',
+          );
+        }
       }
       if (
         statusChanged &&

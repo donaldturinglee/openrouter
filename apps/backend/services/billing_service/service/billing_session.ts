@@ -549,9 +549,16 @@ export class BillingSession {
       if (
         this.settled ||
         this.refunded ||
-        (this.trusted && !requireAvailableQuota) ||
-        targetQuota <= this.preConsumedQuota
+        (this.trusted && !requireAvailableQuota)
       ) {
+        return;
+      }
+
+      if (targetQuota <= this.preConsumedQuota) {
+        if (requireAvailableQuota && this.trusted) {
+          this.trusted = false;
+          this.syncRelayInfo();
+        }
         return;
       }
 

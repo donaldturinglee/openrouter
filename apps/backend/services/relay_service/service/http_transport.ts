@@ -365,4 +365,6 @@ export interface RequestPluginHooks {
     req: Request,
     res: Response,
   ) => Promise<boolean> | boolean;
+  /** Phase 9 `openai_image` plugin bridge on `/v1/images/{generations,edits}`; returns `true` if handled. */
+  openAiImage?: (req: Request, res: Response) => Promise<boolean> | boolean;
 }

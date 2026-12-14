@@ -66,6 +66,11 @@ import {
   type UserNotificationService,
 } from '../../billing_service/service/notification_service.js';
 import {
+  calculateImageSettlementQuota,
+  extractOutboundImageCount,
+  recheckOutboundImageBilling,
+} from '../../billing_service/service/image_billing_service.js';
+import {
   prepareModelPricing,
   recalculateTieredQuotaForGroup,
   resolveGroupRatioInfo,
@@ -118,6 +123,7 @@ import {
 } from './http_transport.js';
 import type {LogService} from './log_service.js';
 import {applyReasoningModelSuffix} from './model_modifiers.js';
+import {parseMultimodalProtocolPayload} from './multimodal_relay_helper.js';
 import {
   EarlyStreamKeepAlive,
   parseUpstreamRelayError,
@@ -168,6 +174,7 @@ interface ParsedProtocolPayload {
   readonly shouldIncludeUsage: boolean;
   readonly reasoningEffort: string;
   readonly imageRequestCount: number;
+  readonly audioDurationSeconds?: readonly number[];
   readonly tokenCountMeta: TokenCountMeta;
   readonly buildAttemptBody: (
     req: Request,
@@ -536,6 +543,22 @@ function parseAndValidateProtocolPayload(params: {
     effectiveMode = RelayMode.ChatCompletions;
   }
 
+  // Phase 6 Multimodal endpoints (`ImagesGenerations`, `ImagesEdits`, `AudioSpeech`, `AudioTranscription`, `AudioTranslation`)
+  if (
+    effectiveMode === RelayMode.ImagesGenerations ||
+    effectiveMode === RelayMode.ImagesEdits ||
+    effectiveMode === RelayMode.AudioSpeech ||
+    effectiveMode === RelayMode.AudioTranscription ||
+    effectiveMode === RelayMode.AudioTranslation
+  ) {
+    return parseMultimodalProtocolPayload({
+      req,
+      rawBytes,
+      relayMode: effectiveMode,
+      requestPluginHooks,
+    });
+  }
+
   let detectedFormat: RelayFormat = RELAY_FORMAT_OPENAI;
   if (isAnthropicEndpoint) {
     detectedFormat = RELAY_FORMAT_CLAUDE;
@@ -580,16 +603,7 @@ function parseAndValidateProtocolPayload(params: {
   }
 
   const rawRecord = rawJson as Record<string, unknown>;
-  const isImageRequest =
-    effectiveMode === RelayMode.ImagesGenerations ||
-    effectiveMode === RelayMode.ImagesEdits;
-
-  validateRequestBillingMultipliers(rawRecord, {isImageRequest});
-
-  const imageRequestCount =
-    isImageRequest && typeof rawRecord.n === 'number' && rawRecord.n > 0
-      ? Math.trunc(rawRecord.n)
-      : 1;
+  validateRequestBillingMultipliers(rawRecord, {isImageRequest: false});
 
   // 1. Anthropic Messages (`POST /v1/messages`)
   if (isAnthropicEndpoint) {
@@ -616,7 +630,7 @@ function parseAndValidateProtocolPayload(params: {
         typeof claudeReq.output_config.effort === 'string'
           ? claudeReq.output_config.effort
           : '',
-      imageRequestCount: 1,
+      imageRequestCount: 0,
       tokenCountMeta: extractClaudeTokenCountMeta(claudeReq),
       buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
         const attemptDto = structuredClone(claudeReq);
@@ -692,7 +706,7 @@ function parseAndValidateProtocolPayload(params: {
         typeof respReq.reasoning?.effort === 'string'
           ? respReq.reasoning.effort
           : '',
-      imageRequestCount: 1,
+      imageRequestCount: 0,
       tokenCountMeta: extractOpenAIResponsesTokenCountMeta(respReq),
       buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
         const attemptDto = structuredClone(respReq);
@@ -731,7 +745,7 @@ function parseAndValidateProtocolPayload(params: {
       isStream: false,
       shouldIncludeUsage: true,
       reasoningEffort: '',
-      imageRequestCount: 1,
+      imageRequestCount: 0,
       tokenCountMeta: extractResponsesCompactionTokenCountMeta(compactReq),
       buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
         const chType = info.getChannelType();
@@ -787,7 +801,7 @@ function parseAndValidateProtocolPayload(params: {
         'string'
           ? gemReq.generationConfig.thinkingConfig.thinkingLevel.toLowerCase()
           : '',
-      imageRequestCount: 1,
+      imageRequestCount: 0,
       tokenCountMeta: isEmbedAction
         ? EMPTY_TOKEN_COUNT_META
         : extractGeminiTokenCountMeta(gemReq),
@@ -861,7 +875,7 @@ function parseAndValidateProtocolPayload(params: {
       isStream: false,
       shouldIncludeUsage: false,
       reasoningEffort: '',
-      imageRequestCount: 1,
+      imageRequestCount: 0,
       tokenCountMeta: EMPTY_TOKEN_COUNT_META,
       buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
         const cloned = structuredClone(rawRecord);
@@ -896,7 +910,7 @@ function parseAndValidateProtocolPayload(params: {
       isStream: false,
       shouldIncludeUsage: true,
       reasoningEffort: '',
-      imageRequestCount: 1,
+      imageRequestCount: 0,
       tokenCountMeta: extractEmbeddingTokenCountMeta(embReq),
       buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
         const converted = await adaptor.convertEmbeddingRequest(
@@ -947,7 +961,7 @@ function parseAndValidateProtocolPayload(params: {
       isStream: false,
       shouldIncludeUsage: true,
       reasoningEffort: '',
-      imageRequestCount: 1,
+      imageRequestCount: 0,
       tokenCountMeta: extractRerankTokenCountMeta(rerankReq),
       buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
         const converted = (await adaptor.convertRerankRequest(
@@ -958,44 +972,6 @@ function parseAndValidateProtocolPayload(params: {
         if (isPlainRecord(converted) && 'model' in converted) {
           converted.model = info.getUpstreamModelName();
         }
-        return runStandardPostConvertPipeline({
-          req: curReq,
-          info,
-          adaptor,
-          jsonText: serializeConvertedRequestDto(converted),
-          ctx,
-          isResponsesTarget: false,
-        });
-      },
-    };
-  }
-
-  // 8. Image Generations (`POST /v1/images/generations`)
-  if (isImageRequest) {
-    const promptStr =
-      typeof rawRecord.prompt === 'string' ? rawRecord.prompt : '';
-    return {
-      relayFormat: RELAY_FORMAT_OPENAI,
-      relayMode: effectiveMode,
-      isStream: false,
-      shouldIncludeUsage: false,
-      reasoningEffort: '',
-      imageRequestCount,
-      tokenCountMeta: {
-        combineText: promptStr,
-        tokenType: TOKEN_TYPE_TOKENIZER,
-        messagesCount: 0,
-        nameCount: 0,
-        toolsCount: 0,
-        maxTokens: 0,
-        files: [],
-      },
-      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
-        const converted = await adaptor.convertImageRequest(
-          curReq,
-          info,
-          structuredClone(rawRecord),
-        );
         return runStandardPostConvertPipeline({
           req: curReq,
           info,
@@ -1253,7 +1229,21 @@ export class RelayService {
         this.deps.onLog?.(`[WARN] [request_id=${info.requestId}] ${msg}`),
     });
 
-    info.noteQuotaClamp(summary.firstClamp);
+    if (info.isImageRequest) {
+      const imgSettle = calculateImageSettlementQuota({
+        priceData: info.priceData,
+        tieredSnapshot: info.tieredSnapshot,
+        chargedImageCount:
+          info.settledImageCount ?? Math.max(1, info.imageRequestCount),
+        usage,
+        optionCenter: this.deps.optionCenter,
+        onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
+      });
+      summary.quota = imgSettle.quota;
+      info.noteQuotaClamp(imgSettle.clamp ?? summary.firstClamp);
+    } else {
+      info.noteQuotaClamp(summary.firstClamp);
+    }
 
     await this.deps.quotaStore.updateUserUsedQuotaAndRequestCount(
       info.userId,
@@ -1516,6 +1506,7 @@ export class RelayService {
           relayMode: info.relayMode,
           isStream: info.isStream,
           meta: parsedProtocol.tokenCountMeta,
+          audioDurationSeconds: parsedProtocol.audioDurationSeconds,
         },
         {
           countToken: this.deps.config.countToken,
@@ -1776,22 +1767,6 @@ export class RelayService {
             'finalize_responses_request',
           ];
           this.deps.requestPluginHooks?.passThrough?.(req, info, rawBodyBytes);
-          const rawStrForImageCheck = rawBodyBytes.toString('utf8');
-          const outImgCount = adaptor.outboundImageCount?.(rawStrForImageCheck);
-          if (
-            outImgCount !== undefined &&
-            outImgCount > info.imageRequestCount
-          ) {
-            throw new NewApiError(
-              `outbound image count (${outImgCount}) exceeds validated request count (${info.imageRequestCount})`,
-              {
-                statusCode: 400,
-                errorCode: ERROR_CODE_INVALID_REQUEST,
-                errorType: 'invalid_request_error',
-                skipRetry: true,
-              },
-            );
-          }
           outboundBody = rawBodyBytes;
         } else {
           outboundBody = await parsedProtocol.buildAttemptBody(
@@ -1804,27 +1779,21 @@ export class RelayService {
               requestPluginHooks: this.deps.requestPluginHooks,
             },
           );
-          if (info.isImageRequest && adaptor.outboundImageCount) {
-            const bodyStr =
-              typeof outboundBody === 'string'
-                ? outboundBody
-                : Buffer.from(outboundBody).toString('utf8');
-            const outImgCount = adaptor.outboundImageCount(bodyStr);
-            if (
-              outImgCount !== undefined &&
-              outImgCount > info.imageRequestCount
-            ) {
-              throw new NewApiError(
-                `outbound image count (${outImgCount}) exceeds validated request count (${info.imageRequestCount})`,
-                {
-                  statusCode: 400,
-                  errorCode: ERROR_CODE_INVALID_REQUEST,
-                  errorType: 'invalid_request_error',
-                  skipRetry: true,
-                },
-              );
-            }
-          }
+        }
+
+        if (info.isImageRequest) {
+          const outImgCount = extractOutboundImageCount({
+            outboundBody,
+            contentType:
+              info.outboundContentTypeOverride ?? req.header('Content-Type'),
+            adaptor,
+          });
+          await recheckOutboundImageBilling({
+            info,
+            outboundImageCount: outImgCount,
+            optionCenter: this.deps.optionCenter,
+            onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
+          });
         }
 
         if (

@@ -19,6 +19,7 @@
   "dependencies": {
     "@openrouter/relaykit": "*",
     "@openrouter/tokenkit": "*",
+    "@types/ws": "^8.18.2",
     "bcrypt": "^6.0.0",
     "cors": "^2.8.6",
     "decimal.js": "^10.6.0",
@@ -30,6 +31,7 @@
     "jose": "^6.2.17",
     "morgan": "^1.12.1",
     "pg": "^8.23.1",
+    "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {

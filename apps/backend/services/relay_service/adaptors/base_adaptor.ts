@@ -41,7 +41,7 @@ export function setupCommonApiHeaders(
   headers: Headers,
   info: RelayInfo,
 ): void {
-  const reqCt = req.header('Content-Type');
+  const reqCt = info.outboundContentTypeOverride ?? req.header('Content-Type');
   headers.set('Content-Type', reqCt || 'application/json');
 
   const reqAccept = req.header('Accept');

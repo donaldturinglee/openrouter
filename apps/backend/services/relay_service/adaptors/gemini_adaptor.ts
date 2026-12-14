@@ -24,6 +24,7 @@ import {
   isGeminiRemoveFunctionResponseIdEnabled,
 } from '../../system_service/service/model_settings.js';
 import {RelayMode} from '../domain/relay_mode.js';
+import {handleImageRelayResponse} from '../service/multimodal_relay_helper.js';
 import type {DoResponseResult, RelayInfo} from '../service/relay_info.js';
 import {
   BaseChannelAdaptor,
@@ -408,29 +409,19 @@ export class GeminiAdaptor extends BaseChannelAdaptor {
     // Imagen `:predict`
     if (
       info.relayMode === RelayMode.ImagesGenerations ||
+      info.relayMode === RelayMode.ImagesEdits ||
       info.getUpstreamModelName().toLowerCase().startsWith('imagen')
     ) {
-      const data = (await upstreamResp.json()) as {
-        predictions?: Array<{bytesBase64Encoded?: string}>;
-      };
-      const preds = (data.predictions ?? []).filter((p) =>
-        Boolean(p.bytesBase64Encoded),
-      );
-      info.setFirstResponseTime();
-      const imgResp = {
-        created: Math.floor(Date.now() / 1000),
-        data: preds.map((p) => ({b64_json: p.bytesBase64Encoded})),
-      };
-      res.status(200).json(imgResp);
-      const promptTokens = Math.max(1, preds.length) * 258;
-      return {
-        usage: {
-          prompt_tokens: promptTokens,
-          completion_tokens: 0,
-          total_tokens: promptTokens,
-        },
-        error: null,
-      };
+      return handleImageRelayResponse({
+        req: _req,
+        res,
+        upstreamResp,
+        info,
+        streamScannerMaxBufferMb: this.deps.streamScannerMaxBufferMb,
+        streamingTimeoutSeconds: this.deps.streamingTimeoutSeconds,
+        pingIntervalEnabled: this.deps.pingIntervalEnabled,
+        pingIntervalSeconds: this.deps.pingIntervalSeconds,
+      });
     }
 
     // Streaming SSE

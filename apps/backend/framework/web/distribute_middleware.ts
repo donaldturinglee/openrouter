@@ -25,6 +25,11 @@ import {
   getOrLoadRequestBodyStorage,
   readBodyJsonFields,
 } from './body_storage.js';
+import {
+  extractMultipartBoundary,
+  getFirstMultipartField,
+  parseMultipartFormData,
+} from './multipart.js';
 import {getRequestContext, updateRequestContext} from './request_context.js';
 
 /** Selected channel + key + mapped upstream model state attached to `RequestContextState.selectedChannel`. */
@@ -131,6 +136,18 @@ async function parseModelAndGroupFromBody(
     };
   }
 
+  if (extractMultipartBoundary(contentType) !== null) {
+    const rawBytes = await storage.bytes();
+    const form = parseMultipartFormData(
+      rawBytes,
+      req.header('Content-Type') ?? '',
+    );
+    return {
+      model: (getFirstMultipartField(form, 'model') ?? '').trim(),
+      group: (getFirstMultipartField(form, 'group') ?? '').trim(),
+    };
+  }
+
   return {model: '', group: ''};
 }
 
@@ -167,11 +184,7 @@ async function resolveModelRequest(
     pathname.startsWith('/v1/models/')
   ) {
     model = extractModelNameFromGeminiPath(pathname);
-  } else if (
-    !pathname.startsWith('/v1/audio/transcriptions') &&
-    !(req.header('Content-Type') ?? '').includes('multipart/form-data') &&
-    req.method !== 'GET'
-  ) {
+  } else if (req.method !== 'GET') {
     const parsed = await parseModelAndGroupFromBody(req, optionCenter);
     model = parsed.model;
     group = parsed.group;

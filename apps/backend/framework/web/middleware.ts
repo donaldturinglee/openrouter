@@ -248,6 +248,8 @@ export function createRelayCorsMiddleware(): RequestHandler {
 export interface ActiveConnectionsTracker {
   readonly middleware: RequestHandler;
   getActiveConnections(): number;
+  increment(): void;
+  decrement(): void;
 }
 
 /** Creates an atomic active-connections counter (`StatsMiddleware`). */
@@ -277,6 +279,12 @@ export function createStatsTracker(): ActiveConnectionsTracker {
     middleware,
     getActiveConnections(): number {
       return activeConnections;
+    },
+    increment(): void {
+      activeConnections += 1;
+    },
+    decrement(): void {
+      activeConnections = Math.max(0, activeConnections - 1);
     },
   };
 }

@@ -1301,6 +1301,12 @@ export class ChannelService {
     await replaceChannelAbilities(this.db, updated);
     this.channelCache.bumpSyncTopicChannels();
     await this.channelCache.initChannelCache();
+    if (
+      existing.status === CHANNEL_STATUS_ENABLED &&
+      updated.status !== CHANNEL_STATUS_ENABLED
+    ) {
+      this.channelCache.notifyChannelClosed(id, 'channel disabled');
+    }
     return this.formatChannelVo(updated);
   }
 
@@ -1323,6 +1329,9 @@ export class ChannelService {
     await updateAbilityStatus(this.db, id, status === CHANNEL_STATUS_ENABLED);
     this.channelCache.bumpSyncTopicChannels();
     await this.channelCache.initChannelCache();
+    if (status !== CHANNEL_STATUS_ENABLED) {
+      this.channelCache.notifyChannelClosed(id, 'channel disabled');
+    }
   }
 
   /** `POST /api/channel/status/batch` — updates status across multiple channels in one transaction. */
@@ -1357,6 +1366,11 @@ export class ChannelService {
     });
     this.channelCache.bumpSyncTopicChannels();
     await this.channelCache.initChannelCache();
+    if (status !== CHANNEL_STATUS_ENABLED) {
+      for (const id of cleanIds) {
+        this.channelCache.notifyChannelClosed(id, 'channel disabled');
+      }
+    }
     return affected;
   }
 
@@ -1371,6 +1385,7 @@ export class ChannelService {
     await deleteChannelAbilities(this.db, id);
     this.channelCache.bumpSyncTopicChannels();
     await this.channelCache.initChannelCache();
+    this.channelCache.notifyChannelClosed(id, 'channel deleted');
   }
 
   /** `POST /api/channel/batch` — deletes multiple channels and their abilities inside one transaction (`ROADMAP.md:140`). */
@@ -1394,14 +1409,19 @@ export class ChannelService {
     });
     this.channelCache.bumpSyncTopicChannels();
     await this.channelCache.initChannelCache();
+    for (const id of cleanIds) {
+      this.channelCache.notifyChannelClosed(id, 'channel deleted');
+    }
     return deletedCount;
   }
 
   /** `DELETE /api/channel/disabled` — deletes all disabled channels (`status IN (2, 3)`) and their abilities. */
   async removeDisabledChannels(): Promise<number> {
     let deletedCount = 0;
+    let allDeletedIds: number[] = [];
     await this.db.transaction(async (tx) => {
       const deletedIds = await deleteDisabledChannels(tx);
+      allDeletedIds = deletedIds;
       deletedCount = deletedIds.length;
       if (deletedIds.length > 0) {
         await deleteChannelAbilitiesBatch(tx, deletedIds);
@@ -1410,6 +1430,9 @@ export class ChannelService {
     if (deletedCount > 0) {
       this.channelCache.bumpSyncTopicChannels();
       await this.channelCache.initChannelCache();
+      for (const id of allDeletedIds) {
+        this.channelCache.notifyChannelClosed(id, 'channel deleted');
+      }
     }
     return deletedCount;
   }
@@ -1609,6 +1632,12 @@ export class ChannelService {
                 channel.id,
                 nextStatus === CHANNEL_STATUS_ENABLED,
               );
+              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
+                this.channelCache.notifyChannelClosed(
+                  channel.id,
+                  'all keys disabled',
+                );
+              }
             }
             this.channelCache.bumpSyncTopicChannels();
             await this.channelCache.initChannelCache();
@@ -1643,6 +1672,12 @@ export class ChannelService {
                 channel.id,
                 nextStatus === CHANNEL_STATUS_ENABLED,
               );
+              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
+                this.channelCache.notifyChannelClosed(
+                  channel.id,
+                  'all keys disabled',
+                );
+              }
             }
             this.channelCache.bumpSyncTopicChannels();
             await this.channelCache.initChannelCache();
@@ -1668,6 +1703,12 @@ export class ChannelService {
                 channel.id,
                 nextStatus === CHANNEL_STATUS_ENABLED,
               );
+              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
+                this.channelCache.notifyChannelClosed(
+                  channel.id,
+                  'all keys disabled',
+                );
+              }
             }
             this.channelCache.bumpSyncTopicChannels();
             await this.channelCache.initChannelCache();
@@ -1706,6 +1747,12 @@ export class ChannelService {
                 channel.id,
                 nextStatus === CHANNEL_STATUS_ENABLED,
               );
+              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
+                this.channelCache.notifyChannelClosed(
+                  channel.id,
+                  'all keys disabled',
+                );
+              }
             }
             this.channelCache.bumpSyncTopicChannels();
             await this.channelCache.initChannelCache();
@@ -1766,6 +1813,12 @@ export class ChannelService {
                 channel.id,
                 nextStatus === CHANNEL_STATUS_ENABLED,
               );
+              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
+                this.channelCache.notifyChannelClosed(
+                  channel.id,
+                  'all keys disabled',
+                );
+              }
             }
             this.channelCache.bumpSyncTopicChannels();
             await this.channelCache.initChannelCache();
@@ -1827,6 +1880,12 @@ export class ChannelService {
                 channel.id,
                 nextStatus === CHANNEL_STATUS_ENABLED,
               );
+              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
+                this.channelCache.notifyChannelClosed(
+                  channel.id,
+                  'all keys disabled',
+                );
+              }
             }
             this.channelCache.bumpSyncTopicChannels();
             await this.channelCache.initChannelCache();
@@ -1851,6 +1910,12 @@ export class ChannelService {
     const nextStatus = enabled
       ? CHANNEL_STATUS_ENABLED
       : CHANNEL_STATUS_MANUALLY_DISABLED;
+    const affectedByTag = !enabled
+      ? await this.db
+          .select({id: channels.id})
+          .from(channels)
+          .where(eq(channels.tag, trimmed))
+      : [];
     await this.db
       .update(channels)
       .set({status: nextStatus})
@@ -1858,6 +1923,11 @@ export class ChannelService {
     await updateAbilityStatusByTag(this.db, trimmed, enabled);
     this.channelCache.bumpSyncTopicChannels();
     await this.channelCache.initChannelCache();
+    if (!enabled) {
+      for (const row of affectedByTag) {
+        this.channelCache.notifyChannelClosed(row.id, 'channel tag disabled');
+      }
+    }
   }
 
   /** `POST /api/channel/tag` (replaces `PUT /api/channel/tag` per Cross-Phase Rule 6). */

@@ -178,7 +178,10 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
   isChannelTest = false;
   forcePreConsume = false;
   isImageRequest = false;
-  imageRequestCount = 1;
+  imageRequestCount = 0;
+  settledImageCount: number | null = null;
+  clientRequestedImageStream = false;
+  outboundContentTypeOverride: string | null = null;
 
   relayMode: RelayModeValue;
   relayFormat: RelayFormat;
@@ -322,6 +325,8 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
     this.requestPluginHeaders = [];
     this.paramOverrideAudit = [];
     this.passThroughUncheckedStages = [];
+    this.settledImageCount = null;
+    this.outboundContentTypeOverride = null;
 
     const meta: ChannelMeta = {
       channelType: selected.channelType,

@@ -26,11 +26,16 @@ import {
 } from '@openrouter/relaykit';
 
 import {captureUpstreamRequestId} from '../../../framework/web/request_context.js';
+import {resolveSyncImageChargeCount} from '../../billing_service/service/image_billing_service.js';
 import {
   CHANNEL_SPECIAL_BASES,
   ChannelType,
 } from '../../channel_service/domain/channel.js';
 import {RelayMode, type RelayModeValue} from '../domain/relay_mode.js';
+import {
+  handleAudioRelayResponse,
+  handleImageRelayResponse,
+} from '../service/multimodal_relay_helper.js';
 import {
   AZURE_NO_REMOVE_DOT_UNIX_SEC,
   OpenAIAdaptor,
@@ -368,6 +373,20 @@ export class FullOpenAIAdaptor extends BaseChannelAdaptor {
     return structuredClone(request);
   }
 
+  override convertAudioRequest(
+    _req: Request,
+    info: RelayInfo,
+    request: unknown,
+  ): Uint8Array | string {
+    if (typeof request === 'string' || request instanceof Uint8Array) {
+      return request;
+    }
+    return JSON.stringify({
+      ...(isPlainRecord(request) ? structuredClone(request) : {}),
+      model: info.getUpstreamModelName(),
+    });
+  }
+
   override convertImageRequest(
     _req: Request,
     info: RelayInfo,
@@ -385,6 +404,40 @@ export class FullOpenAIAdaptor extends BaseChannelAdaptor {
     upstreamResp: globalThis.Response,
     info: RelayInfo,
   ): Promise<DoResponseResult> {
+    if (
+      info.relayMode === RelayMode.ImagesGenerations ||
+      info.relayMode === RelayMode.ImagesEdits
+    ) {
+      captureUpstreamRequestId(res.req, upstreamResp.headers);
+      return handleImageRelayResponse({
+        req,
+        res,
+        upstreamResp,
+        info,
+        streamScannerMaxBufferMb: this.deps.streamScannerMaxBufferMb,
+        streamingTimeoutSeconds: this.deps.streamingTimeoutSeconds,
+        pingIntervalEnabled: this.deps.pingIntervalEnabled,
+        pingIntervalSeconds: this.deps.pingIntervalSeconds,
+      });
+    }
+
+    if (
+      info.relayMode === RelayMode.AudioSpeech ||
+      info.relayMode === RelayMode.AudioTranscription ||
+      info.relayMode === RelayMode.AudioTranslation
+    ) {
+      captureUpstreamRequestId(res.req, upstreamResp.headers);
+      return handleAudioRelayResponse({
+        req,
+        res,
+        upstreamResp,
+        info,
+        streamScannerMaxBufferMb: this.deps.streamScannerMaxBufferMb,
+        streamingTimeoutSeconds: this.deps.streamingTimeoutSeconds,
+        pingIntervalEnabled: this.deps.pingIntervalEnabled,
+        pingIntervalSeconds: this.deps.pingIntervalSeconds,
+      });
+    }
     if (
       info.relayMode === RelayMode.ToolsSearch ||
       info.relayMode === RelayMode.ToolsFetch
@@ -440,13 +493,11 @@ export class FullOpenAIAdaptor extends BaseChannelAdaptor {
 
     const ct = (upstreamResp.headers.get('Content-Type') ?? '').toLowerCase();
 
-    // Embeddings / Rerank / Moderations / Images sync passthrough
+    // Embeddings / Rerank / Moderations sync passthrough
     if (
       info.relayMode === RelayMode.Embeddings ||
       info.relayMode === RelayMode.Rerank ||
-      info.relayMode === RelayMode.Moderations ||
-      info.relayMode === RelayMode.ImagesGenerations ||
-      info.relayMode === RelayMode.ImagesEdits
+      info.relayMode === RelayMode.Moderations
     ) {
       const rawBytes = new Uint8Array(await upstreamResp.arrayBuffer());
       let parsed: Record<string, unknown> = {};
@@ -2592,10 +2643,15 @@ export class ReplicateAdaptor extends BaseChannelAdaptor {
         ? [data.output]
         : [];
     info.setFirstResponseTime();
-    res.status(200).json({
+    const imgPayload = {
       created: Math.floor(Date.now() / 1000),
       data: urls.map((url) => ({url})),
-    });
+    };
+    info.settledImageCount = resolveSyncImageChargeCount(
+      imgPayload,
+      info.imageRequestCount,
+    );
+    res.status(200).json(imgPayload);
     return {usage: createEmptyUsage(), error: null};
   }
 
