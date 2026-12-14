@@ -78,6 +78,7 @@ export function createRelayRouter(deps: {
   relayService: RelayService;
   tokenAuthMiddleware: RequestHandler;
   distributeMiddleware: RequestHandler;
+  modelRateLimitMiddleware?: RequestHandler;
   resolveActor: RequestActorResolver;
   requestPluginHooks?: RequestPluginHooks;
 }): Router {
@@ -96,13 +97,17 @@ export function createRelayRouter(deps: {
         sendOpenAiError(res, 401, 'Unauthorized');
         return;
       }
-      // Reject Personal Access Tokens on `/pg/*` (`controller/playground.go`)
+      // Reject Personal Access Tokens (`nap_` / `pat_`) on `/pg/*` (`controller/playground.go`)
       const authHeader = (req.header('Authorization') ?? '').trim();
+      const lowerAuth = authHeader.toLowerCase();
       if (
-        !actor.sessionId &&
-        authHeader.toLowerCase().startsWith('bearer pat_')
+        actor.isPat ||
+        (!actor.sessionId &&
+          (lowerAuth.startsWith('bearer pat_') ||
+            lowerAuth.startsWith('bearer nap_') ||
+            lowerAuth.startsWith('nap_')))
       ) {
-        res.status(500).json({
+        res.status(403).json({
           error: {
             message: 'Access token is not supported for relay requests',
             type: 'new_api_error',
@@ -142,9 +147,17 @@ export function createRelayRouter(deps: {
     const isPlayground =
       req.baseUrl === '/pg' || (req.originalUrl || req.url).startsWith('/pg/');
 
+    const modelLimitMws: RequestHandler[] = deps.modelRateLimitMiddleware
+      ? [deps.modelRateLimitMiddleware]
+      : [];
     const chain: RequestHandler[] = isPlayground
-      ? [userAuth, playgroundAuthBridge, deps.distributeMiddleware]
-      : [deps.tokenAuthMiddleware, deps.distributeMiddleware];
+      ? [
+          userAuth,
+          playgroundAuthBridge,
+          deps.distributeMiddleware,
+          ...modelLimitMws,
+        ]
+      : [deps.tokenAuthMiddleware, deps.distributeMiddleware, ...modelLimitMws];
 
     let idx = 0;
     const step = (err?: unknown): void => {
@@ -176,7 +189,20 @@ export function createRelayRouter(deps: {
   };
 
   const runRelayHandler: RequestHandler = (req, res, next) => {
-    void deps.relayService.handleRelayRequest(req, res).catch(next);
+    const dispatch = () => {
+      void deps.relayService.handleRelayRequest(req, res).catch(next);
+    };
+    if (!deps.modelRateLimitMiddleware) {
+      dispatch();
+      return;
+    }
+    deps.modelRateLimitMiddleware(req, res, (err?: unknown) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      dispatch();
+    });
   };
 
   router.post(

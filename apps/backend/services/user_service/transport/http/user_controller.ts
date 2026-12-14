@@ -173,25 +173,30 @@ export function createAnonymousUserPostRouter(deps: {
       }
       const ctx = getRequestContext(req);
       try {
-        const bundle = await deps.userService.loginUser({
+        const loginOutcome = await deps.userService.loginUser({
           dto: parsed.data,
           ip: ctx.clientIp || req.ip || '',
           userAgent: req.header('user-agent') ?? '',
         });
 
         setAuthNoStore(res);
+        if ('mfa_required' in loginOutcome) {
+          sendApiSuccess(res, loginOutcome);
+          return;
+        }
+
         writeRefreshCookies(res, {
-          refreshToken: bundle.refreshCookieValue,
-          sessionExpiresAtSeconds: bundle.sessionExpiresAt,
+          refreshToken: loginOutcome.refreshCookieValue,
+          sessionExpiresAtSeconds: loginOutcome.sessionExpiresAt,
           secure: deps.sessionCookieSecure,
         });
 
         sendApiSuccess(res, {
-          access_token: bundle.accessToken,
+          access_token: loginOutcome.accessToken,
           token_type: 'Bearer',
-          access_expires_at: bundle.accessExpiresAt,
-          session: bundle.session,
-          user: buildSelfUserVo(bundle.user),
+          access_expires_at: loginOutcome.accessExpiresAt,
+          session: loginOutcome.session,
+          user: buildSelfUserVo(loginOutcome.user),
         });
       } catch (error) {
         if (error instanceof AuthSessionError) {
@@ -238,7 +243,7 @@ export function createUserAndSessionRouter(deps: {
 
   const requireBrowserSession: RequestHandler = (req, res, next) => {
     const actor = getRequestContext(req).actor;
-    if (!actor?.sessionId) {
+    if (!actor?.sessionId || actor.isPat) {
       res.status(403).json({
         success: false,
         code: 'AUTH_SESSION_REQUIRED',
@@ -520,11 +525,13 @@ export function createUserAndSessionRouter(deps: {
       }
 
       const ctx = getRequestContext(req);
+      const secProof = req.header('x-security-proof');
       const outcome = await deps.userService.updateSelf({
         actor: ctx.actor!,
         dto: parsed.data,
         rawBody,
         acceptLanguageHeader: ctx.acceptLanguage,
+        ...(secProof !== undefined ? {securityProofHeader: secProof} : {}),
       });
 
       if (outcome.kind === 'setting_updated') {
@@ -534,10 +541,14 @@ export function createUserAndSessionRouter(deps: {
       if (outcome.kind === 'password_changed') {
         setAuthNoStore(res);
         sendApiSuccess(res, {
-          access_token: outcome.accessToken,
-          token_type: 'Bearer',
-          access_expires_at: outcome.accessExpiresAt,
-          session: outcome.session,
+          ...(outcome.accessToken !== undefined
+            ? {
+                access_token: outcome.accessToken,
+                token_type: 'Bearer',
+                access_expires_at: outcome.accessExpiresAt,
+                session: outcome.session,
+              }
+            : {}),
           has_password: true,
           notification_warning: outcome.notificationWarning,
         });

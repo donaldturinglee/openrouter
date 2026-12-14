@@ -70,6 +70,22 @@ export function isNormalStreamEnd(reason: StreamEndReasonValue): boolean {
   );
 }
 
+/** Equivalents of `new-api` `StreamStatus.ResponseFailed()` (`ROADMAP.md:357`). */
+export function isStreamResponseFailed(
+  status: StreamStatus | null | undefined,
+): boolean {
+  if (!status) {
+    return false;
+  }
+  return (
+    !isNormalStreamEnd(status.endReason) ||
+    status.errors.length > 0 ||
+    status.responseOutcome === 'failed' ||
+    status.responseOutcome === 'incomplete' ||
+    status.responseOutcome === 'cancelled'
+  );
+}
+
 export function serializeStreamStatusForLog(
   status: StreamStatus,
 ): Record<string, unknown> {

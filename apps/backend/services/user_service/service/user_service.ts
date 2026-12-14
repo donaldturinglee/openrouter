@@ -68,6 +68,12 @@ import type {
   IssuedAuthBundle,
   LoginSessionView,
 } from './auth_session_service.js';
+import type {AuditLogService} from './audit_log_service.js';
+import type {AuthzAndPatService} from './authz_pat_service.js';
+import {
+  SECURITY_VERIFICATION_SCOPES,
+  type MfaPasskeyVerifyService,
+} from './mfa_passkey_verify_service.js';
 
 function isValidRole(role: number): boolean {
   return (
@@ -112,6 +118,19 @@ export class UserService {
   private readonly nowSeconds: () => number;
   private readonly onLogError?: (message: string) => void;
   private readonly onInvalidateUserTokens?: (userId: number) => Promise<void>;
+  private mfaPasskeyService?: MfaPasskeyVerifyService;
+  private auditLogService?: AuditLogService;
+  private authzPatService?: AuthzAndPatService;
+
+  setPhase8SecurityHooks(hooks: {
+    mfaPasskeyService: MfaPasskeyVerifyService;
+    auditLogService: AuditLogService;
+    authzPatService: AuthzAndPatService;
+  }): void {
+    this.mfaPasskeyService = hooks.mfaPasskeyService;
+    this.auditLogService = hooks.auditLogService;
+    this.authzPatService = hooks.authzPatService;
+  }
 
   constructor(deps: {
     db: DatabaseClient;
@@ -469,12 +488,20 @@ export class UserService {
     }
   }
 
-  /** `POST /api/user/login` — authenticates password (plain or transport-encrypted) and issues session. */
+  /** `POST /api/user/login` — authenticates password (plain or transport-encrypted) and issues session or MFA challenge. */
   async loginUser(params: {
     dto: LoginUserRequestDto;
     ip: string;
     userAgent: string;
-  }): Promise<IssuedAuthBundle> {
+  }): Promise<
+    | IssuedAuthBundle
+    | {
+        mfa_required: true;
+        flow_token: string;
+        methods: Array<'totp' | 'backup_code' | 'passkey'>;
+        expires_in: number;
+      }
+  > {
     if (!this.optionCenter.getBool('PasswordLoginEnabled')) {
       throw new ResponseError({
         message: createMessage(
@@ -528,6 +555,19 @@ export class UserService {
       user.password,
     );
     if (!passwordMatches || user.status !== USER_STATUS.ENABLED) {
+      void this.auditLogService?.record({
+        category: 'login',
+        action: 'login.password_failed',
+        actorUserId: user.id,
+        actorUsername: user.username,
+        actorRole: user.role,
+        targetUserId: user.id,
+        authMethod: 'password',
+        status: 'failure',
+        statusCode: 400,
+        ip: params.ip,
+        userAgent: params.userAgent,
+      });
       throw new ResponseError({
         message: createMessage(
           'Username or password is incorrect, or user has been banned',
@@ -535,16 +575,45 @@ export class UserService {
       });
     }
 
-    const nowSec = Math.floor(Date.now() / 1000);
+    if (this.mfaPasskeyService) {
+      const secState = await this.mfaPasskeyService.getUserSecurityMethodsState(
+        user.id,
+      );
+      if (secState.twoFaEnabled || secState.passkeyEnabled) {
+        return this.mfaPasskeyService.issueSecondFactorLoginChallenge({
+          user,
+          loginMethod: 'password',
+        });
+      }
+    }
+
+    const nowSec = this.nowSeconds();
     await updateUserLastLoginAt(this.db, user.id, nowSec);
     const updatedUser = {...user, lastLoginAt: nowSec};
 
-    return this.authSession.createLoginSession({
+    const bundle = await this.authSession.createLoginSession({
       user: updatedUser,
       loginMethod: 'password',
       ip: params.ip,
       userAgent: params.userAgent,
     });
+
+    void this.auditLogService?.record({
+      category: 'login',
+      action: 'login.password',
+      actorUserId: user.id,
+      actorUsername: user.username,
+      actorRole: user.role,
+      targetUserId: user.id,
+      authMethod: 'password',
+      sessionId: bundle.session.sid,
+      status: 'success',
+      statusCode: 200,
+      ip: params.ip,
+      userAgent: params.userAgent,
+    });
+
+    return bundle;
   }
 
   /** `GET /api/user/self` — returns `SelfUserVo` for the authenticated actor. */
@@ -579,14 +648,15 @@ export class UserService {
     dto: UpdateSelfRequestDto;
     rawBody: Record<string, unknown>;
     acceptLanguageHeader: string;
+    securityProofHeader?: string;
   }): Promise<
     | {kind: 'setting_updated'}
     | {kind: 'profile_updated'}
     | {
         kind: 'password_changed';
-        accessToken: string;
-        accessExpiresAt: number;
-        session: LoginSessionView;
+        accessToken?: string;
+        accessExpiresAt?: number;
+        session?: LoginSessionView;
         notificationWarning: boolean;
       }
   > {
@@ -665,7 +735,7 @@ export class UserService {
       });
     }
 
-    // Mode C1: Password change (requires active browser session + original_password).
+    // Mode C1: Password change (supports browser session + PAT step-up `ROADMAP.md:341`).
     if (requestedPassword !== '') {
       if (!actor.sessionId) {
         throw new ResponseError({
@@ -674,6 +744,57 @@ export class UserService {
           code: 'AUTH_SESSION_REQUIRED',
           includeMessageKey: false,
         });
+      }
+
+      if (actor.isPat && this.authzPatService) {
+        const holdsSecurityWrite =
+          await this.authzPatService.actorHasPermission(
+            actor,
+            'account_security',
+            'write',
+          );
+        if (!holdsSecurityWrite) {
+          throw new ResponseError({
+            statusCode: 403,
+            code: 'PAT_SCOPE_DENIED',
+            message:
+              "Personal access token requires 'account_security:write' to change password",
+          });
+        }
+      }
+
+      const preUser = await findUserById(this.db, actor.userId);
+      if (!preUser) {
+        throw new ResponseError({
+          message: createMessage('User does not exist'),
+        });
+      }
+
+      let verifiedViaStepUpProof = false;
+      if (this.mfaPasskeyService) {
+        const expectedScope =
+          preUser.password.trim() === ''
+            ? SECURITY_VERIFICATION_SCOPES.ACCOUNT_PASSWORD_SET
+            : SECURITY_VERIFICATION_SCOPES.ACCOUNT_PASSWORD_CHANGE;
+        const secState =
+          await this.mfaPasskeyService.getUserSecurityMethodsState(
+            actor.userId,
+          );
+        const mustUseProof =
+          Boolean(params.securityProofHeader?.trim()) ||
+          actor.isPat === true ||
+          secState.twoFaEnabled ||
+          secState.passkeyEnabled ||
+          !secState.hasPassword;
+
+        if (mustUseProof) {
+          await this.mfaPasskeyService.consumeSecurityProof({
+            rawProofHeader: params.securityProofHeader,
+            actor,
+            expectedScope,
+          });
+          verifiedViaStepUpProof = true;
+        }
       }
 
       const policyError = validateNewAccountPassword(requestedPassword);
@@ -699,15 +820,17 @@ export class UserService {
         }
 
         if (current.password.trim() !== '') {
-          const origPass = dto.original_password ?? '';
-          const origMatches =
-            origPass !== '' &&
-            (await verifyAccountPassword(origPass, current.password));
-          if (!origMatches) {
-            throw new ResponseError({
-              message: createMessage('Current password is incorrect.'),
-              code: 'CURRENT_PASSWORD_INVALID',
-            });
+          if (!verifiedViaStepUpProof) {
+            const origPass = dto.original_password ?? '';
+            const origMatches =
+              origPass !== '' &&
+              (await verifyAccountPassword(origPass, current.password));
+            if (!origMatches) {
+              throw new ResponseError({
+                message: createMessage('Current password is incorrect.'),
+                code: 'CURRENT_PASSWORD_INVALID',
+              });
+            }
           }
 
           const sameAsCurrent = await verifyAccountPassword(
@@ -762,14 +885,28 @@ export class UserService {
 
       await this.authCache.publishUserAuthCache(actor.userId, false);
 
-      const rotated = await this.authSession.advanceCurrentSessionToUserVersion(
-        {
+      let rotated:
+        | {
+            accessToken: string;
+            accessExpiresAt: number;
+            session: LoginSessionView;
+          }
+        | undefined;
+
+      if (actor.isPat) {
+        // Security change via PAT revokes ALL browser sessions and keeps the current PAT (`ROADMAP.md:341`)!
+        await this.authSession.revokeAllSessions(
+          actor.userId,
+          'password_changed',
+        );
+      } else {
+        rotated = await this.authSession.advanceCurrentSessionToUserVersion({
           userId: actor.userId,
           sid: actor.sessionId,
           newUserAuthVersion: newAuthVersion,
           reason: 'password_changed',
-        },
-      );
+        });
+      }
 
       let notificationWarning = false;
       if (userEmail.trim() !== '') {
@@ -795,9 +932,13 @@ export class UserService {
 
       return {
         kind: 'password_changed',
-        accessToken: rotated.accessToken,
-        accessExpiresAt: rotated.accessExpiresAt,
-        session: rotated.session,
+        ...(rotated
+          ? {
+              accessToken: rotated.accessToken,
+              accessExpiresAt: rotated.accessExpiresAt,
+              session: rotated.session,
+            }
+          : {}),
         notificationWarning,
       };
     }

@@ -80,6 +80,12 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         to: '/usage-logs/common',
         icon: DataUsageRegular,
       },
+      {
+        key: 'audit-logs',
+        labelKey: 'Audit Logs',
+        to: '/usage-logs/audit',
+        icon: ShieldLockRegular,
+      },
     ],
   },
   {

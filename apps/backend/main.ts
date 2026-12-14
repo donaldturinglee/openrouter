@@ -69,6 +69,11 @@ import {
   type RateLimiterSuite,
 } from './framework/web/rate_limit.js';
 import {
+  ModelRequestRateLimiter,
+  createModelRequestRateLimitMiddleware,
+} from './framework/web/model_rate_limit.js';
+import type {DnsLookupAllFn} from './framework/security/ssrf_protection.js';
+import {
   parseCliArgs,
   runPluginSubcommand,
   setupFileLogger,
@@ -93,7 +98,12 @@ import {ensureActiveLoginEncryptionKey} from './services/user_service/repository
 import {findUserLanguageById} from './services/user_service/repository/user_repository.js';
 import {AuthCacheManager} from './services/user_service/service/auth_cache_service.js';
 import {AuthSessionService} from './services/user_service/service/auth_session_service.js';
+import {AuditLogService} from './services/user_service/service/audit_log_service.js';
+import {AuthzAndPatService} from './services/user_service/service/authz_pat_service.js';
+import {MfaPasskeyVerifyService} from './services/user_service/service/mfa_passkey_verify_service.js';
+import {OauthFederationService} from './services/user_service/service/oauth_federation_service.js';
 import {UserService} from './services/user_service/service/user_service.js';
+import {createPhase8SecurityRouter} from './services/user_service/transport/http/security_controller.js';
 import {
   createAnonymousUserPostRouter,
   createUserAndSessionRouter,
@@ -164,6 +174,20 @@ export interface AppDependencies {
   wsManager?: WsManager;
   wsPubSubBus?: WsChannelPubSubBus;
   wsDialer?: UpstreamWebSocketDialer;
+  dnsLookupAll?: DnsLookupAllFn;
+  bcryptRounds?: number;
+  onSecurityEmailNotice?: (notice: {
+    userId: number;
+    toEmail: string;
+    event: string;
+    detail: string;
+  }) => void;
+  onEmailCodeDelivered?: (delivery: {
+    target: 'new' | 'old';
+    email: string;
+    code: string;
+  }) => void;
+  extraConsoleRouter?: Router;
 }
 
 /** Constructed Express application alongside its active-connection tracker and disposable resources. */
@@ -181,6 +205,11 @@ export interface CreatedApp {
   readonly ratioSyncService: RatioSyncService;
   readonly subscriptionService: SubscriptionService;
   readonly monetizationService: MonetizationService;
+  readonly auditLogService: AuditLogService;
+  readonly authzPatService: AuthzAndPatService;
+  readonly mfaPasskeyService: MfaPasskeyVerifyService;
+  readonly oauthService: OauthFederationService;
+  readonly modelRateLimiter: ModelRequestRateLimiter;
   readonly tokenAuthMiddleware: RequestHandler;
   readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
@@ -226,7 +255,25 @@ export function createApp(deps: AppDependencies): CreatedApp {
       nowSeconds,
     });
 
-  const resolveActor = deps.resolveActor ?? authSession.createActorResolver();
+  const logDb = deps.logDb ?? db;
+
+  const auditLogService = new AuditLogService({
+    primaryDb: db,
+    logDb,
+    nowSeconds,
+    ...(deps.writeLogLine ? {onLogError: deps.writeLogLine} : {}),
+  });
+
+  const authzPatService = new AuthzAndPatService({
+    db,
+    nowSeconds,
+  });
+
+  const baseResolveActor =
+    deps.resolveActor ?? authSession.createActorResolver();
+  const resolveActor = deps.resolveActor
+    ? baseResolveActor
+    : authzPatService.wrapActorResolverWithPat(baseResolveActor);
 
   let ownedCodeCache: HybridCache<string> | undefined;
   const emailService =
@@ -274,7 +321,37 @@ export function createApp(deps: AppDependencies): CreatedApp {
       onLog: deps.writeLogLine,
     });
 
-  const logDb = deps.logDb ?? db;
+  const mfaPasskeyService = new MfaPasskeyVerifyService({
+    db,
+    optionCenter,
+    authCache,
+    authSession,
+    authzPatService,
+    auditLogService,
+    emailService,
+    sessionSecret: config.sessionSecret,
+    cryptoSecret: config.cryptoSecret,
+    ...(deps.bcryptRounds !== undefined
+      ? {bcryptRounds: deps.bcryptRounds}
+      : {}),
+    nowSeconds,
+    ...(deps.onSecurityEmailNotice
+      ? {onSecurityEmailNotice: deps.onSecurityEmailNotice}
+      : {}),
+  });
+
+  const oauthService = new OauthFederationService({
+    db,
+    optionCenter,
+    authCache,
+    authSession,
+    mfaPasskeyService,
+    auditLogService,
+    sessionSecret: config.sessionSecret,
+    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
+    ...(deps.dnsLookupAll ? {dnsLookupAll: deps.dnsLookupAll} : {}),
+    nowSeconds,
+  });
 
   const userService = new UserService({
     db,
@@ -291,6 +368,11 @@ export function createApp(deps: AppDependencies): CreatedApp {
     onLogError: deps.writeLogLine,
     onInvalidateUserTokens: (userId) =>
       tokenCache.invalidateUserTokensCache(userId),
+  });
+  userService.setPhase8SecurityHooks({
+    mfaPasskeyService,
+    auditLogService,
+    authzPatService,
   });
 
   const tokenService = new TokenService({
@@ -432,6 +514,21 @@ export function createApp(deps: AppDependencies): CreatedApp {
     affinityResolver: deps.affinityResolver,
     onWarnLog: deps.writeLogLine,
   });
+  const modelRateLimiter = new ModelRequestRateLimiter({
+    optionCenter,
+    ...(deps.valkeyClient ? {valkey: deps.valkeyClient} : {}),
+    nowMs,
+  });
+  const modelRateLimitMiddleware =
+    createModelRequestRateLimitMiddleware(modelRateLimiter);
+  const accessTokenAuditMiddleware =
+    auditLogService.createAccessTokenAuditMiddleware((raw) =>
+      authzPatService.resolvePatOwnerForAudit(raw),
+    );
+  const tokenOperationAuditMiddleware =
+    auditLogService.createTokenOperationAuditMiddleware();
+  const adminWriteFallbackAuditMiddleware =
+    auditLogService.createAdminWriteFallbackAuditMiddleware();
 
   const rateLimiters = createRateLimiterSuite({
     settings: config.rateLimits,
@@ -535,11 +632,12 @@ export function createApp(deps: AppDependencies): CreatedApp {
         : maxBodyLimit,
   });
 
-  // Console `/api/*` group: mounts BodyStorageCleanup + selective gzip + GlobalAPIRateLimit, skips StatsMiddleware.
+  // Console `/api/*` group: mounts BodyStorageCleanup + selective gzip + AccessTokenAudit BEFORE GlobalAPIRateLimit, skips StatsMiddleware.
   const apiRouter = Router();
   apiRouter.use(createRouteTagMiddleware('api'));
   apiRouter.use(bodyCleanup);
   apiRouter.use(createSelectiveGzipMiddleware({shouldSkip: isConsoleSseRoute}));
+  apiRouter.use(accessTokenAuditMiddleware);
   apiRouter.use(rateLimiters.globalApi);
 
   // Unauthenticated POST endpoints mount AnonymousRequestBodyLimit BEFORE JSON parsing.
@@ -565,6 +663,24 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   // Remaining `/api/*` routes use standard JSON parsing.
   apiRouter.use(standardJsonParser);
+  apiRouter.use(adminWriteFallbackAuditMiddleware);
+  apiRouter.use(
+    createPhase8SecurityRouter({
+      mfaPasskeyService,
+      oauthService,
+      authzPatService,
+      auditLogService,
+      resolveActor,
+      rateLimiters,
+      sessionCookieSecure: config.sessionCookieSecure,
+      ...(deps.onEmailCodeDelivered
+        ? {onEmailCodeDelivered: deps.onEmailCodeDelivered}
+        : {}),
+    }),
+  );
+  if (deps.extraConsoleRouter) {
+    apiRouter.use(deps.extraConsoleRouter);
+  }
   apiRouter.use(
     createStatusRouter({
       config,
@@ -648,6 +764,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       resolveActor,
       rateLimiters,
       tokenAuthDeps,
+      tokenOperationAuditMiddleware,
     }),
   );
   apiRouter.use(
@@ -662,6 +779,9 @@ export function createApp(deps: AppDependencies): CreatedApp {
       channelCache,
       resolveActor,
       rateLimiters,
+      authzPatService,
+      mfaPasskeyService,
+      auditLogService,
     }),
   );
   apiRouter.use(
@@ -720,6 +840,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       relayService,
       tokenAuthMiddleware,
       distributeMiddleware,
+      modelRateLimitMiddleware,
       resolveActor,
       requestPluginHooks: deps.requestPluginHooks,
     }),
@@ -730,13 +851,14 @@ export function createApp(deps: AppDependencies): CreatedApp {
   app.use(['/v1', '/v1beta', '/pg', '/mj'], relayGroupRouter);
 
   // Dynamic SPA & precompressed static asset fallback:
-  // mounts CORS + DecompressRequest + BodyStorageCleanup + StatsMiddleware + GlobalStatic/GlobalWeb rate limiters.
+  // mounts CORS + DecompressRequest + BodyStorageCleanup + StatsMiddleware + AccessTokenAudit BEFORE GlobalStatic/GlobalWeb rate limiters.
   app.use(
     createRouteTagMiddleware('web'),
     relayCors,
     decompressRequest,
     bodyCleanup,
     statsTracker.middleware,
+    accessTokenAuditMiddleware,
     createFrontendStaticAndSpaHandler({
       buildDir: config.frontendBuildDir,
       isMasterNode: config.isMasterNode,
@@ -774,6 +896,11 @@ export function createApp(deps: AppDependencies): CreatedApp {
     ratioSyncService,
     subscriptionService,
     monetizationService,
+    auditLogService,
+    authzPatService,
+    mfaPasskeyService,
+    oauthService,
+    modelRateLimiter,
     tokenAuthMiddleware,
     distributeMiddleware,
     rateLimiters,

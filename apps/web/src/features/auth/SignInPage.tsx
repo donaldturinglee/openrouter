@@ -67,11 +67,19 @@ export function SignInPage() {
 
     setIsSubmitting(true);
     try {
-      await loginWithPassword({
+      const outcome = await loginWithPassword({
         username,
         password,
         turnstileToken,
       });
+      if (outcome.kind === 'mfa_required') {
+        const methodsCsv = outcome.methods.join(',');
+        await navigate(
+          `/otp?flow_token=${encodeURIComponent(outcome.flow_token)}&methods=${encodeURIComponent(methodsCsv)}&redirect=${encodeURIComponent(redirectTarget)}`,
+          {replace: true},
+        );
+        return;
+      }
       toast.success(t('Signed in successfully'));
       await navigate(redirectTarget, {replace: true});
     } catch (error) {

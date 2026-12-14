@@ -36,6 +36,13 @@
       "when": 1797218531738,
       "tag": "0004_slimy_speed",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797221861302,
+      "tag": "0005_even_zaladane",
+      "breakpoints": true
     }
   ]
 }

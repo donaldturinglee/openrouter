@@ -16,6 +16,11 @@ import {
 import {useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
+import {
+  PermissionMatrix,
+  type AuthzCatalogResourceDto,
+  type RbacOverrideItem,
+} from '@/features/security/PermissionMatrix';
 import {evaluatePasswordStrength} from '@/features/setup/passwordPolicy';
 import {useAuthStore} from '@/stores/auth';
 import {useTranslation} from '@/stores/locale';
@@ -105,6 +110,55 @@ export function UsersPage() {
   );
   const [quotaAmount, setQuotaAmount] = useState('500000');
   const [isAdjustingQuota, setIsAdjustingQuota] = useState(false);
+
+  // Admin RBAC `PermissionMatrix` Dialog state (`ROADMAP.md:363`)
+  const [permTarget, setPermTarget] = useState<AdminUserItem | null>(null);
+  const [authzCatalog, setAuthzCatalog] = useState<AuthzCatalogResourceDto[]>(
+    [],
+  );
+  const [rbacOverrides, setRbacOverrides] = useState<RbacOverrideItem[]>([]);
+  const [savingPermissions, setSavingPermissions] = useState(false);
+
+  const openPermissionsDialog = async (target: AdminUserItem) => {
+    try {
+      const [catRes, permRes] = await Promise.all([
+        api.get<ApiEnvelope<AuthzCatalogResourceDto[]>>('/api/authz/catalog', {
+          disableDuplicate: true,
+          skipErrorHandler: true,
+        }),
+        api.get<ApiEnvelope<{overrides: RbacOverrideItem[]}>>(
+          `/api/user/${target.id}/permissions`,
+          {disableDuplicate: true, skipErrorHandler: true},
+        ),
+      ]);
+      const catChecked = requireServerSuccess(catRes.data);
+      const permChecked = requireServerSuccess(permRes.data);
+      setAuthzCatalog(Array.isArray(catChecked.data) ? catChecked.data : []);
+      setRbacOverrides(permChecked.data?.overrides ?? []);
+      setPermTarget(target);
+    } catch (err) {
+      handleServerError(err, t('Failed to load user RBAC permissions'));
+    }
+  };
+
+  const handleSaveUserPermissions = async () => {
+    if (!permTarget) return;
+    setSavingPermissions(true);
+    try {
+      const res = await api.post<ApiEnvelope<Record<string, unknown>>>(
+        `/api/user/${permTarget.id}/permissions`,
+        {overrides: rbacOverrides},
+        {skipErrorHandler: true},
+      );
+      requireServerSuccess(res.data);
+      toast.success(t('Admin RBAC permissions updated'));
+      setPermTarget(null);
+    } catch (err) {
+      handleServerError(err, t('Failed to save RBAC permissions'));
+    } finally {
+      setSavingPermissions(false);
+    }
+  };
 
   const hasFilters =
     appliedKeyword !== '' || roleFilter !== '' || statusFilter !== '';
@@ -479,15 +533,28 @@ export function UsersPage() {
                                 </Button>
                               )}
                               {myRole === 100 && item.role === 10 && (
-                                <Button
-                                  type="button"
-                                  size="small"
-                                  onClick={() =>
-                                    void handleManageAction(item.id, 'demote')
-                                  }
-                                >
-                                  {t('Demote')}
-                                </Button>
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="small"
+                                    variant="default"
+                                    data-testid={`permissions-btn-${item.id}`}
+                                    onClick={() =>
+                                      void openPermissionsDialog(item)
+                                    }
+                                  >
+                                    {t('Permissions')}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="small"
+                                    onClick={() =>
+                                      void handleManageAction(item.id, 'demote')
+                                    }
+                                  >
+                                    {t('Demote')}
+                                  </Button>
+                                </>
                               )}
                             </>
                           )}
@@ -712,6 +779,38 @@ export function UsersPage() {
                 disabled={isAdjustingQuota}
               >
                 {isAdjustingQuota ? t('Updating...') : t('Confirm')}
+              </Button>
+            </div>
+          </Dialog.Footer>
+        </Dialog>
+      )}
+      {/* Casbin RBAC `PermissionMatrix` Dialog (`ROADMAP.md:363`) */}
+      {permTarget && (
+        <Dialog
+          title={`${t('Admin RBAC Permissions')}: ${permTarget.username}`}
+          onClose={() => setPermTarget(null)}
+        >
+          <Dialog.Body>
+            <PermissionMatrix
+              mode="rbac"
+              catalog={authzCatalog}
+              overrides={rbacOverrides}
+              onChangeOverrides={setRbacOverrides}
+            />
+          </Dialog.Body>
+          <Dialog.Footer>
+            <div className="flex justify-end gap-2">
+              <Button type="button" onClick={() => setPermTarget(null)}>
+                {t('Cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                data-testid="save-user-permissions-btn"
+                disabled={savingPermissions}
+                onClick={() => void handleSaveUserPermissions()}
+              >
+                {savingPermissions ? t('Saving...') : t('Save Permissions')}
               </Button>
             </div>
           </Dialog.Footer>

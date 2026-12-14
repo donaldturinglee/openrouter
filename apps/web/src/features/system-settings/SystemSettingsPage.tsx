@@ -16,6 +16,7 @@ import {useMemo, useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
 import {AdvancedPricingWorkbench} from '@/features/system-settings/AdvancedPricingWorkbench';
+import {SecurityAuthSettingsCard} from '@/features/system-settings/SecurityAuthSettingsCard';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {
@@ -1590,6 +1591,13 @@ function SystemSettingsWorkbench(props: {
           new Map(pricingSnapshot.entries.map((e) => [e.model_name, e.version]))
         }
         emptyVersion={pricingSnapshot.empty_version}
+      />
+
+      <SecurityAuthSettingsCard
+        optionMap={optionMap}
+        onOptionsSaved={async () => {
+          await mutateOptions();
+        }}
       />
     </div>
   );

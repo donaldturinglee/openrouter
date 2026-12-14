@@ -39,6 +39,7 @@ export function createTokenRouter(deps: {
   resolveActor: RequestActorResolver;
   rateLimiters: RateLimiterSuite;
   tokenAuthDeps: TokenAuthMiddlewareDeps;
+  tokenOperationAuditMiddleware?: RequestHandler;
 }): Router {
   const router = Router();
   const userAuth = createRoleAuthMiddleware(
@@ -110,6 +111,9 @@ export function createTokenRouter(deps: {
   });
 
   // Console `/api/token/*` (`GET`, `POST`, `DELETE` only per Cross-Phase Rule 6)
+  if (deps.tokenOperationAuditMiddleware) {
+    router.use('/token', deps.tokenOperationAuditMiddleware);
+  }
   router.get(['/token', '/token/'], userAuth, async (req, res, next) => {
     try {
       const actor = getRequestContext(req).actor!;

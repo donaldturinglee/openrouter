@@ -1168,6 +1168,11 @@ export class ChannelService {
     await this.channelCache.initChannelCache();
   }
 
+  /** Returns the raw `ChannelRow` (including `key` and sensitive columns) for internal RBAC diffing. */
+  async getRawChannelById(id: number): Promise<ChannelRow | undefined> {
+    return findChannelById(this.db, id, true);
+  }
+
   /**
    * `POST /api/channel/:id` — updates an existing channel (replacing `PUT /api/channel/` per Cross-Phase Rule 6).
    * Preserves `existing.key` when `dto.key` is omitted or empty; updates `key` + `multi_key_size` when provided.

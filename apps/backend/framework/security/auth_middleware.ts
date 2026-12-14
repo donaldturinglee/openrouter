@@ -43,6 +43,9 @@ export interface AuthenticatedActor {
   readonly authVersion?: number;
   readonly sessionVersion?: number;
   readonly language?: string;
+  readonly isPat?: boolean;
+  readonly patId?: number;
+  readonly patScopes?: readonly string[];
 }
 
 /** Structured result when resolving a request's actor so specific auth error codes propagate cleanly. */

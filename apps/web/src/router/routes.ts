@@ -41,6 +41,16 @@ const LazyPasswordResetConfirm = lazy(async () => {
   return {default: PasswordResetConfirmPage};
 });
 
+const LazyOtpVerify = lazy(async () => {
+  const {OtpVerifyPage} = await import('@/features/auth/OtpVerifyPage');
+  return {default: OtpVerifyPage};
+});
+
+const LazyOauthCallback = lazy(async () => {
+  const {OauthCallbackPage} = await import('@/features/auth/OauthCallbackPage');
+  return {default: OauthCallbackPage};
+});
+
 const LazyDashboardOverview = lazy(async () => {
   const {DashboardOverview} =
     await import('@/features/dashboard/DashboardOverview');
@@ -91,6 +101,11 @@ const LazyPlayground = lazy(async () => {
 const LazyUsageLogs = lazy(async () => {
   const {UsageLogsPage} = await import('@/features/usage-logs/UsageLogsPage');
   return {default: UsageLogsPage};
+});
+
+const LazyAuditLogs = lazy(async () => {
+  const {AuditLogsPage} = await import('@/features/usage-logs/AuditLogsPage');
+  return {default: AuditLogsPage};
 });
 
 const LazyPricing = lazy(async () => {
@@ -199,6 +214,24 @@ export const ROUTES = [
     layout: 'root',
   },
   {
+    key: 'otp',
+    path: '/otp',
+    component: LazyOtpVerify,
+    layout: 'root',
+  },
+  {
+    key: 'oauth-wechat',
+    path: '/oauth',
+    component: LazyOauthCallback,
+    layout: 'root',
+  },
+  {
+    key: 'oauth-provider',
+    path: '/oauth/:provider',
+    component: LazyOauthCallback,
+    layout: 'root',
+  },
+  {
     key: 'error-401',
     path: '/401',
     component: LazyUnauthorized,
@@ -244,6 +277,12 @@ export const ROUTES = [
     key: 'usage-logs-common',
     path: '/usage-logs/common',
     component: LazyUsageLogs,
+    layout: 'authenticated',
+  },
+  {
+    key: 'usage-logs-audit',
+    path: '/usage-logs/audit',
+    component: LazyAuditLogs,
     layout: 'authenticated',
   },
   {

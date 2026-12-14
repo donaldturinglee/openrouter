@@ -11,6 +11,16 @@ import {
 } from '../../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../../framework/web/error_handler.js';
 import type {RateLimiterSuite} from '../../../../framework/web/rate_limit.js';
+import {getRequestContext} from '../../../../framework/web/request_context.js';
+import type {AuditLogService} from '../../../user_service/service/audit_log_service.js';
+import {
+  channelHasSensitiveChanges,
+  type AuthzAndPatService,
+} from '../../../user_service/service/authz_pat_service.js';
+import {
+  SECURITY_VERIFICATION_SCOPES,
+  type MfaPasskeyVerifyService,
+} from '../../../user_service/service/mfa_passkey_verify_service.js';
 import type {ChannelCacheManager} from '../../service/channel_cache_service.js';
 import type {
   AddChannelRequestDto,
@@ -40,6 +50,9 @@ export function createChannelRouter(deps: {
   channelCache: ChannelCacheManager;
   resolveActor: RequestActorResolver;
   rateLimiters: RateLimiterSuite;
+  authzPatService?: AuthzAndPatService;
+  mfaPasskeyService?: MfaPasskeyVerifyService;
+  auditLogService?: AuditLogService;
 }): Router {
   const router = Router();
   const adminAuth = createRoleAuthMiddleware(
@@ -56,6 +69,123 @@ export function createChannelRouter(deps: {
     res.setHeader('Expires', '0');
     next();
   };
+
+  const assertChannelPerm = async (
+    req: Parameters<RequestHandler>[0],
+    action: 'read' | 'operate' | 'write' | 'sensitive_write' | 'secret_view',
+  ): Promise<void> => {
+    if (!deps.authzPatService) {
+      return;
+    }
+    const actor = getRequestContext(req).actor;
+    if (!actor) {
+      throw new ResponseError({statusCode: 401, message: 'Unauthorized'});
+    }
+    const ok = await deps.authzPatService.actorHasPermission(
+      actor,
+      'channel',
+      action,
+    );
+    if (!ok) {
+      throw new ResponseError({
+        statusCode: 403,
+        code: 'PERMISSION_DENIED',
+        message: `Insufficient permission: channel:${action}`,
+      });
+    }
+  };
+
+  const assertTaskPluginBindPerm = async (
+    req: Parameters<RequestHandler>[0],
+  ): Promise<void> => {
+    if (!deps.authzPatService) {
+      return;
+    }
+    const actor = getRequestContext(req).actor;
+    if (!actor) {
+      throw new ResponseError({statusCode: 401, message: 'Unauthorized'});
+    }
+    const ok = await deps.authzPatService.actorHasPermission(
+      actor,
+      'task_plugin',
+      'bind',
+    );
+    if (!ok) {
+      throw new ResponseError({
+        statusCode: 403,
+        code: 'PERMISSION_DENIED',
+        message: 'Insufficient permission: task_plugin:bind',
+      });
+    }
+  };
+
+  // Router-level Casbin RBAC & PAT intersection guard for all `/api/channel*` endpoints (`ROADMAP.md:355`)
+  router.use('/channel', adminAuth, async (req, _res, next) => {
+    try {
+      if (!deps.authzPatService) {
+        next();
+        return;
+      }
+      const subPath = (req.path || '/').replace(/\/+$/, '') || '/';
+      const method = req.method.toUpperCase();
+
+      // Root key reveal (`POST /api/channel/:id/key`)
+      if (method === 'POST' && /^\/\d+\/key$/.test(subPath)) {
+        await assertChannelPerm(req, 'secret_view');
+        next();
+        return;
+      }
+
+      // Create (`POST /channel`) & Update (`POST /channel/:id`) & Tag edit (`POST /channel/tag`)
+      // perform 4-bucket `channelHasSensitiveChanges` inspection inside their handlers.
+      if (
+        method === 'POST' &&
+        (subPath === '/' || /^\/\d+$/.test(subPath) || subPath === '/tag')
+      ) {
+        next();
+        return;
+      }
+
+      if (method === 'GET') {
+        if (subPath === '/test' || /^\/test\/\d+$/.test(subPath)) {
+          await assertChannelPerm(req, 'operate');
+        } else {
+          await assertChannelPerm(req, 'read');
+        }
+        next();
+        return;
+      }
+
+      if (
+        method === 'POST' &&
+        (subPath === '/status/batch' ||
+          /^\/\d+\/status$/.test(subPath) ||
+          subPath === '/tag/enabled' ||
+          subPath === '/tag/disabled' ||
+          subPath === '/fix')
+      ) {
+        await assertChannelPerm(req, 'operate');
+        next();
+        return;
+      }
+
+      if (
+        method === 'POST' &&
+        (/^\/copy\/\d+$/.test(subPath) ||
+          subPath === '/multi_key/manage' ||
+          subPath === '/fetch_models')
+      ) {
+        await assertChannelPerm(req, 'sensitive_write');
+        next();
+        return;
+      }
+
+      await assertChannelPerm(req, 'write');
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.get('/channel/priority/order', adminAuth, async (_req, res, next) => {
     try {
@@ -319,7 +449,28 @@ export function createChannelRouter(deps: {
   // `POST /api/channel/tag` replaces `PUT /api/channel/tag` per Cross-Phase Rule 6.
   router.post('/channel/tag', adminAuth, async (req, res, next) => {
     try {
-      const body = (req.body ?? {}) as Parameters<
+      const rawBody =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? ({...(req.body as Record<string, unknown>)} as Record<
+              string,
+              unknown
+            >)
+          : {};
+      const {tag: _tagVal, new_tag, ...tagDiffCandidate} = rawBody;
+      if (new_tag !== undefined) {
+        tagDiffCandidate.tag = new_tag;
+      }
+      const classified = channelHasSensitiveChanges(tagDiffCandidate);
+      if (classified.hasSensitiveChanges) {
+        await assertChannelPerm(req, 'sensitive_write');
+      } else {
+        await assertChannelPerm(req, 'write');
+      }
+      if (classified.requiresTaskPluginBind) {
+        await assertTaskPluginBindPerm(req);
+      }
+
+      const body = rawBody as Parameters<
         ChannelService['editChannelsByTag']
       >[0];
       await deps.channelService.editChannelsByTag(body);
@@ -457,7 +608,26 @@ export function createChannelRouter(deps: {
             message: createMessage('Invalid channel ID'),
           });
         }
+        await assertChannelPerm(req, 'secret_view');
+        const actor = getRequestContext(req).actor!;
+        if (deps.mfaPasskeyService) {
+          await deps.mfaPasskeyService.consumeSecurityProof({
+            rawProofHeader: req.header('x-security-proof'),
+            actor,
+            expectedScope: SECURITY_VERIFICATION_SCOPES.CHANNEL_KEY_READ,
+            expectedContext: {channel_id: id},
+          });
+        }
         const data = await deps.channelService.revealChannelKey(id);
+        await deps.auditLogService?.recordFromRequest(req, {
+          category: 'security',
+          action: 'channel.reveal_key',
+          targetType: 'channel',
+          targetId: id,
+          status: 'success',
+          statusCode: 200,
+          metadata: {admin_only: true},
+        });
         sendApiSuccess(res, data);
       } catch (error) {
         next(error);
@@ -683,7 +853,32 @@ export function createChannelRouter(deps: {
 
   router.post(['/channel', '/channel/'], adminAuth, async (req, res, next) => {
     try {
-      const dto = (req.body ?? {}) as AddChannelRequestDto;
+      const rawBody =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : {};
+      const innerChannel =
+        rawBody.channel &&
+        typeof rawBody.channel === 'object' &&
+        !Array.isArray(rawBody.channel)
+          ? (rawBody.channel as Record<string, unknown>)
+          : rawBody;
+      const classified = channelHasSensitiveChanges(innerChannel);
+      // Channel creation always sets credentials/type (`channel:sensitive_write`)
+      await assertChannelPerm(req, 'sensitive_write');
+      if (classified.requiresTaskPluginBind) {
+        await assertTaskPluginBindPerm(req);
+      }
+
+      const dto: AddChannelRequestDto =
+        rawBody.channel &&
+        typeof rawBody.channel === 'object' &&
+        !Array.isArray(rawBody.channel)
+          ? {
+              ...(rawBody as unknown as AddChannelRequestDto),
+              channel: classified.strippedPayload as unknown as ChannelInputDto,
+            }
+          : (classified.strippedPayload as unknown as AddChannelRequestDto);
       await deps.channelService.addChannel(dto);
       sendApiSuccess(res);
     } catch (error) {
@@ -698,7 +893,32 @@ export function createChannelRouter(deps: {
       if (!Number.isInteger(id) || id <= 0) {
         throw new ResponseError({message: createMessage('Invalid channel ID')});
       }
-      const dto = (req.body ?? {}) as ChannelInputDto;
+      const existing = await deps.channelService.getRawChannelById(id);
+      if (!existing) {
+        throw new ResponseError({
+          message: createMessage('Channel does not exist'),
+        });
+      }
+      const rawBody =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : {};
+      const classified = channelHasSensitiveChanges(rawBody, existing);
+
+      if (classified.hasSensitiveChanges) {
+        await assertChannelPerm(req, 'sensitive_write');
+      } else if (classified.hasNonSensitiveChanges) {
+        await assertChannelPerm(req, 'write');
+      } else if (classified.hasOperationalChanges) {
+        await assertChannelPerm(req, 'operate');
+      } else {
+        await assertChannelPerm(req, 'write');
+      }
+      if (classified.requiresTaskPluginBind) {
+        await assertTaskPluginBindPerm(req);
+      }
+
+      const dto = classified.strippedPayload as unknown as ChannelInputDto;
       const updated = await deps.channelService.updateChannel(id, dto);
       sendApiSuccess(res, updated);
     } catch (error) {

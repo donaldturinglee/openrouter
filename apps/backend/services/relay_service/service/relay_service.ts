@@ -132,7 +132,11 @@ import {
   applyParamOverrideWithRelayInfo,
   removeDisabledFields,
 } from './param_override.js';
-import {RelayInfo, type ChannelAdaptor} from './relay_info.js';
+import {
+  RelayInfo,
+  isStreamResponseFailed,
+  type ChannelAdaptor,
+} from './relay_info.js';
 import {
   decideRelayRetry,
   resetStatusCodeFromMapping,
@@ -1875,6 +1879,11 @@ export class RelayService {
           info.earlyKeepAlive = null;
         }
         info.lastError = null;
+        if (isStreamResponseFailed(info.streamStatus)) {
+          (
+            res.locals as {relayStreamResponseFailed?: boolean}
+          ).relayStreamResponseFailed = true;
+        }
         if (attemptUsage) {
           await this.settleRelayConsumption(
             info,
@@ -1968,6 +1977,9 @@ export class RelayService {
     const useAnthropicEnvelope = rawPathname.startsWith('/v1/messages');
 
     if (hasSseHeadersCommitted(res)) {
+      (
+        res.locals as {relayStreamResponseFailed?: boolean}
+      ).relayStreamResponseFailed = true;
       await writeRelayStreamError(
         res,
         {
