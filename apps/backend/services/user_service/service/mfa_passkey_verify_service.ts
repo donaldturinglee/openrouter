@@ -8,7 +8,7 @@ import type {
   DatabaseClient,
   DatabaseTransaction,
 } from '../../../framework/database/postgresql.js';
-import type {EmailService} from '../../../framework/email/email_service.js';
+import type {EmailService} from '../../../framework/messaging/email_service.js';
 import {
   INTERNAL_JWT_AUDIENCE,
   INTERNAL_JWT_ISSUER,

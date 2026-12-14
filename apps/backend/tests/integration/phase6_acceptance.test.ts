@@ -15,7 +15,7 @@ import {
   type DatabaseClient,
 } from '../../framework/database/postgresql.js';
 import {loadAppConfig} from '../../infrastructure/configuration/application.js';
-import {InMemoryWsChannelPubSubHub} from '../../infrastructure/ws/ws_manager.js';
+import {InMemoryWsChannelPubSubHub} from '../../infrastructure/websocket/websocket_manager.js';
 import {createApp} from '../../main.js';
 import {ChannelType} from '../../services/channel_service/domain/channel.js';
 import {ChannelCacheManager} from '../../services/channel_service/service/channel_cache_service.js';

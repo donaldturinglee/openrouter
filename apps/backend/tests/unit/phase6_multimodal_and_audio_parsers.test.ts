@@ -9,7 +9,7 @@ import {
 import {
   buildWsManagerChannelCloseTopic,
   extractValkeyLogicalDb,
-} from '../../infrastructure/ws/ws_manager.js';
+} from '../../infrastructure/websocket/websocket_manager.js';
 import {
   countImagesInResponsePayload,
   extractOutboundImageCount,
@@ -26,7 +26,7 @@ import {StreamEndReason} from '../../services/relay_service/service/relay_info.j
 import {
   convertRealtimeAudioDurationToTokens,
   realtimeAudioBytesPerSecond,
-} from '../../services/relay_service/transport/ws/ws_relay_gateway.js';
+} from '../../services/relay_service/transport/websocket/websocket_relay_gateway.js';
 
 function makeWavBuffer(durationSeconds: number, sampleRate = 16000): Buffer {
   const channels = 1;

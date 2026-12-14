@@ -22,12 +22,12 @@ import {
   EmailService,
   validateAccountEmailPolicy,
   type SmtpSocketDialer,
-} from '../../framework/email/email_service.js';
+} from '../../framework/messaging/email_service.js';
 import {
   buildNtlmAuthenticateMessage,
   buildNtlmNegotiateMessage,
   computeMd4,
-} from '../../framework/email/ntlm.js';
+} from '../../framework/messaging/ntlm.js';
 import {
   deriveAuthSigningKey,
   issueAccessToken,

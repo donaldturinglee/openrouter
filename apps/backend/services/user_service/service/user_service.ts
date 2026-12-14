@@ -22,7 +22,7 @@ import {
   generateVerificationHexCode,
   validateAccountEmailPolicy,
   type EmailService,
-} from '../../../framework/email/email_service.js';
+} from '../../../framework/messaging/email_service.js';
 import {resolveBackendLanguage} from '../../../framework/i18n/translator.js';
 import type {AuthenticatedActor} from '../../../framework/security/auth_middleware.js';
 import {

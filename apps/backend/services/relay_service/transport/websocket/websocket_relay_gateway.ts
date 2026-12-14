@@ -28,7 +28,7 @@ import {
 import {setupContextForSelectedChannel} from '../../../../framework/web/distribute_middleware.js';
 import type {RateLimiterSuite} from '../../../../framework/web/rate_limit.js';
 import type {AppConfig} from '../../../../infrastructure/configuration/application.js';
-import type {WsManager} from '../../../../infrastructure/ws/ws_manager.js';
+import type {WsManager} from '../../../../infrastructure/websocket/websocket_manager.js';
 import {
   quotaRoundChecked,
   type QuotaClamp,

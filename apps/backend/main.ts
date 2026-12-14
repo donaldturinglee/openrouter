@@ -20,7 +20,7 @@ import {
 import {
   EmailService,
   type SmtpSocketDialer,
-} from './framework/email/email_service.js';
+} from './framework/messaging/email_service.js';
 import {setUserLanguageLoader} from './framework/i18n/translator.js';
 import type {RequestActorResolver} from './framework/security/auth_middleware.js';
 import {
@@ -84,7 +84,7 @@ import {
   WsManager,
   extractValkeyLogicalDb,
   type WsChannelPubSubBus,
-} from './infrastructure/ws/ws_manager.js';
+} from './infrastructure/websocket/websocket_manager.js';
 import {OptionCenter} from './services/system_service/service/option_service.js';
 import {createOptionRouter} from './services/system_service/transport/http/option_controller.js';
 import {createStatusRouter} from './services/system_service/transport/http/status_controller.js';
@@ -117,7 +117,7 @@ import {createRelayRouter} from './services/relay_service/transport/http/relay_c
 import {
   WsRelayGateway,
   type UpstreamWebSocketDialer,
-} from './services/relay_service/transport/ws/ws_relay_gateway.js';
+} from './services/relay_service/transport/websocket/websocket_relay_gateway.js';
 import {TokenCacheManager} from './services/token_service/service/token_cache_service.js';
 import {TokenService} from './services/token_service/service/token_service.js';
 import {

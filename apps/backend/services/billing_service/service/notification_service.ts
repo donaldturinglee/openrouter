@@ -4,7 +4,7 @@ import {and, eq, gte, isNull} from 'drizzle-orm';
 import {USER_ROLE} from '../../../api/enums/user_role.js';
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {ValkeyClientLike} from '../../../framework/database/valkey.js';
-import type {EmailService} from '../../../framework/email/email_service.js';
+import type {EmailService} from '../../../framework/messaging/email_service.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {
   parseUserSetting,
