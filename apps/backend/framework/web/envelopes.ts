@@ -174,7 +174,7 @@ export function sendAnthropicError(
   });
 }
 
-/** Sends a `404` OpenAI-compatible `Invalid URL` response with no-store cache headers. */
+/** Sends a `404` relay `Invalid URL` response with no-store cache headers (Anthropic envelope on `/v1/messages*`). */
 export function sendRelayNotFound(req: Request, res: Response): void {
   res.setHeader(
     'Cache-Control',
@@ -182,6 +182,15 @@ export function sendRelayNotFound(req: Request, res: Response): void {
   );
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+  const fullPath = (req.originalUrl || req.url || req.path).split('?')[0] ?? '';
+  if (fullPath.startsWith('/v1/messages')) {
+    sendAnthropicError(req, res, 404, {
+      message: `Invalid URL (${req.method} ${fullPath || req.path})`,
+      type: 'not_found_error',
+      appendRequestId: false,
+    });
+    return;
+  }
   sendOpenAiError(req, res, 404, {
     message: `Invalid URL (${req.method} ${req.path})`,
     type: 'invalid_request_error',

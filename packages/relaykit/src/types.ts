@@ -15,6 +15,7 @@ export const RELAY_FORMAT_EMBEDDING = 'embedding';
 export const RELAY_FORMAT_TASK = 'task';
 export const RELAY_FORMAT_MJ_PROXY = 'mj_proxy';
 
+/** Tuple of all 14 canonical `RelayFormat` values. */
 export const RELAY_FORMATS = [
   RELAY_FORMAT_OPENAI,
   RELAY_FORMAT_CLAUDE,
@@ -32,7 +33,34 @@ export const RELAY_FORMATS = [
   RELAY_FORMAT_MJ_PROXY,
 ] as const;
 
+/** Union of all canonical `RelayFormat` identifiers. */
 export type RelayFormat = (typeof RELAY_FORMATS)[number];
+
+/** Non-enumerable symbol used to tag parsed protocol DTOs with their exact `RelayFormat`. */
+export const RELAY_FORMAT_TAG: unique symbol = Symbol('relaykit.relayFormat');
+
+/** Attaches a non-enumerable `RELAY_FORMAT_TAG` to a request or response object. */
+export function tagRelayFormat<T extends object>(
+  format: RelayFormat,
+  target: T,
+): T {
+  Object.defineProperty(target, RELAY_FORMAT_TAG, {
+    value: format,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return target;
+}
+
+/** Reads an attached `RELAY_FORMAT_TAG` from an object if present. */
+export function getTaggedRelayFormat(value: unknown): RelayFormat | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined;
+  }
+  const tagged = (value as {[RELAY_FORMAT_TAG]?: unknown})[RELAY_FORMAT_TAG];
+  return typeof tagged === 'string' ? (tagged as RelayFormat) : undefined;
+}
 
 /** All 12 canonical `EndpointType` values (`new-api/relaykit/types/endpoint_type.go`). */
 export const ENDPOINT_TYPE_OPENAI = 'openai';
@@ -48,6 +76,7 @@ export const ENDPOINT_TYPE_IMAGE_GENERATION = 'image-generation';
 export const ENDPOINT_TYPE_EMBEDDINGS = 'embeddings';
 export const ENDPOINT_TYPE_OPENAI_VIDEO = 'openai-video';
 
+/** Tuple of all 12 canonical `EndpointType` values. */
 export const ENDPOINT_TYPES = [
   ENDPOINT_TYPE_OPENAI,
   ENDPOINT_TYPE_OPENAI_RESPONSE,
@@ -63,6 +92,7 @@ export const ENDPOINT_TYPES = [
   ENDPOINT_TYPE_OPENAI_VIDEO,
 ] as const;
 
+/** Union of all canonical `EndpointType` identifiers. */
 export type EndpointType = (typeof ENDPOINT_TYPES)[number];
 
 /** Standard OpenAI finish reasons (`new-api/relaykit/types/endpoint_type.go`). */
@@ -75,6 +105,8 @@ export const FINISH_REASON_CONTENT_FILTER = 'content_filter';
 /** Token counting mode (`new-api/relaykit/types/token_count.go`). */
 export const TOKEN_TYPE_TOKENIZER = 'tokenizer';
 export const TOKEN_TYPE_TEXT_NUMBER = 'text_number';
+
+/** Union of token counting modes. */
 export type TokenType =
   typeof TOKEN_TYPE_TOKENIZER | typeof TOKEN_TYPE_TEXT_NUMBER;
 
@@ -83,6 +115,8 @@ export const FILE_TYPE_IMAGE = 'image';
 export const FILE_TYPE_AUDIO = 'audio';
 export const FILE_TYPE_VIDEO = 'video';
 export const FILE_TYPE_FILE = 'file';
+
+/** Union of media attachment categories. */
 export type FileType =
   | typeof FILE_TYPE_IMAGE
   | typeof FILE_TYPE_AUDIO
@@ -97,6 +131,7 @@ export interface FileSource {
   readonly mimeType?: string;
 }
 
+/** Returns true when `source` points to a remote URL without inline base64 bytes. */
 export function isUrlFileSource(source: FileSource): boolean {
   return Boolean(source.url && !source.base64Data);
 }
@@ -121,13 +156,97 @@ export interface TokenCountMeta {
   billingRatios?: Record<string, number>;
 }
 
-/** Conversion loss policy (`new-api/relaykit/types`). */
-export type ConversionLossPolicy = 'allow' | 'warn' | 'reject';
+/** Severity level of a protocol conversion diagnostic (`new-api/relaykit/types/conversion.go`). */
+export const CONVERSION_DIAGNOSTIC_WARNING = 'warning';
+export const CONVERSION_DIAGNOSTIC_ERROR = 'error';
 
+/** Union of diagnostic severities. */
+export type ConversionDiagnosticSeverity =
+  typeof CONVERSION_DIAGNOSTIC_WARNING | typeof CONVERSION_DIAGNOSTIC_ERROR;
+
+/** Tool and protocol conversion loss policies (`new-api/relaykit/types/conversion.go`). */
+export const TOOL_LOSS_POLICY_ALLOW = 'allow';
+export const TOOL_LOSS_POLICY_SAFE = 'safe';
+export const TOOL_LOSS_POLICY_STRICT = 'strict';
+
+/** Canonical `ToolLossPolicy` values (`allow` | `safe` | `strict`). */
+export type ToolLossPolicy =
+  | typeof TOOL_LOSS_POLICY_ALLOW
+  | typeof TOOL_LOSS_POLICY_SAFE
+  | typeof TOOL_LOSS_POLICY_STRICT;
+
+/** Alias matching `new-api`'s `ConversionLossPolicy` type name. */
+export type ConversionLossPolicy = ToolLossPolicy;
+
+/** Structured diagnostic describing semantic or presentation loss during protocol conversion. */
 export interface ConversionDiagnostic {
   readonly code: string;
-  readonly message: string;
+  readonly path?: string;
   readonly field?: string;
+  readonly message: string;
+  readonly severity?: ConversionDiagnosticSeverity;
+  readonly from?: RelayFormat;
+  readonly to?: RelayFormat;
+}
+
+/** Error thrown on the request phase when `ToolLossPolicy` rejects semantic or presentation loss. */
+export class ConversionLossError extends Error {
+  readonly diagnostics: ConversionDiagnostic[];
+
+  constructor(diagnostics: readonly ConversionDiagnostic[]) {
+    const copied = [...diagnostics];
+    let msg = 'conversion would lose protocol semantics';
+    if (copied.length > 0) {
+      const parts = copied.map((diag) => {
+        const text = diag.message || diag.code;
+        const loc = diag.path || diag.field || '';
+        return loc !== '' ? `${loc}: ${text}` : text;
+      });
+      msg = `conversion would lose protocol semantics: ${parts.join('; ')}`;
+    }
+    super(msg);
+    this.name = 'ConversionLossError';
+    this.diagnostics = copied;
+  }
+}
+
+/** Normalizes raw or legacy loss policy strings to canonical `ToolLossPolicy`. */
+export function normalizeToolLossPolicy(
+  policy: string | undefined,
+): ToolLossPolicy {
+  switch ((policy ?? '').trim().toLowerCase()) {
+    case 'safe':
+    case 'error':
+    case 'reject':
+      return TOOL_LOSS_POLICY_SAFE;
+    case 'strict':
+      return TOOL_LOSS_POLICY_STRICT;
+    default:
+      return TOOL_LOSS_POLICY_ALLOW;
+  }
+}
+
+/**
+ * Evaluates request-phase diagnostics against `policy` (`types.RejectConversionLoss`).
+ * Returns `ConversionLossError` when rejected, or `null` when allowed.
+ */
+export function rejectConversionLoss(
+  policy: ToolLossPolicy | string | undefined,
+  diagnostics: readonly ConversionDiagnostic[],
+): ConversionLossError | null {
+  const effective = normalizeToolLossPolicy(policy);
+  if (effective === TOOL_LOSS_POLICY_ALLOW || diagnostics.length === 0) {
+    return null;
+  }
+  const rejected = diagnostics.filter(
+    (diag) =>
+      effective === TOOL_LOSS_POLICY_STRICT ||
+      diag.severity === CONVERSION_DIAGNOSTIC_ERROR,
+  );
+  if (rejected.length === 0) {
+    return null;
+  }
+  return new ConversionLossError(rejected);
 }
 
 /** Canonical relay error codes (`new-api/relaykit/types/error.go`). */
@@ -136,6 +255,8 @@ export const ERROR_CODE_BAD_RESPONSE_BODY = 'bad_response_body';
 export const ERROR_CODE_DO_REQUEST_FAILED = 'do_request_failed';
 export const ERROR_CODE_GET_CHANNEL_FAILED = 'get_channel_failed';
 export const ERROR_CODE_INVALID_REQUEST = 'invalid_request';
+export const ERROR_CODE_INVALID_API_TYPE = 'invalid_api_type';
+export const ERROR_CODE_CONVERT_REQUEST_FAILED = 'convert_request_failed';
 export const ERROR_CODE_ACCESS_DENIED = 'access_denied';
 export const ERROR_CODE_API_NOT_IMPLEMENTED = 'api_not_implemented';
 export const ERROR_CODE_CHANNEL_NO_AVAILABLE_KEY = 'channel:no_available_key';
@@ -158,8 +279,10 @@ export const ERROR_CODE_QUERY_DATA_ERROR = 'query_data_error';
 export const ERROR_CODE_COUNT_TOKEN_FAILED = 'count_token_failed';
 export const ERROR_CODE_VIOLATION_FEE_GROK_CSAM = 'violation_fee.grok.csam';
 
+/** Relay error code identifier. */
 export type ErrorCode = string;
 
+/** OpenAI-compatible JSON error payload. */
 export interface OpenAIErrorPayload {
   message: string;
   type: string;
@@ -167,11 +290,19 @@ export interface OpenAIErrorPayload {
   code?: string | number;
 }
 
+/** Anthropic Messages JSON error payload. */
 export interface ClaudeErrorPayload {
   type: string;
   message: string;
 }
 
+/** Anthropic Messages top-level error envelope (`{ type: "error", error: { type, message } }`). */
+export interface ClaudeErrorEnvelope {
+  type: 'error';
+  error: ClaudeErrorPayload;
+}
+
+/** Per-channel context attached to upstream errors for masking and auto-ban checks. */
 export interface ChannelErrorContext {
   readonly channelId: number;
   readonly channelType: number;
@@ -180,6 +311,7 @@ export interface ChannelErrorContext {
   readonly usingKey: string;
 }
 
+/** Construction options for `NewApiError`. */
 export interface NewApiErrorOptions {
   statusCode?: number;
   errorType?: string;
@@ -264,6 +396,30 @@ export class NewApiError extends Error {
       type: this.errorType || 'new_api_error',
       param: this.param ?? '',
       code: this.errorCode ?? '',
+    };
+  }
+
+  toClaudeError(secretsAndUrls: readonly string[] = []): ClaudeErrorPayload {
+    const maskedMessage =
+      this.errorCode === ERROR_CODE_COUNT_TOKEN_FAILED
+        ? this.message
+        : this.maskSensitiveError(secretsAndUrls);
+    const claudeType =
+      this.errorType && this.errorType !== 'new_api_error'
+        ? this.errorType
+        : String(this.errorCode || 'api_error');
+    return {
+      type: claudeType,
+      message: maskedMessage,
+    };
+  }
+
+  toClaudeErrorEnvelope(
+    secretsAndUrls: readonly string[] = [],
+  ): ClaudeErrorEnvelope {
+    return {
+      type: 'error',
+      error: this.toClaudeError(secretsAndUrls),
     };
   }
 

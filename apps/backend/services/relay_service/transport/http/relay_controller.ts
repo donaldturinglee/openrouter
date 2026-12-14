@@ -1,4 +1,9 @@
-import {Router, type Request, type RequestHandler} from 'express';
+import {
+  Router,
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
 import {
   ERROR_CODE_ACCESS_DENIED,
   ERROR_CODE_API_NOT_IMPLEMENTED,
@@ -13,6 +18,7 @@ import {
   sendOpenAiError,
   type RelayAuthState,
 } from '../../../../framework/security/token_auth_middleware.js';
+import {sendRelayNotFound} from '../../../../framework/web/envelopes.js';
 import {
   getRequestContext,
   updateRequestContext,
@@ -20,6 +26,7 @@ import {
 import {ChannelConstraints} from '../../../channel_service/service/channel_select_service.js';
 import type {TokenRow} from '../../../token_service/domain/token.js';
 import type {AuthCacheManager} from '../../../user_service/service/auth_cache_service.js';
+import type {RequestPluginHooks} from '../../service/http_transport.js';
 import type {RelayService} from '../../service/relay_service.js';
 
 function sendRelayNotImplemented(res: Parameters<RequestHandler>[1]): void {
@@ -72,6 +79,7 @@ export function createRelayRouter(deps: {
   tokenAuthMiddleware: RequestHandler;
   distributeMiddleware: RequestHandler;
   resolveActor: RequestActorResolver;
+  requestPluginHooks?: RequestPluginHooks;
 }): Router {
   const router = Router();
   const userAuth = createRoleAuthMiddleware(
@@ -219,6 +227,115 @@ export function createRelayRouter(deps: {
   router.post(
     '/rerank',
     v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/responses',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/responses/compact',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/alpha/search',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/messages',
+    v1OnlyGuard,
+    (req, _res, next) => {
+      const rawBeta = req.headers['anthropic-beta'];
+      if (Array.isArray(rawBeta)) {
+        req.headers['anthropic-beta'] = rawBeta
+          .map((v) => v.trim())
+          .filter((v) => v !== '')
+          .join(', ');
+      }
+      next();
+    },
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/tools/search',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/tools/fetch',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+  router.post(
+    '/images/generations',
+    v1OnlyGuard,
+    deps.tokenAuthMiddleware,
+    deps.distributeMiddleware,
+    runRelayHandler,
+  );
+
+  // Gemini native routes (`POST /v1beta/models/*path` & `POST /v1/models/*path`)
+  const v1OrV1BetaGuard: RequestHandler = (req, _res, next) => {
+    if (req.baseUrl !== '/v1' && req.baseUrl !== '/v1beta') {
+      next('router');
+      return;
+    }
+    next();
+  };
+
+  const geminiPreAuthInterceptors: RequestHandler = async (
+    req: Request,
+    res: Response,
+    next,
+  ) => {
+    try {
+      const pathname = (req.originalUrl || req.url).split('?')[0] || req.path;
+      if (pathname.startsWith('/v1beta/models/')) {
+        if (pathname.endsWith(':countTokens')) {
+          sendRelayNotFound(req, res);
+          return;
+        }
+        if (pathname.endsWith(':predictLongRunning')) {
+          if (deps.requestPluginHooks?.predictLongRunning) {
+            const handled = await deps.requestPluginHooks.predictLongRunning(
+              req,
+              res,
+            );
+            if (handled || res.headersSent) {
+              return;
+            }
+          }
+          sendRelayNotFound(req, res);
+          return;
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  router.post(
+    '/models/*path',
+    v1OrV1BetaGuard,
+    geminiPreAuthInterceptors,
     deps.tokenAuthMiddleware,
     deps.distributeMiddleware,
     runRelayHandler,

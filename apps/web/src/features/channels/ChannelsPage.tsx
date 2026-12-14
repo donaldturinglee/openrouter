@@ -13,7 +13,7 @@ import {
   Textarea,
   toast,
 } from '@gamecrafters/base-ui/react';
-import {useState, type FormEvent} from 'react';
+import {useMemo, useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
 import {
@@ -109,29 +109,337 @@ interface UpstreamDetectResult {
   auto_added_models: number;
 }
 
-const CHANNEL_TYPE_OPTIONS: ReadonlyArray<{value: number; label: string}> = [
-  {value: 1, label: 'OpenAI (1)'},
-  {value: 14, label: 'Anthropic Claude (14)'},
-  {value: 24, label: 'Google Gemini (24)'},
-  {value: 3, label: 'Azure OpenAI (3)'},
-  {value: 43, label: 'DeepSeek (43)'},
-  {value: 20, label: 'OpenRouter (20)'},
-  {value: 4, label: 'Ollama (4)'},
-  {value: 25, label: 'Moonshot / Kimi (25)'},
-  {value: 26, label: 'Zhipu GLM (26)'},
-  {value: 17, label: 'Aliyun DashScope (17)'},
-  {value: 40, label: 'SiliconFlow (40)'},
-  {value: 41, label: 'Vertex AI (41)'},
-  {value: 42, label: 'Mistral (42)'},
-  {value: 45, label: 'VolcEngine (45)'},
-  {value: 48, label: 'xAI Grok (48)'},
-  {value: 57, label: 'Codex OAuth (57)'},
-  {value: 58, label: 'Advanced Custom (58)'},
-  {value: 60, label: 'New API Upstream (60)'},
-  {value: 62, label: 'vLLM (62)'},
-  {value: 63, label: 'SGLang (63)'},
-  {value: 8, label: 'Custom OpenAI-Compatible (8)'},
+export interface ChannelTypeOption {
+  readonly value: number;
+  readonly label: string;
+  readonly defaultBaseUrl?: string;
+}
+
+export interface ChannelTypeGroup {
+  readonly groupKey: string;
+  readonly options: readonly ChannelTypeOption[];
+}
+
+/**
+ * Exact 51 text/sync channel types grouped by ecosystem (`ROADMAP.md:240,254-256`).
+ */
+const TEXT_CHANNEL_TYPE_GROUPS: readonly ChannelTypeGroup[] = [
+  {
+    groupKey: 'International Core',
+    options: [
+      {value: 1, label: 'OpenAI (1)', defaultBaseUrl: 'https://api.openai.com'},
+      {
+        value: 14,
+        label: 'Anthropic Claude (14)',
+        defaultBaseUrl: 'https://api.anthropic.com',
+      },
+      {
+        value: 24,
+        label: 'Google Gemini (24)',
+        defaultBaseUrl: 'https://generativelanguage.googleapis.com',
+      },
+      {value: 48, label: 'xAI Grok (48)', defaultBaseUrl: 'https://api.x.ai'},
+      {
+        value: 42,
+        label: 'Mistral (42)',
+        defaultBaseUrl: 'https://api.mistral.ai',
+      },
+      {
+        value: 34,
+        label: 'Cohere (34)',
+        defaultBaseUrl: 'https://api.cohere.ai',
+      },
+      {value: 38, label: 'Jina (38)', defaultBaseUrl: 'https://api.jina.ai'},
+      {
+        value: 27,
+        label: 'Perplexity (27)',
+        defaultBaseUrl: 'https://api.perplexity.ai',
+      },
+      {
+        value: 39,
+        label: 'Cloudflare Workers AI (39)',
+        defaultBaseUrl: 'https://api.cloudflare.com',
+      },
+      {
+        value: 56,
+        label: 'Replicate (56)',
+        defaultBaseUrl: 'https://api.replicate.com',
+      },
+      {value: 11, label: 'Google PaLM (11)'},
+      {
+        value: 20,
+        label: 'OpenRouter (20)',
+        defaultBaseUrl: 'https://openrouter.ai/api',
+      },
+    ],
+  },
+  {
+    groupKey: 'Cloud & Subscription',
+    options: [
+      {value: 3, label: 'Azure OpenAI (3)'},
+      {value: 33, label: 'AWS Bedrock (33)'},
+      {value: 41, label: 'Google Vertex AI (41)'},
+      {
+        value: 57,
+        label: 'ChatGPT Subscription / Codex (57)',
+        defaultBaseUrl: 'https://chatgpt.com',
+      },
+    ],
+  },
+  {
+    groupKey: 'Major Chinese Providers',
+    options: [
+      {
+        value: 43,
+        label: 'DeepSeek (43)',
+        defaultBaseUrl: 'https://api.deepseek.com',
+      },
+      {
+        value: 25,
+        label: 'Moonshot / Kimi (25)',
+        defaultBaseUrl: 'https://api.moonshot.cn',
+      },
+      {
+        value: 45,
+        label: 'VolcEngine / Ark (45)',
+        defaultBaseUrl: 'https://ark.cn-beijing.volces.com',
+      },
+      {
+        value: 26,
+        label: 'Zhipu GLM v4 (26)',
+        defaultBaseUrl: 'https://open.bigmodel.cn',
+      },
+      {
+        value: 16,
+        label: 'Zhipu GLM v3 (16)',
+        defaultBaseUrl: 'https://open.bigmodel.cn',
+      },
+      {
+        value: 17,
+        label: 'Aliyun DashScope (17)',
+        defaultBaseUrl: 'https://dashscope.aliyuncs.com',
+      },
+      {
+        value: 35,
+        label: 'MiniMax (35)',
+        defaultBaseUrl: 'https://api.minimax.chat',
+      },
+      {
+        value: 15,
+        label: 'Baidu Wenxin (15)',
+        defaultBaseUrl: 'https://aip.baidubce.com',
+      },
+      {
+        value: 46,
+        label: 'Baidu Qianfan V2 (46)',
+        defaultBaseUrl: 'https://qianfan.baidubce.com',
+      },
+      {
+        value: 23,
+        label: 'Tencent Hunyuan (23)',
+        defaultBaseUrl: 'https://hunyuan.tencentcloudapi.com',
+      },
+      {
+        value: 40,
+        label: 'SiliconFlow (40)',
+        defaultBaseUrl: 'https://api.siliconflow.cn',
+      },
+      {value: 18, label: 'Xunfei Spark (18)'},
+      {value: 37, label: 'Dify (37)', defaultBaseUrl: 'https://api.dify.ai'},
+      {value: 49, label: 'Coze (49)', defaultBaseUrl: 'https://api.coze.cn'},
+      {
+        value: 51,
+        label: 'Jimeng (51)',
+        defaultBaseUrl: 'https://visual.volcengineapi.com',
+      },
+      {value: 19, label: '360 AI (19)', defaultBaseUrl: 'https://api.360.cn'},
+      {
+        value: 31,
+        label: 'LingYiWanWu (31)',
+        defaultBaseUrl: 'https://api.lingyiwanwu.com',
+      },
+      {value: 44, label: 'MokaAI (44)', defaultBaseUrl: 'https://api.moka.ai'},
+      {
+        value: 53,
+        label: 'Submodel (53)',
+        defaultBaseUrl: 'https://llm.submodel.ai',
+      },
+    ],
+  },
+  {
+    groupKey: 'Local Engines & Meta Gateways',
+    options: [
+      {
+        value: 4,
+        label: 'Ollama (4)',
+        defaultBaseUrl: 'http://localhost:11434',
+      },
+      {value: 62, label: 'vLLM (62)', defaultBaseUrl: 'http://localhost:8000'},
+      {
+        value: 63,
+        label: 'SGLang (63)',
+        defaultBaseUrl: 'http://localhost:30000',
+      },
+      {value: 47, label: 'Xinference (47)'},
+      {value: 58, label: 'Advanced Custom (58)'},
+      {value: 60, label: 'New API Upstream (60)'},
+      {value: 59, label: 'Sub2API (59)'},
+    ],
+  },
+  {
+    groupKey: 'Compatible & Legacy Proxies',
+    options: [
+      {value: 8, label: 'Custom OpenAI-Compatible (8)'},
+      {
+        value: 6,
+        label: 'OpenAI Max (6)',
+        defaultBaseUrl: 'https://api.openaimax.com',
+      },
+      {
+        value: 7,
+        label: 'OhMyGPT (7)',
+        defaultBaseUrl: 'https://api.ohmygpt.com',
+      },
+      {
+        value: 9,
+        label: 'AILS (9)',
+        defaultBaseUrl: 'https://api.caipacity.com',
+      },
+      {
+        value: 10,
+        label: 'AIProxy (10)',
+        defaultBaseUrl: 'https://api.aiproxy.io',
+      },
+      {
+        value: 12,
+        label: 'API2GPT (12)',
+        defaultBaseUrl: 'https://api.api2gpt.com',
+      },
+      {
+        value: 13,
+        label: 'AIGC2D (13)',
+        defaultBaseUrl: 'https://api.aigc2d.com',
+      },
+      {
+        value: 21,
+        label: 'AIProxyLibrary (21)',
+        defaultBaseUrl: 'https://api.aiproxy.io',
+      },
+      {
+        value: 22,
+        label: 'FastGPT (22)',
+        defaultBaseUrl: 'https://fastgpt.run/api/openapi',
+      },
+    ],
+  },
 ];
+
+/** Flat list of all 51 text channel types. */
+const CHANNEL_TYPE_OPTIONS: readonly ChannelTypeOption[] =
+  TEXT_CHANNEL_TYPE_GROUPS.flatMap((group) => group.options);
+
+const CODING_PLAN_BASES_BY_TYPE: Readonly<Record<number, readonly string[]>> = {
+  25: ['kimi-coding-plan'],
+  26: ['glm-coding-plan', 'glm-coding-plan-international'],
+  45: ['doubao-coding-plan'],
+};
+
+const PARAM_OVERRIDE_TEMPLATE = JSON.stringify(
+  {
+    operations: [
+      {
+        path: 'temperature',
+        mode: 'set',
+        value: 0.7,
+        keep_origin: true,
+        conditions: [{path: 'model', mode: 'prefix', value: 'gpt-'}],
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+const HEADER_OVERRIDE_TEMPLATE = JSON.stringify(
+  {
+    're:^x-client-': '*',
+    'x-custom-upstream-auth': 'Bearer {api_key}',
+  },
+  null,
+  2,
+);
+
+const ADVANCED_CUSTOM_TEMPLATE = JSON.stringify(
+  {
+    advanced_routes: [
+      {
+        incoming_path: '/v1/chat/completions',
+        upstream_path: '/v1/chat/completions',
+        converter: 'none',
+        models: [],
+        pass_through_body_enabled: false,
+        auth: {
+          mode: 'header',
+          header_name: 'Authorization',
+          value_template: 'Bearer {api_key}',
+        },
+      },
+    ],
+  },
+  null,
+  2,
+);
+
+function parseJsonObjectSafe(raw: string): Record<string, unknown> {
+  if (!raw || raw.trim() === '') {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return {...(parsed as Record<string, unknown>)};
+    }
+  } catch {
+    // Ignore malformed JSON
+  }
+  return {};
+}
+
+function validateOptionalJsonObjectText(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return 'Must be a JSON object';
+    }
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : 'Invalid JSON';
+  }
+}
+
+function ToggleSwitch(props: {
+  'aria-label'?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <Switch
+      checked={props.checked}
+      disabled={props.disabled}
+      onCheckedChange={props.onCheckedChange}
+    >
+      <Switch.Control>
+        <Switch.Thumb />
+      </Switch.Control>
+      <Switch.HiddenInput aria-label={props['aria-label']} />
+    </Switch>
+  );
+}
 
 function renderChannelStatus(status: number, t: (k: string) => string) {
   if (status === 1) {
@@ -184,6 +492,7 @@ export function ChannelsPage() {
   const [editingChannel, setEditingChannel] = useState<ChannelItem | null>(
     null,
   );
+  const [providerSearchQuery, setProviderSearchQuery] = useState('');
   const [formAddMode, setFormAddMode] = useState<
     'single' | 'multi_to_single' | 'batch'
   >('single');
@@ -206,6 +515,50 @@ export function ChannelsPage() {
   const [formHeaderOverride, setFormHeaderOverride] = useState('');
   const [formOther, setFormOther] = useState('');
   const [formRemark, setFormRemark] = useState('');
+
+  // Phase 5 `ChannelSettings` (`channels.setting`)
+  const [formPassThroughBody, setFormPassThroughBody] = useState(false);
+  const [formSystemPrompt, setFormSystemPrompt] = useState('');
+  const [formSystemPromptOverride, setFormSystemPromptOverride] =
+    useState(false);
+  const [formForceFormat, setFormForceFormat] = useState(false);
+  const [formThinkingToContent, setFormThinkingToContent] = useState(false);
+  const [formHttpProtocol, setFormHttpProtocol] = useState<
+    '' | 'auto' | 'http1'
+  >('auto');
+  const [formHttp2Shards, setFormHttp2Shards] = useState('1');
+  const [formTlsInsecureSkipVerify, setFormTlsInsecureSkipVerify] =
+    useState(false);
+  const [formProxyUrl, setFormProxyUrl] = useState('');
+
+  // Phase 5 `ChannelOtherSettings` (`channels.settings`)
+  const [formToolLossPolicy, setFormToolLossPolicy] = useState<
+    '' | 'allow' | 'safe' | 'strict'
+  >('');
+  const [formDisableStore, setFormDisableStore] = useState(false);
+  const [formAllowServiceTier, setFormAllowServiceTier] = useState(false);
+  const [formAllowInferenceGeo, setFormAllowInferenceGeo] = useState(false);
+  const [formAllowSpeed, setFormAllowSpeed] = useState(false);
+  const [formAllowSafetyIdentifier, setFormAllowSafetyIdentifier] =
+    useState(false);
+  const [formAllowIncludeObfuscation, setFormAllowIncludeObfuscation] =
+    useState(false);
+  const [formAwsBedrockMode, setFormAwsBedrockMode] = useState<
+    'invoke_model' | 'mantle'
+  >('invoke_model');
+  const [formAwsKeyType, setFormAwsKeyType] = useState<'ak_sk' | 'api_key'>(
+    'ak_sk',
+  );
+  const [formVertexKeyType, setFormVertexKeyType] = useState<
+    'json' | 'api_key'
+  >('json');
+  const [formVertexApiVersion, setFormVertexApiVersion] = useState<
+    'v1' | 'v1beta1'
+  >('v1');
+  const [formClaudeBetaQuery, setFormClaudeBetaQuery] = useState(false);
+  const [formOllamaOpenAiChat, setFormOllamaOpenAiChat] = useState(false);
+  const [formAdvancedCustomJson, setFormAdvancedCustomJson] = useState('');
+
   const [formUpstreamCheckEnabled, setFormUpstreamCheckEnabled] =
     useState(false);
   const [formUpstreamAutoAdd, setFormUpstreamAutoAdd] = useState(false);
@@ -230,6 +583,12 @@ export function ChannelsPage() {
   const [tagPriority, setTagPriority] = useState('');
   const [tagWeight, setTagWeight] = useState('');
   const [tagModels, setTagModels] = useState('');
+
+  // Phase 5 Operational Quick-Action Dialog (Ollama, Codex, vLLM, SGLang)
+  const [opsChannel, setOpsChannel] = useState<ChannelItem | null>(null);
+  const [opsOutput, setOpsOutput] = useState('');
+  const [ollamaModelName, setOllamaModelName] = useState('llama3.3');
+  const [isOpsBusy, setIsOpsBusy] = useState(false);
 
   const isSearchEndpoint =
     tableState.keyword !== '' || tableState.filters.model !== '';
@@ -306,6 +665,59 @@ export function ChannelsPage() {
     },
   );
 
+  const filteredTypeGroups = useMemo(() => {
+    const q = providerSearchQuery.trim().toLowerCase();
+    if (!q) {
+      return TEXT_CHANNEL_TYPE_GROUPS;
+    }
+    return TEXT_CHANNEL_TYPE_GROUPS.map((grp) => ({
+      groupKey: grp.groupKey,
+      options: grp.options.filter(
+        (opt) =>
+          opt.label.toLowerCase().includes(q) ||
+          String(opt.value) === q ||
+          (opt.defaultBaseUrl?.toLowerCase().includes(q) ?? false) ||
+          opt.value === formType,
+      ),
+    })).filter((grp) => grp.options.length > 0);
+  }, [providerSearchQuery, formType]);
+
+  const resolveDefaultBaseUrlForType = (typeId: number): string => {
+    const fromServer = defaultBaseUrls?.[String(typeId)];
+    if (fromServer) {
+      return fromServer;
+    }
+    const found = CHANNEL_TYPE_OPTIONS.find((o) => o.value === typeId);
+    return found?.defaultBaseUrl ?? '';
+  };
+
+  const resetPhase5FormFields = () => {
+    setProviderSearchQuery('');
+    setFormPassThroughBody(false);
+    setFormSystemPrompt('');
+    setFormSystemPromptOverride(false);
+    setFormForceFormat(false);
+    setFormThinkingToContent(false);
+    setFormHttpProtocol('auto');
+    setFormHttp2Shards('1');
+    setFormTlsInsecureSkipVerify(false);
+    setFormProxyUrl('');
+    setFormToolLossPolicy('');
+    setFormDisableStore(false);
+    setFormAllowServiceTier(false);
+    setFormAllowInferenceGeo(false);
+    setFormAllowSpeed(false);
+    setFormAllowSafetyIdentifier(false);
+    setFormAllowIncludeObfuscation(false);
+    setFormAwsBedrockMode('invoke_model');
+    setFormAwsKeyType('ak_sk');
+    setFormVertexKeyType('json');
+    setFormVertexApiVersion('v1');
+    setFormClaudeBetaQuery(false);
+    setFormOllamaOpenAiChat(false);
+    setFormAdvancedCustomJson('');
+  };
+
   const openCreateDrawer = () => {
     setDrawerMode('create');
     setEditingChannel(null);
@@ -329,11 +741,13 @@ export function ChannelsPage() {
     setFormRemark('');
     setFormUpstreamCheckEnabled(false);
     setFormUpstreamAutoAdd(false);
+    resetPhase5FormFields();
   };
 
   const openEditDrawer = (ch: ChannelItem) => {
     setDrawerMode('edit');
     setEditingChannel(ch);
+    setProviderSearchQuery('');
     setFormType(ch.type);
     setFormName(ch.name);
     setFormBaseUrl(ch.base_url);
@@ -353,27 +767,168 @@ export function ChannelsPage() {
     setFormMultiKeyMode(
       ch.channel_info?.multi_key_mode === 'polling' ? 'polling' : 'random',
     );
-    try {
-      const parsed = ch.settings
-        ? (JSON.parse(ch.settings) as Record<string, unknown>)
-        : {};
-      setFormUpstreamCheckEnabled(
-        Boolean(parsed.upstream_model_update_check_enabled),
-      );
-      setFormUpstreamAutoAdd(Boolean(parsed.upstream_model_update_auto_add));
-    } catch {
-      setFormUpstreamCheckEnabled(false);
-      setFormUpstreamAutoAdd(false);
-    }
+
+    const parsedSetting = parseJsonObjectSafe(ch.setting);
+    setFormPassThroughBody(Boolean(parsedSetting.pass_through_body_enabled));
+    setFormSystemPrompt(
+      typeof parsedSetting.system_prompt === 'string'
+        ? parsedSetting.system_prompt
+        : '',
+    );
+    setFormSystemPromptOverride(Boolean(parsedSetting.system_prompt_override));
+    setFormForceFormat(Boolean(parsedSetting.force_format));
+    setFormThinkingToContent(Boolean(parsedSetting.thinking_to_content));
+    setFormHttpProtocol(
+      parsedSetting.http_protocol === 'http1' ? 'http1' : 'auto',
+    );
+    setFormHttp2Shards(
+      typeof parsedSetting.http2_connection_shards === 'number'
+        ? String(parsedSetting.http2_connection_shards)
+        : '1',
+    );
+    setFormTlsInsecureSkipVerify(
+      Boolean(parsedSetting.tls_insecure_skip_verify),
+    );
+    setFormProxyUrl(
+      typeof parsedSetting.proxy === 'string' ? parsedSetting.proxy : '',
+    );
+
+    const parsedOther = parseJsonObjectSafe(ch.settings);
+    setFormUpstreamCheckEnabled(
+      Boolean(parsedOther.upstream_model_update_check_enabled),
+    );
+    setFormUpstreamAutoAdd(Boolean(parsedOther.upstream_model_update_auto_add));
+    const rawPolicy = String(parsedOther.tool_loss_policy ?? '');
+    setFormToolLossPolicy(
+      rawPolicy === 'allow' || rawPolicy === 'safe' || rawPolicy === 'strict'
+        ? rawPolicy
+        : '',
+    );
+    setFormDisableStore(Boolean(parsedOther.disable_store));
+    setFormAllowServiceTier(Boolean(parsedOther.allow_service_tier));
+    setFormAllowInferenceGeo(Boolean(parsedOther.allow_inference_geo));
+    setFormAllowSpeed(Boolean(parsedOther.allow_speed));
+    setFormAllowSafetyIdentifier(Boolean(parsedOther.allow_safety_identifier));
+    setFormAllowIncludeObfuscation(
+      Boolean(parsedOther.allow_include_obfuscation),
+    );
+    setFormAwsBedrockMode(
+      parsedOther.aws_bedrock_mode === 'mantle' ? 'mantle' : 'invoke_model',
+    );
+    setFormAwsKeyType(
+      parsedOther.aws_key_type === 'api_key' ? 'api_key' : 'ak_sk',
+    );
+    setFormVertexKeyType(
+      parsedOther.vertex_key_type === 'api_key' ? 'api_key' : 'json',
+    );
+    setFormVertexApiVersion(
+      parsedOther.vertex_api_version === 'v1beta1' ? 'v1beta1' : 'v1',
+    );
+    setFormClaudeBetaQuery(Boolean(parsedOther.claude_beta_query));
+    setFormOllamaOpenAiChat(Boolean(parsedOther.ollama_openai_chat));
+    setFormAdvancedCustomJson(
+      parsedOther.advanced_custom
+        ? JSON.stringify(parsedOther.advanced_custom, null, 2)
+        : '',
+    );
   };
+
+  const paramOverrideError = validateOptionalJsonObjectText(formParamOverride);
+  const headerOverrideError =
+    validateOptionalJsonObjectText(formHeaderOverride);
+  const advancedCustomError = validateOptionalJsonObjectText(
+    formAdvancedCustomJson,
+  );
 
   const handleSaveChannel = async (e: FormEvent) => {
     e.preventDefault();
+    if (paramOverrideError) {
+      toast.error(`ParamOverride: ${paramOverrideError}`);
+      return;
+    }
+    if (headerOverrideError) {
+      toast.error(`HeaderOverride: ${headerOverrideError}`);
+      return;
+    }
+    if (advancedCustomError) {
+      toast.error(`AdvancedCustom: ${advancedCustomError}`);
+      return;
+    }
+
+    const baseSetting = editingChannel
+      ? parseJsonObjectSafe(editingChannel.setting)
+      : {};
+    const shardsInt =
+      formHttpProtocol === 'http1'
+        ? 1
+        : Math.min(8, Math.max(1, Math.trunc(Number(formHttp2Shards) || 1)));
+    const nextSetting: Record<string, unknown> = {
+      ...baseSetting,
+      pass_through_body_enabled: formPassThroughBody,
+      system_prompt: formSystemPrompt,
+      system_prompt_override: formSystemPromptOverride,
+      force_format: formForceFormat,
+      thinking_to_content: formThinkingToContent,
+      http_protocol: formHttpProtocol || 'auto',
+      http2_connection_shards: shardsInt,
+      tls_insecure_skip_verify: formTlsInsecureSkipVerify,
+      proxy: formProxyUrl.trim(),
+    };
+
+    const baseOther = editingChannel
+      ? parseJsonObjectSafe(editingChannel.settings)
+      : {};
+    const nextOtherSettings: Record<string, unknown> = {
+      ...baseOther,
+      upstream_model_update_check_enabled: formUpstreamCheckEnabled,
+      upstream_model_update_auto_add: formUpstreamAutoAdd,
+      disable_store: formDisableStore,
+      allow_service_tier: formAllowServiceTier,
+      allow_inference_geo: formAllowInferenceGeo,
+      allow_speed: formAllowSpeed,
+      allow_safety_identifier: formAllowSafetyIdentifier,
+      allow_include_obfuscation: formAllowIncludeObfuscation,
+    };
+    if (formToolLossPolicy) {
+      nextOtherSettings.tool_loss_policy = formToolLossPolicy;
+    } else {
+      delete nextOtherSettings.tool_loss_policy;
+    }
+    if (formType === 33) {
+      nextOtherSettings.aws_bedrock_mode = formAwsBedrockMode;
+      nextOtherSettings.aws_key_type = formAwsKeyType;
+    }
+    if (formType === 41) {
+      nextOtherSettings.vertex_key_type = formVertexKeyType;
+      nextOtherSettings.vertex_api_version = formVertexApiVersion;
+    }
+    if (formType === 14) {
+      nextOtherSettings.claude_beta_query = formClaudeBetaQuery;
+    }
+    if (formType === 4) {
+      nextOtherSettings.ollama_openai_chat = formOllamaOpenAiChat;
+    }
+    if (
+      (formType === 58 || formType === 62 || formType === 63) &&
+      formAdvancedCustomJson.trim() !== ''
+    ) {
+      nextOtherSettings.advanced_custom = JSON.parse(
+        formAdvancedCustomJson.trim(),
+      ) as Record<string, unknown>;
+    }
+
+    const allowEmptyCreateKey =
+      formType === 4 || formType === 58 || formType === 62 || formType === 63;
+
     const channelPayload = {
       type: formType,
       name: formName.trim() || `Channel-${formType}`,
       base_url: formBaseUrl.trim(),
-      ...(formKey.trim() !== '' ? {key: formKey} : {}),
+      ...(formKey.trim() !== ''
+        ? {key: formKey}
+        : drawerMode === 'create' && allowEmptyCreateKey
+          ? {key: ''}
+          : {}),
       group: formGroup.trim() || 'default',
       models: formModels.trim(),
       test_model: formTestModel.trim(),
@@ -386,10 +941,8 @@ export function ChannelsPage() {
       header_override: formHeaderOverride.trim(),
       other: formOther.trim(),
       remark: formRemark.trim(),
-      settings: JSON.stringify({
-        upstream_model_update_check_enabled: formUpstreamCheckEnabled,
-        upstream_model_update_auto_add: formUpstreamAutoAdd,
-      }),
+      setting: JSON.stringify(nextSetting),
+      settings: JSON.stringify(nextOtherSettings),
     };
 
     setIsSaving(true);
@@ -750,6 +1303,160 @@ export function ChannelsPage() {
     }
   };
 
+  // Phase 5 Quick Operational Handlers (Ollama, Codex, vLLM, SGLang)
+  const openChannelOpsDialog = async (ch: ChannelItem) => {
+    setOpsChannel(ch);
+    setOpsOutput('');
+    if (ch.type === 62 || ch.type === 63) {
+      setIsOpsBusy(true);
+      try {
+        const endpoint =
+          ch.type === 62
+            ? `/api/channel/${ch.id}/vllm/status`
+            : `/api/channel/${ch.id}/sglang/status`;
+        const res = await api.get<ApiEnvelope<Record<string, unknown>>>(
+          endpoint,
+          {disableDuplicate: true, skipErrorHandler: true},
+        );
+        setOpsOutput(
+          JSON.stringify(requireServerSuccess(res.data).data ?? {}, null, 2),
+        );
+      } catch (err) {
+        handleServerError(err);
+      } finally {
+        setIsOpsBusy(false);
+      }
+    }
+  };
+
+  const handleOllamaVersion = async () => {
+    if (!opsChannel) {
+      return;
+    }
+    setIsOpsBusy(true);
+    try {
+      const res = await api.get<ApiEnvelope<Record<string, unknown>>>(
+        `/api/channel/ollama/version/${opsChannel.id}`,
+        {disableDuplicate: true, skipErrorHandler: true},
+      );
+      setOpsOutput(
+        JSON.stringify(requireServerSuccess(res.data).data ?? {}, null, 2),
+      );
+    } catch (err) {
+      handleServerError(err);
+    } finally {
+      setIsOpsBusy(false);
+    }
+  };
+
+  const handleOllamaPull = async () => {
+    if (!opsChannel || !ollamaModelName.trim()) {
+      return;
+    }
+    setIsOpsBusy(true);
+    try {
+      const res = await api.post<ApiEnvelope<Record<string, unknown>>>(
+        '/api/channel/ollama/pull',
+        {id: opsChannel.id, model: ollamaModelName.trim()},
+        {skipErrorHandler: true},
+      );
+      setOpsOutput(
+        JSON.stringify(requireServerSuccess(res.data).data ?? {}, null, 2),
+      );
+      toast.success(t('Update successful'));
+    } catch (err) {
+      handleServerError(err);
+    } finally {
+      setIsOpsBusy(false);
+    }
+  };
+
+  const handleOllamaDelete = async () => {
+    if (!opsChannel || !ollamaModelName.trim()) {
+      return;
+    }
+    setIsOpsBusy(true);
+    try {
+      const res = await api.post<ApiEnvelope<Record<string, unknown>>>(
+        '/api/channel/ollama/delete',
+        {id: opsChannel.id, model: ollamaModelName.trim()},
+        {skipErrorHandler: true},
+      );
+      setOpsOutput(
+        JSON.stringify(requireServerSuccess(res.data).data ?? {}, null, 2),
+      );
+      toast.success(t('Update successful'));
+    } catch (err) {
+      handleServerError(err);
+    } finally {
+      setIsOpsBusy(false);
+    }
+  };
+
+  const handleCodexRefresh = async () => {
+    if (!opsChannel) {
+      return;
+    }
+    setIsOpsBusy(true);
+    try {
+      const res = await api.post<ApiEnvelope<Record<string, unknown>>>(
+        `/api/channel/${opsChannel.id}/codex/refresh`,
+        {},
+        {skipErrorHandler: true},
+      );
+      setOpsOutput(
+        JSON.stringify(requireServerSuccess(res.data).data ?? {}, null, 2),
+      );
+      toast.success(t('Update successful'));
+    } catch (err) {
+      handleServerError(err);
+    } finally {
+      setIsOpsBusy(false);
+    }
+  };
+
+  const handleCodexUsage = async () => {
+    if (!opsChannel) {
+      return;
+    }
+    setIsOpsBusy(true);
+    try {
+      const res = await api.get<ApiEnvelope<Record<string, unknown>>>(
+        `/api/channel/${opsChannel.id}/codex/usage`,
+        {disableDuplicate: true, skipErrorHandler: true},
+      );
+      setOpsOutput(
+        JSON.stringify(requireServerSuccess(res.data).data ?? {}, null, 2),
+      );
+    } catch (err) {
+      handleServerError(err);
+    } finally {
+      setIsOpsBusy(false);
+    }
+  };
+
+  const handleCodexReset = async () => {
+    if (!opsChannel) {
+      return;
+    }
+    setIsOpsBusy(true);
+    try {
+      const res = await api.post<ApiEnvelope<Record<string, unknown>>>(
+        `/api/channel/${opsChannel.id}/codex/usage/reset`,
+        {},
+        {skipErrorHandler: true},
+      );
+      setOpsOutput(
+        JSON.stringify(requireServerSuccess(res.data).data ?? {}, null, 2),
+      );
+      toast.success(t('Update successful'));
+    } catch (err) {
+      handleServerError(err);
+    } finally {
+      setIsOpsBusy(false);
+    }
+  };
+
   const items = channelsData?.items ?? [];
 
   const columns: UrlDataTableColumn<ChannelItem>[] = [
@@ -857,6 +1564,8 @@ export function ChannelsPage() {
     setModelDraft(null);
   };
 
+  const codingPlanBases = CODING_PLAN_BASES_BY_TYPE[formType] ?? [];
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -948,10 +1657,17 @@ export function ChannelsPage() {
               onChange={(e) => tableState.setFilter('type', e.target.value)}
             >
               <NativeSelect.Option value="">{t('All')}</NativeSelect.Option>
-              {CHANNEL_TYPE_OPTIONS.map((opt) => (
-                <NativeSelect.Option key={opt.value} value={String(opt.value)}>
-                  {opt.label}
-                </NativeSelect.Option>
+              {TEXT_CHANNEL_TYPE_GROUPS.map((group) => (
+                <optgroup key={group.groupKey} label={t(group.groupKey)}>
+                  {group.options.map((opt) => (
+                    <NativeSelect.Option
+                      key={opt.value}
+                      value={String(opt.value)}
+                    >
+                      {opt.label}
+                    </NativeSelect.Option>
+                  ))}
+                </optgroup>
               ))}
             </NativeSelect>
           </FormControl>
@@ -1027,6 +1743,46 @@ export function ChannelsPage() {
             >
               {t('Test')}
             </Button>
+            {row.type === 4 && (
+              <Button
+                type="button"
+                size="small"
+                variant="default"
+                onClick={() => void openChannelOpsDialog(row)}
+              >
+                {t('Ollama Ops')}
+              </Button>
+            )}
+            {row.type === 57 && (
+              <Button
+                type="button"
+                size="small"
+                variant="default"
+                onClick={() => void openChannelOpsDialog(row)}
+              >
+                {t('Codex Ops')}
+              </Button>
+            )}
+            {row.type === 62 && (
+              <Button
+                type="button"
+                size="small"
+                variant="default"
+                onClick={() => void openChannelOpsDialog(row)}
+              >
+                {t('vLLM Status')}
+              </Button>
+            )}
+            {row.type === 63 && (
+              <Button
+                type="button"
+                size="small"
+                variant="default"
+                onClick={() => void openChannelOpsDialog(row)}
+              >
+                {t('SGLang Status')}
+              </Button>
+            )}
             <Button
               type="button"
               size="small"
@@ -1148,25 +1904,46 @@ export function ChannelsPage() {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <FormControl>
                   <FormControl.Label>{t('Provider Type')}</FormControl.Label>
-                  <NativeSelect
-                    value={String(formType)}
-                    onChange={(e) => setFormType(Number(e.target.value))}
-                    block
-                  >
-                    {CHANNEL_TYPE_OPTIONS.map((opt) => (
-                      <NativeSelect.Option
-                        key={opt.value}
-                        value={String(opt.value)}
-                      >
-                        {opt.label}
-                      </NativeSelect.Option>
-                    ))}
-                  </NativeSelect>
+                  <div className="space-y-1.5">
+                    <TextInput
+                      aria-label={t('Search provider types...')}
+                      value={providerSearchQuery}
+                      onChange={(e) => setProviderSearchQuery(e.target.value)}
+                      placeholder={t('Search provider types...')}
+                      block
+                    />
+                    <NativeSelect
+                      aria-label="ChannelProviderTypeSelect"
+                      value={String(formType)}
+                      onChange={(e) => {
+                        const nextType = Number(e.target.value);
+                        setFormType(nextType);
+                      }}
+                      block
+                    >
+                      {filteredTypeGroups.map((group) => (
+                        <optgroup
+                          key={group.groupKey}
+                          label={t(group.groupKey)}
+                        >
+                          {group.options.map((opt) => (
+                            <NativeSelect.Option
+                              key={opt.value}
+                              value={String(opt.value)}
+                            >
+                              {opt.label}
+                            </NativeSelect.Option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </NativeSelect>
+                  </div>
                 </FormControl>
 
                 <FormControl required>
                   <FormControl.Label>{t('Channel Name')}</FormControl.Label>
                   <TextInput
+                    aria-label="ChannelNameInput"
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
                     placeholder="OpenAI Primary"
@@ -1178,26 +1955,55 @@ export function ChannelsPage() {
               <FormControl>
                 <FormControl.Label>{t('Base URL')}</FormControl.Label>
                 <TextInput
+                  aria-label="ChannelBaseUrlInput"
                   value={formBaseUrl}
                   onChange={(e) => setFormBaseUrl(e.target.value)}
                   placeholder={
-                    defaultBaseUrls?.[String(formType)] ||
+                    resolveDefaultBaseUrlForType(formType) ||
                     'https://api.openai.com'
                   }
                   block
                 />
+                {codingPlanBases.length > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {codingPlanBases.map((presetBase) => (
+                      <Button
+                        key={presetBase}
+                        type="button"
+                        size="small"
+                        variant="invisible"
+                        onClick={() => setFormBaseUrl(presetBase)}
+                      >
+                        {presetBase}
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </FormControl>
 
-              <FormControl required={drawerMode === 'create'}>
+              <FormControl
+                required={
+                  drawerMode === 'create' &&
+                  formType !== 4 &&
+                  formType !== 58 &&
+                  formType !== 62 &&
+                  formType !== 63
+                }
+              >
                 <FormControl.Label>
                   {drawerMode === 'edit'
                     ? t('API Key(s) (leave blank to keep existing)')
                     : t('API Key(s) (one per line for multi-key/batch)')}
                 </FormControl.Label>
                 <Textarea
+                  aria-label="ChannelKeyInput"
                   value={formKey}
                   onChange={(e) => setFormKey(e.target.value)}
-                  placeholder="sk-..."
+                  placeholder={
+                    formType === 57
+                      ? '{"access_token":"...","refresh_token":"...","account_id":"..."}'
+                      : 'sk-...'
+                  }
                   rows={3}
                   block
                 />
@@ -1253,6 +2059,7 @@ export function ChannelsPage() {
                   </Button>
                 </div>
                 <Textarea
+                  aria-label="ChannelModelsInput"
                   value={formModels}
                   onChange={(e) => setFormModels(e.target.value)}
                   rows={2}
@@ -1311,44 +2118,433 @@ export function ChannelsPage() {
                     {t('Extra / Region / API Version')}
                   </FormControl.Label>
                   <TextInput
+                    aria-label="ChannelOtherInput"
                     value={formOther}
                     onChange={(e) => setFormOther(e.target.value)}
-                    placeholder="2024-10-21"
+                    placeholder={
+                      formType === 41
+                        ? '{"default":"global","claude-sonnet-4-5":"us-east5"}'
+                        : formType === 49
+                          ? 'bot_id'
+                          : '2024-10-21'
+                    }
                     block
                   />
                 </FormControl>
               </div>
 
+              {/* Provider-Specific Options (AWS Bedrock, Vertex AI, Anthropic, Ollama, AdvancedCustom/vLLM/SGLang) */}
+              {formType === 33 && (
+                <div className="grid grid-cols-1 gap-3 rounded border border-line p-3 sm:grid-cols-2">
+                  <FormControl>
+                    <FormControl.Label>AWS Bedrock Mode</FormControl.Label>
+                    <NativeSelect
+                      value={formAwsBedrockMode}
+                      onChange={(e) =>
+                        setFormAwsBedrockMode(
+                          e.target.value as 'invoke_model' | 'mantle',
+                        )
+                      }
+                      block
+                    >
+                      <NativeSelect.Option value="invoke_model">
+                        InvokeModel (Claude & Amazon Nova)
+                      </NativeSelect.Option>
+                      <NativeSelect.Option value="mantle">
+                        Mantle (OpenAI-Compatible)
+                      </NativeSelect.Option>
+                    </NativeSelect>
+                  </FormControl>
+                  <FormControl>
+                    <FormControl.Label>AWS Key Type</FormControl.Label>
+                    <NativeSelect
+                      value={formAwsKeyType}
+                      onChange={(e) =>
+                        setFormAwsKeyType(e.target.value as 'ak_sk' | 'api_key')
+                      }
+                      block
+                    >
+                      <NativeSelect.Option value="ak_sk">
+                        AK|SK|Region (SigV4)
+                      </NativeSelect.Option>
+                      <NativeSelect.Option value="api_key">
+                        APIKey|Region
+                      </NativeSelect.Option>
+                    </NativeSelect>
+                  </FormControl>
+                </div>
+              )}
+
+              {formType === 41 && (
+                <div className="grid grid-cols-1 gap-3 rounded border border-line p-3 sm:grid-cols-2">
+                  <FormControl>
+                    <FormControl.Label>Vertex Auth Mode</FormControl.Label>
+                    <NativeSelect
+                      value={formVertexKeyType}
+                      onChange={(e) =>
+                        setFormVertexKeyType(
+                          e.target.value as 'json' | 'api_key',
+                        )
+                      }
+                      block
+                    >
+                      <NativeSelect.Option value="json">
+                        GCP Service Account JSON
+                      </NativeSelect.Option>
+                      <NativeSelect.Option value="api_key">
+                        Express API Key
+                      </NativeSelect.Option>
+                    </NativeSelect>
+                  </FormControl>
+                  <FormControl>
+                    <FormControl.Label>Vertex API Version</FormControl.Label>
+                    <NativeSelect
+                      value={formVertexApiVersion}
+                      onChange={(e) =>
+                        setFormVertexApiVersion(
+                          e.target.value as 'v1' | 'v1beta1',
+                        )
+                      }
+                      block
+                    >
+                      <NativeSelect.Option value="v1">v1</NativeSelect.Option>
+                      <NativeSelect.Option value="v1beta1">
+                        v1beta1
+                      </NativeSelect.Option>
+                    </NativeSelect>
+                  </FormControl>
+                </div>
+              )}
+
+              {formType === 14 && (
+                <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+                  <Text size="small">Append ?beta=true on Claude Upstream</Text>
+                  <ToggleSwitch
+                    checked={formClaudeBetaQuery}
+                    onCheckedChange={setFormClaudeBetaQuery}
+                  />
+                </div>
+              )}
+
+              {formType === 4 && (
+                <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+                  <Text size="small">
+                    Use Ollama OpenAI-Compatible /v1/chat/completions
+                  </Text>
+                  <ToggleSwitch
+                    checked={formOllamaOpenAiChat}
+                    onCheckedChange={setFormOllamaOpenAiChat}
+                  />
+                </div>
+              )}
+
+              {(formType === 58 || formType === 62 || formType === 63) && (
+                <FormControl>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormControl.Label>
+                      {t('Advanced Custom Route Config JSON')}
+                    </FormControl.Label>
+                    <Button
+                      type="button"
+                      size="small"
+                      variant="invisible"
+                      onClick={() =>
+                        setFormAdvancedCustomJson(ADVANCED_CUSTOM_TEMPLATE)
+                      }
+                    >
+                      {t('Insert Template')}
+                    </Button>
+                  </div>
+                  <Textarea
+                    aria-label="AdvancedCustomConfigInput"
+                    value={formAdvancedCustomJson}
+                    onChange={(e) => setFormAdvancedCustomJson(e.target.value)}
+                    rows={4}
+                    block
+                  />
+                  {advancedCustomError && (
+                    <Text size="small" className="text-danger">
+                      {advancedCustomError}
+                    </Text>
+                  )}
+                </FormControl>
+              )}
+
+              {/* Declarative ParamOverride & HeaderOverride JSON Editors */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <FormControl>
-                  <FormControl.Label>
-                    {t('Parameter Override JSON')}
-                  </FormControl.Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormControl.Label>
+                      {t('Parameter Override JSON')}
+                    </FormControl.Label>
+                    <Button
+                      type="button"
+                      size="small"
+                      variant="invisible"
+                      onClick={() =>
+                        setFormParamOverride(PARAM_OVERRIDE_TEMPLATE)
+                      }
+                    >
+                      {t('Insert Template')}
+                    </Button>
+                  </div>
                   <Textarea
+                    aria-label="ParamOverrideInput"
                     value={formParamOverride}
                     onChange={(e) => setFormParamOverride(e.target.value)}
-                    rows={2}
+                    rows={3}
                     block
                   />
+                  {paramOverrideError && (
+                    <Text size="small" className="text-danger">
+                      {paramOverrideError}
+                    </Text>
+                  )}
                 </FormControl>
+
                 <FormControl>
-                  <FormControl.Label>
-                    {t('Header Override JSON')}
-                  </FormControl.Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormControl.Label>
+                      {t('Header Override JSON')}
+                    </FormControl.Label>
+                    <Button
+                      type="button"
+                      size="small"
+                      variant="invisible"
+                      onClick={() =>
+                        setFormHeaderOverride(HEADER_OVERRIDE_TEMPLATE)
+                      }
+                    >
+                      {t('Insert Template')}
+                    </Button>
+                  </div>
                   <Textarea
+                    aria-label="HeaderOverrideInput"
                     value={formHeaderOverride}
                     onChange={(e) => setFormHeaderOverride(e.target.value)}
+                    rows={3}
+                    block
+                  />
+                  {headerOverrideError && (
+                    <Text size="small" className="text-danger">
+                      {headerOverrideError}
+                    </Text>
+                  )}
+                </FormControl>
+              </div>
+
+              {/* Phase 5 Relay & Protocol Settings */}
+              <div className="space-y-3 rounded border border-line p-3">
+                <Text weight="medium" size="small">
+                  {t('Relay & Protocol Settings')}
+                </Text>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+                    <Text size="small">{t('Pass-Through Request Body')}</Text>
+                    <ToggleSwitch
+                      aria-label="PassThroughBodySwitch"
+                      checked={formPassThroughBody}
+                      onCheckedChange={setFormPassThroughBody}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+                    <Text size="small">
+                      {t('Force OpenAI Response Format')}
+                    </Text>
+                    <ToggleSwitch
+                      aria-label="ForceFormatSwitch"
+                      checked={formForceFormat}
+                      onCheckedChange={setFormForceFormat}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+                    <Text size="small">{t('Thinking to <think> Content')}</Text>
+                    <ToggleSwitch
+                      aria-label="ThinkingToContentSwitch"
+                      checked={formThinkingToContent}
+                      onCheckedChange={setFormThinkingToContent}
+                    />
+                  </div>
+                  <FormControl>
+                    <FormControl.Label>
+                      {t('Tool Loss Policy')}
+                    </FormControl.Label>
+                    <NativeSelect
+                      aria-label="ToolLossPolicySelect"
+                      value={formToolLossPolicy}
+                      onChange={(e) =>
+                        setFormToolLossPolicy(
+                          e.target.value as '' | 'allow' | 'safe' | 'strict',
+                        )
+                      }
+                      block
+                    >
+                      <NativeSelect.Option value="">
+                        Default (allow)
+                      </NativeSelect.Option>
+                      <NativeSelect.Option value="allow">
+                        allow
+                      </NativeSelect.Option>
+                      <NativeSelect.Option value="safe">
+                        safe (reject semantic loss)
+                      </NativeSelect.Option>
+                      <NativeSelect.Option value="strict">
+                        strict (reject any loss)
+                      </NativeSelect.Option>
+                    </NativeSelect>
+                  </FormControl>
+                </div>
+
+                <FormControl>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormControl.Label>{t('System Prompt')}</FormControl.Label>
+                    <div className="flex items-center gap-2">
+                      <Text size="small">{t('System Prompt Override')}</Text>
+                      <ToggleSwitch
+                        aria-label="SystemPromptOverrideSwitch"
+                        checked={formSystemPromptOverride}
+                        onCheckedChange={setFormSystemPromptOverride}
+                      />
+                    </div>
+                  </div>
+                  <Textarea
+                    aria-label="ChannelSystemPromptInput"
+                    value={formSystemPrompt}
+                    onChange={(e) => setFormSystemPrompt(e.target.value)}
                     rows={2}
                     block
                   />
                 </FormControl>
+              </div>
+
+              {/* Phase 5 HTTP Transport Settings */}
+              <div className="space-y-3 rounded border border-line p-3">
+                <Text weight="medium" size="small">
+                  {t('HTTP Transport Policy')}
+                </Text>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <FormControl>
+                    <FormControl.Label>{t('HTTP Protocol')}</FormControl.Label>
+                    <NativeSelect
+                      aria-label="HttpProtocolSelect"
+                      value={formHttpProtocol}
+                      onChange={(e) =>
+                        setFormHttpProtocol(
+                          e.target.value as '' | 'auto' | 'http1',
+                        )
+                      }
+                      block
+                    >
+                      <NativeSelect.Option value="auto">
+                        auto (HTTP/2 + HTTP/1.1)
+                      </NativeSelect.Option>
+                      <NativeSelect.Option value="http1">
+                        http1 (Force HTTP/1.1)
+                      </NativeSelect.Option>
+                    </NativeSelect>
+                  </FormControl>
+                  <FormControl>
+                    <FormControl.Label>
+                      {t('HTTP/2 Connection Shards (1-8)')}
+                    </FormControl.Label>
+                    <TextInput
+                      aria-label="Http2ConnectionShardsInput"
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={
+                        formHttpProtocol === 'http1' ? '1' : formHttp2Shards
+                      }
+                      disabled={formHttpProtocol === 'http1'}
+                      onChange={(e) => setFormHttp2Shards(e.target.value)}
+                      block
+                    />
+                  </FormControl>
+                  <FormControl>
+                    <FormControl.Label>
+                      {t('Channel Proxy URL')}
+                    </FormControl.Label>
+                    <TextInput
+                      aria-label="ChannelProxyUrlInput"
+                      value={formProxyUrl}
+                      onChange={(e) => setFormProxyUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:7890"
+                      block
+                    />
+                  </FormControl>
+                </div>
+                <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+                  <Text size="small">
+                    {t('Skip TLS Certificate Verification')}
+                  </Text>
+                  <ToggleSwitch
+                    aria-label="TlsInsecureSkipVerifySwitch"
+                    checked={formTlsInsecureSkipVerify}
+                    onCheckedChange={setFormTlsInsecureSkipVerify}
+                  />
+                </div>
+              </div>
+
+              {/* Privacy & Disabled Field Overrides */}
+              <div className="space-y-2 rounded border border-line p-3">
+                <Text weight="medium" size="small">
+                  {t('Privacy & Disabled Field Overrides')}
+                </Text>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-1.5">
+                    <Text size="small">
+                      {t('Disable Store (strip store field)')}
+                    </Text>
+                    <ToggleSwitch
+                      checked={formDisableStore}
+                      onCheckedChange={setFormDisableStore}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-1.5">
+                    <Text size="small">{t('Allow service_tier')}</Text>
+                    <ToggleSwitch
+                      checked={formAllowServiceTier}
+                      onCheckedChange={setFormAllowServiceTier}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-1.5">
+                    <Text size="small">{t('Allow inference_geo')}</Text>
+                    <ToggleSwitch
+                      checked={formAllowInferenceGeo}
+                      onCheckedChange={setFormAllowInferenceGeo}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-1.5">
+                    <Text size="small">{t('Allow speed')}</Text>
+                    <ToggleSwitch
+                      checked={formAllowSpeed}
+                      onCheckedChange={setFormAllowSpeed}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-1.5">
+                    <Text size="small">{t('Allow safety_identifier')}</Text>
+                    <ToggleSwitch
+                      checked={formAllowSafetyIdentifier}
+                      onCheckedChange={setFormAllowSafetyIdentifier}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-line px-3 py-1.5">
+                    <Text size="small">
+                      {t('Allow stream_options.include_obfuscation')}
+                    </Text>
+                    <ToggleSwitch
+                      checked={formAllowIncludeObfuscation}
+                      onCheckedChange={setFormAllowIncludeObfuscation}
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
                 <Text size="small">
                   {t('Enable Upstream Model Update Detection')}
                 </Text>
-                <Switch
+                <ToggleSwitch
                   checked={formUpstreamCheckEnabled}
                   onCheckedChange={setFormUpstreamCheckEnabled}
                 />
@@ -1359,7 +2555,7 @@ export function ChannelsPage() {
                   <Text size="small">
                     {t('Automatically Add Newly Discovered Upstream Models')}
                   </Text>
-                  <Switch
+                  <ToggleSwitch
                     checked={formUpstreamAutoAdd}
                     onCheckedChange={setFormUpstreamAutoAdd}
                   />
@@ -1394,6 +2590,104 @@ export function ChannelsPage() {
             </Button>
           </Drawer.Footer>
         </Drawer>
+      )}
+
+      {/* Phase 5 Operational Dialog (Ollama / Codex / vLLM / SGLang) */}
+      {opsChannel && (
+        <Dialog
+          title={`#${opsChannel.id} ${opsChannel.name}`}
+          onClose={() => {
+            setOpsChannel(null);
+            setOpsOutput('');
+          }}
+        >
+          <div className="space-y-3">
+            {opsChannel.type === 4 && (
+              <div className="space-y-3">
+                <FormControl>
+                  <FormControl.Label>{t('Model')}</FormControl.Label>
+                  <TextInput
+                    aria-label="OllamaModelNameInput"
+                    value={ollamaModelName}
+                    onChange={(e) => setOllamaModelName(e.target.value)}
+                    placeholder="llama3.3"
+                    block
+                  />
+                </FormControl>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="default"
+                    disabled={isOpsBusy}
+                    onClick={() => void handleOllamaVersion()}
+                  >
+                    {t('Check Version')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="primary"
+                    disabled={isOpsBusy}
+                    onClick={() => void handleOllamaPull()}
+                  >
+                    {t('Pull Model')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="small"
+                    variant="danger"
+                    disabled={isOpsBusy}
+                    onClick={() => void handleOllamaDelete()}
+                  >
+                    {t('Delete Model')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {opsChannel.type === 57 && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="small"
+                  variant="primary"
+                  disabled={isOpsBusy}
+                  onClick={() => void handleCodexRefresh()}
+                >
+                  {t('Refresh OAuth')}
+                </Button>
+                <Button
+                  type="button"
+                  size="small"
+                  variant="default"
+                  disabled={isOpsBusy}
+                  onClick={() => void handleCodexUsage()}
+                >
+                  {t('Fetch Usage')}
+                </Button>
+                <Button
+                  type="button"
+                  size="small"
+                  variant="default"
+                  disabled={isOpsBusy}
+                  onClick={() => void handleCodexReset()}
+                >
+                  {t('Reset Rate Limits')}
+                </Button>
+              </div>
+            )}
+
+            {opsOutput && (
+              <pre
+                className="max-h-64 overflow-auto rounded bg-canvas p-3 font-mono text-xs text-ink"
+                data-testid="channel-ops-output"
+              >
+                {opsOutput}
+              </pre>
+            )}
+          </div>
+        </Dialog>
       )}
 
       {/* Multi-Key Management Dialog */}

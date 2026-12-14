@@ -100,6 +100,7 @@ import {createChannelRouter} from './services/channel_service/transport/http/cha
 import {createMetadataRouter} from './services/channel_service/transport/http/metadata_controller.js';
 import {createRelayModelsRouter} from './services/channel_service/transport/http/relay_models_controller.js';
 import {LogService} from './services/relay_service/service/log_service.js';
+import type {RequestPluginHooks} from './services/relay_service/service/http_transport.js';
 import {RelayService} from './services/relay_service/service/relay_service.js';
 import {createLogRouter} from './services/relay_service/transport/http/log_controller.js';
 import {createRelayRouter} from './services/relay_service/transport/http/relay_controller.js';
@@ -144,6 +145,7 @@ export interface AppDependencies {
   writeLogLine?: (line: string) => void;
   extraRelayRouter?: Router;
   subscriptionHooks?: SubscriptionProviderHooks;
+  requestPluginHooks?: RequestPluginHooks;
 }
 
 /** Constructed Express application alongside its active-connection tracker and disposable resources. */
@@ -349,6 +351,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     quotaStore,
     notificationService,
     subscriptionHooks: deps.subscriptionHooks,
+    requestPluginHooks: deps.requestPluginHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
     onLog: deps.writeLogLine,
@@ -584,6 +587,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       db,
       optionCenter,
       tokenAuthDeps,
+      predictLongRunningHook: deps.requestPluginHooks?.predictLongRunning,
     }),
   );
   if (deps.extraRelayRouter) {
@@ -596,6 +600,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       tokenAuthMiddleware,
       distributeMiddleware,
       resolveActor,
+      requestPluginHooks: deps.requestPluginHooks,
     }),
   );
   relayGroupRouter.use((req, res) => {

@@ -1,3 +1,11 @@
+import {
+  parseClaudeModelSuffix,
+  parseDeepSeekV4ThinkingSuffix,
+  parseGeminiModelSuffix,
+  parseModelModifiers,
+  parseOpenAIReasoningEffortFromModelSuffix,
+} from '@openrouter/relaykit';
+
 import type {CompletionRatioMetaEntry} from '../../../api/vo/option_response.js';
 
 const USD_TO_RMB = 7.3;
@@ -465,13 +473,18 @@ export function baseModelName(rawName: string): string {
   if (!trimmed) {
     return '';
   }
-  const atIndex = trimmed.indexOf('@');
-  const withoutModifiers = atIndex > 0 ? trimmed.slice(0, atIndex) : trimmed;
+  const withoutModifiers = parseModelModifiers(trimmed).base;
 
   // Preserve explicit family names whose `-thinking` or `-max` is part of the canonical model ID.
   if (
     withoutModifiers === 'kimi-k2-thinking' ||
-    withoutModifiers.endsWith('-codex-max')
+    withoutModifiers === 'moonshotai/kimi-k2-thinking' ||
+    withoutModifiers.endsWith('-codex-max') ||
+    withoutModifiers === 'qwen-max' ||
+    withoutModifiers === 'qwen3-max' ||
+    withoutModifiers === 'qwen-image-edit-max' ||
+    withoutModifiers === 'stable-diffusion-3-medium' ||
+    withoutModifiers === 'yi-medium'
   ) {
     return withoutModifiers;
   }
@@ -483,21 +496,30 @@ export function baseModelName(rawName: string): string {
     return withoutModifiers;
   }
 
-  for (const suffix of [
-    '-nothinking',
-    '-thinking',
-    '-minimal',
-    '-medium',
-    '-high',
-    '-low',
-    '-none',
-  ]) {
-    if (
-      withoutModifiers.endsWith(suffix) &&
-      withoutModifiers.length > suffix.length
-    ) {
-      return withoutModifiers.slice(0, -suffix.length);
-    }
+  const claudeParsed = parseClaudeModelSuffix(withoutModifiers, true);
+  if (claudeParsed.found) {
+    return claudeParsed.base;
+  }
+  const geminiParsed = parseGeminiModelSuffix(withoutModifiers, true);
+  if (geminiParsed.found) {
+    return geminiParsed.base;
+  }
+  const oaiParsed = parseOpenAIReasoningEffortFromModelSuffix(
+    withoutModifiers,
+    (m) => m.endsWith('-codex-max'),
+  );
+  if (oaiParsed.effort !== '') {
+    return oaiParsed.baseModel;
+  }
+  const dsParsed = parseDeepSeekV4ThinkingSuffix(withoutModifiers);
+  if (dsParsed.found) {
+    return dsParsed.baseModel;
+  }
+  if (withoutModifiers.endsWith('-nothinking')) {
+    return withoutModifiers.slice(0, -'-nothinking'.length);
+  }
+  if (withoutModifiers.endsWith('-thinking')) {
+    return withoutModifiers.slice(0, -'-thinking'.length);
   }
   return withoutModifiers;
 }

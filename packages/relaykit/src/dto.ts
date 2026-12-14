@@ -3,37 +3,48 @@ import {
   FILE_TYPE_FILE,
   FILE_TYPE_IMAGE,
   FILE_TYPE_VIDEO,
+  RELAY_FORMAT_EMBEDDING,
+  RELAY_FORMAT_OPENAI,
+  RELAY_FORMAT_OPENAI_AUDIO,
+  RELAY_FORMAT_RERANK,
   TOKEN_TYPE_TEXT_NUMBER,
   TOKEN_TYPE_TOKENIZER,
+  tagRelayFormat,
   type FileMeta,
   type FileType,
   type OpenAIErrorPayload,
   type TokenCountMeta,
 } from './types.js';
 
-/** Reasoning conversion state tracked across protocol conversions (`new-api/relaykit/dto`). */
+/** Reasoning conversion state tracked across protocol conversions (`new-api/relaykit/dto/reasoning_state.go`). */
 export interface ReasoningConversionState {
+  mode?: string;
   effort?: string;
   budgetTokens?: number;
+  includeThoughts?: boolean;
   enabled?: boolean;
   exclude?: boolean;
 }
 
+/** OpenAI `stream_options` configuration. */
 export interface StreamOptions {
   include_usage?: boolean;
   include_obfuscation?: boolean;
 }
 
+/** OpenAI `response_format` configuration. */
 export interface ResponseFormat {
   type: string;
   json_schema?: unknown;
 }
 
+/** OpenAI Chat `web_search_options` configuration. */
 export interface WebSearchOptions {
   search_context_size?: 'low' | 'medium' | 'high' | '';
   user_location?: unknown;
 }
 
+/** Function definition or call inside OpenAI `tools` / `tool_calls`. */
 export interface FunctionRequest {
   description?: string;
   name: string;
@@ -42,6 +53,7 @@ export interface FunctionRequest {
   strict?: boolean;
 }
 
+/** Tool declaration or replayed tool call in OpenAI Chat requests. */
 export interface ToolCallRequest {
   id?: string;
   type: string;
@@ -50,6 +62,7 @@ export interface ToolCallRequest {
   [key: string]: unknown;
 }
 
+/** Function call payload inside OpenAI Chat responses and SSE deltas. */
 export interface FunctionResponse {
   description?: string;
   name?: string;
@@ -57,6 +70,7 @@ export interface FunctionResponse {
   arguments?: string;
 }
 
+/** Tool call item inside OpenAI Chat responses and SSE deltas. */
 export interface ToolCallResponse {
   index?: number;
   id?: string;
@@ -64,26 +78,31 @@ export interface ToolCallResponse {
   function?: FunctionResponse;
 }
 
+/** Image URL descriptor in OpenAI multimodal content parts. */
 export interface MediaImageUrl {
   url: string;
   detail?: string;
 }
 
+/** Inline base64 audio descriptor in OpenAI multimodal content parts. */
 export interface MediaInputAudio {
   data?: string;
   format?: string;
 }
 
+/** Inline file or file ID descriptor in OpenAI multimodal content parts. */
 export interface MediaFilePart {
   file_id?: string;
   filename?: string;
   file_data?: string;
 }
 
+/** Video URL descriptor in OpenAI multimodal content parts. */
 export interface MediaVideoUrl {
   url: string;
 }
 
+/** Single multimodal content part in an OpenAI `ChatMessage`. */
 export interface MediaContentPart {
   type: string;
   text?: string;
@@ -95,6 +114,7 @@ export interface MediaContentPart {
   [key: string]: unknown;
 }
 
+/** Single message in an OpenAI Chat `messages` array. */
 export interface ChatMessage {
   role: string;
   content?: string | MediaContentPart[] | null;
@@ -166,10 +186,20 @@ export interface GeneralOpenAIRequest {
   prediction?: unknown;
   usage?: unknown;
   web_search_options?: WebSearchOptions;
+  extra_body?: unknown;
   group?: string;
+  reasoningConversion?: ReasoningConversionState;
   [key: string]: unknown;
 }
 
+/** Tags a `GeneralOpenAIRequest` with `RELAY_FORMAT_OPENAI`. */
+export function createOpenAIChatRequest(
+  req: GeneralOpenAIRequest,
+): GeneralOpenAIRequest {
+  return tagRelayFormat(RELAY_FORMAT_OPENAI, req);
+}
+
+/** Standard OpenAI `/v1/embeddings` request DTO. */
 export interface EmbeddingRequest {
   model: string;
   input: unknown;
@@ -184,6 +214,14 @@ export interface EmbeddingRequest {
   [key: string]: unknown;
 }
 
+/** Tags an `EmbeddingRequest` with `RELAY_FORMAT_EMBEDDING`. */
+export function createEmbeddingRequest(
+  req: EmbeddingRequest,
+): EmbeddingRequest {
+  return tagRelayFormat(RELAY_FORMAT_EMBEDDING, req);
+}
+
+/** Standard `/v1/rerank` request DTO. */
 export interface RerankRequest {
   model: string;
   query: string;
@@ -195,6 +233,12 @@ export interface RerankRequest {
   [key: string]: unknown;
 }
 
+/** Tags a `RerankRequest` with `RELAY_FORMAT_RERANK`. */
+export function createRerankRequest(req: RerankRequest): RerankRequest {
+  return tagRelayFormat(RELAY_FORMAT_RERANK, req);
+}
+
+/** Standard `/v1/audio/speech` request DTO. */
 export interface AudioSpeechRequest {
   model: string;
   input: string;
@@ -204,17 +248,27 @@ export interface AudioSpeechRequest {
   [key: string]: unknown;
 }
 
+/** Tags an `AudioSpeechRequest` with `RELAY_FORMAT_OPENAI_AUDIO`. */
+export function createAudioSpeechRequest(
+  req: AudioSpeechRequest,
+): AudioSpeechRequest {
+  return tagRelayFormat(RELAY_FORMAT_OPENAI_AUDIO, req);
+}
+
+/** Per-modality cached token breakdown. */
 export interface CachedTokenDetails {
   text_tokens?: number;
   image_tokens?: number;
   audio_tokens?: number;
 }
 
+/** Non-Claude cache-write TTL breakdown (`30m` / `12h`). */
 export interface CacheWriteTokenDetails {
   ttl_30m_tokens?: number;
   ttl_12h_tokens?: number;
 }
 
+/** Detailed input/prompt token counters. */
 export interface InputTokenDetails {
   cached_tokens?: number;
   cached_tokens_details?: CachedTokenDetails;
@@ -227,6 +281,7 @@ export interface InputTokenDetails {
   cache_creation_input_tokens?: number;
 }
 
+/** Detailed output/completion token counters. */
 export interface OutputTokenDetails {
   text_tokens?: number;
   audio_tokens?: number;
@@ -234,13 +289,24 @@ export interface OutputTokenDetails {
   reasoning_tokens?: number;
 }
 
+/**
+ * Lossless provider usage snapshot (`new-api/relaykit/dto/billing_usage.go:BillingUsage`),
+ * preserving dialect semantics (`source` + `semantic`) and raw provider usage across 2-hop conversions.
+ */
 export interface BillingUsage {
+  source?: string;
+  semantic?: string;
+  estimated?: boolean;
   prompt_tokens?: number;
   completion_tokens?: number;
   cached_tokens?: number;
   cache_write_tokens?: number;
+  claude_usage?: Record<string, unknown>;
+  gemini_usage?: Record<string, unknown>;
+  openai_usage?: Record<string, unknown>;
 }
 
+/** Unified token usage record across all protocols (`dto.Usage`). */
 export interface Usage {
   prompt_tokens: number;
   completion_tokens: number;
@@ -260,6 +326,7 @@ export interface Usage {
   cost?: unknown;
 }
 
+/** Single choice in an OpenAI Chat / Completions response. */
 export interface OpenAITextResponseChoice {
   index: number;
   message?: ChatMessage;
@@ -268,6 +335,7 @@ export interface OpenAITextResponseChoice {
   logprobs?: unknown;
 }
 
+/** Non-streaming OpenAI `/v1/chat/completions` or `/v1/completions` response DTO. */
 export interface OpenAITextResponse {
   id: string;
   model: string;
@@ -280,6 +348,14 @@ export interface OpenAITextResponse {
   [key: string]: unknown;
 }
 
+/** Tags an `OpenAITextResponse` with `RELAY_FORMAT_OPENAI`. */
+export function createOpenAITextResponse(
+  resp: OpenAITextResponse,
+): OpenAITextResponse {
+  return tagRelayFormat(RELAY_FORMAT_OPENAI, resp);
+}
+
+/** Delta object inside an OpenAI Chat SSE chunk choice. */
 export interface ChatCompletionsStreamResponseChoiceDelta {
   content?: string;
   reasoning_content?: string;
@@ -289,6 +365,7 @@ export interface ChatCompletionsStreamResponseChoiceDelta {
   annotations?: unknown;
 }
 
+/** Choice object inside an OpenAI Chat SSE chunk. */
 export interface ChatCompletionsStreamResponseChoice {
   index: number;
   delta: ChatCompletionsStreamResponseChoiceDelta;
@@ -296,6 +373,7 @@ export interface ChatCompletionsStreamResponseChoice {
   finish_reason: string | null;
 }
 
+/** Streaming OpenAI `/v1/chat/completions` chunk DTO (`chat.completion.chunk`). */
 export interface ChatCompletionsStreamResponse {
   id: string;
   object: string;
@@ -306,6 +384,14 @@ export interface ChatCompletionsStreamResponse {
   usage?: Usage | null;
 }
 
+/** Tags a `ChatCompletionsStreamResponse` with `RELAY_FORMAT_OPENAI`. */
+export function createOpenAIStreamResponse(
+  chunk: ChatCompletionsStreamResponse,
+): ChatCompletionsStreamResponse {
+  return tagRelayFormat(RELAY_FORMAT_OPENAI, chunk);
+}
+
+/** Streaming OpenAI legacy `/v1/completions` chunk DTO. */
 export interface CompletionsStreamResponse {
   id?: string;
   object?: string;
@@ -319,6 +405,7 @@ export interface CompletionsStreamResponse {
   usage?: Usage | null;
 }
 
+/** Standard OpenAI `/v1/embeddings` response DTO. */
 export interface EmbeddingResponse {
   object: string;
   data: Array<{
@@ -330,12 +417,14 @@ export interface EmbeddingResponse {
   usage: Usage;
 }
 
+/** Single document score in a `/v1/rerank` response. */
 export interface RerankResponseResult {
   document?: unknown;
   index: number;
   relevance_score: number;
 }
 
+/** Standard `/v1/rerank` response DTO. */
 export interface RerankResponse {
   id?: string;
   model?: string;
@@ -431,6 +520,59 @@ export function mergeUsageNonZero(
     target.prompt_cache_hit_tokens = incoming.prompt_cache_hit_tokens;
   }
 
+  if (incoming.usage_semantic) {
+    target.usage_semantic = incoming.usage_semantic;
+  }
+  if (incoming.usage_source) {
+    target.usage_source = incoming.usage_source;
+  }
+  if (incoming.claude_cache_creation_5_m_tokens) {
+    target.claude_cache_creation_5_m_tokens =
+      incoming.claude_cache_creation_5_m_tokens;
+  }
+  if (incoming.claude_cache_creation_1_h_tokens) {
+    target.claude_cache_creation_1_h_tokens =
+      incoming.claude_cache_creation_1_h_tokens;
+  }
+  if (incoming.billing_usage) {
+    if (
+      target.billing_usage &&
+      target.billing_usage.source &&
+      incoming.billing_usage.source &&
+      target.billing_usage.source.toLowerCase() ===
+        incoming.billing_usage.source.toLowerCase() &&
+      (target.billing_usage.semantic ?? '').toLowerCase() ===
+        (incoming.billing_usage.semantic ?? '').toLowerCase()
+    ) {
+      target.billing_usage = {
+        ...target.billing_usage,
+        ...incoming.billing_usage,
+        prompt_tokens:
+          incoming.billing_usage.prompt_tokens ||
+          target.billing_usage.prompt_tokens,
+        completion_tokens:
+          incoming.billing_usage.completion_tokens ||
+          target.billing_usage.completion_tokens,
+        cached_tokens:
+          incoming.billing_usage.cached_tokens ||
+          target.billing_usage.cached_tokens,
+        cache_write_tokens:
+          incoming.billing_usage.cache_write_tokens ||
+          target.billing_usage.cache_write_tokens,
+        estimated: Boolean(
+          target.billing_usage.estimated || incoming.billing_usage.estimated,
+        ),
+      };
+    } else {
+      target.billing_usage = {
+        ...incoming.billing_usage,
+        estimated: Boolean(
+          target.billing_usage?.estimated || incoming.billing_usage.estimated,
+        ),
+      };
+    }
+  }
+
   const inDetails =
     incoming.prompt_tokens_details ?? incoming.input_tokens_details;
   if (inDetails) {
@@ -463,6 +605,12 @@ export function mergeUsageNonZero(
         ...inDetails.cached_tokens_details,
       };
     }
+    if (inDetails.cache_write_tokens_details) {
+      dst.cache_write_tokens_details = {
+        ...dst.cache_write_tokens_details,
+        ...inDetails.cache_write_tokens_details,
+      };
+    }
   }
 
   const outDetails =
@@ -491,19 +639,25 @@ export function mergeUsageNonZero(
   return target;
 }
 
-function isQwenThinkingBudgetModel(model: string): boolean {
-  const lower = model.toLowerCase();
-  return lower.includes('qwen') || lower.includes('qwq');
+/** Returns true when `model` supports Qwen `thinking_budget` (`IsQwenThinkingBudgetModel`). */
+export function isQwenThinkingBudgetModel(model: string): boolean {
+  const lower = model.trim().toLowerCase();
+  return (
+    lower.startsWith('qwen') ||
+    lower.startsWith('qwq') ||
+    lower.includes('/qwen') ||
+    lower.includes('/qwq')
+  );
 }
 
 /**
  * Serializes a request DTO to JSON while strictly preserving explicit `0`, `false`, `""`, and `null`
- * scalar values and omitting only `undefined` keys (`openai_request_zero_value_test.go`).
+ * scalar values and omitting only `undefined` keys and internal `reasoningConversion` (`openai_request_zero_value_test.go`).
  */
 export function serializeOpenAIRequest(req: GeneralOpenAIRequest): string {
   const clone: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(req)) {
-    if (value === undefined) {
+    if (value === undefined || key === 'reasoningConversion') {
       continue;
     }
     if (key === 'thinking_budget' && !isQwenThinkingBudgetModel(req.model)) {
@@ -514,7 +668,8 @@ export function serializeOpenAIRequest(req: GeneralOpenAIRequest): string {
   return JSON.stringify(clone);
 }
 
-function parseDataUrlOrUrl(rawUrl: string): {
+/** Parses a `data:` URI or remote URL into a `FileSource` descriptor. */
+export function parseDataUrlOrUrl(rawUrl: string): {
   url?: string;
   base64Data?: string;
   mimeType?: string;
@@ -535,7 +690,8 @@ function parseDataUrlOrUrl(rawUrl: string): {
   return {url: rawUrl};
 }
 
-function detectFileTypeFromMime(mimeType: string | undefined): FileType {
+/** Infers a `FileType` from a MIME type prefix. */
+export function detectFileTypeFromMime(mimeType: string | undefined): FileType {
   if (!mimeType) {
     return '';
   }
@@ -642,11 +798,19 @@ export function extractOpenAITokenCountMeta(
       }
       if (Array.isArray(msg.tool_calls)) {
         for (const tc of msg.tool_calls) {
-          if (tc?.function?.name) {
-            texts.push(tc.function.name);
-          }
-          if (tc?.function?.arguments) {
-            texts.push(tc.function.arguments);
+          if (tc && 'custom' in tc && tc.custom !== undefined) {
+            texts.push(
+              typeof tc.custom === 'string'
+                ? tc.custom
+                : JSON.stringify(tc.custom),
+            );
+          } else {
+            if (tc?.function?.name) {
+              texts.push(tc.function.name);
+            }
+            if (tc?.function?.arguments) {
+              texts.push(tc.function.arguments);
+            }
           }
         }
       }
@@ -684,7 +848,13 @@ export function extractOpenAITokenCountMeta(
   const topToolsCount = Array.isArray(req.tools) ? req.tools.length : 0;
   if (Array.isArray(req.tools)) {
     for (const tool of req.tools) {
-      if (tool?.function) {
+      if (tool && tool.custom !== undefined) {
+        texts.push(
+          typeof tool.custom === 'string'
+            ? tool.custom
+            : JSON.stringify(tool.custom),
+        );
+      } else if (tool?.function) {
         if (tool.function.name) {
           texts.push(tool.function.name);
         }
@@ -800,11 +970,10 @@ export function extractRerankTokenCountMeta(
 export function extractAudioSpeechTokenCountMeta(
   req: AudioSpeechRequest,
 ): TokenCountMeta {
+  const isGptTts = req.model.includes('gpt');
   return {
     combineText: req.input ?? '',
-    tokenType: req.model.includes('gpt')
-      ? TOKEN_TYPE_TOKENIZER
-      : TOKEN_TYPE_TEXT_NUMBER,
+    tokenType: isGptTts ? TOKEN_TYPE_TOKENIZER : TOKEN_TYPE_TEXT_NUMBER,
     messagesCount: 0,
     nameCount: 0,
     toolsCount: 0,

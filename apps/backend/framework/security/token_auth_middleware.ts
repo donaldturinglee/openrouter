@@ -38,7 +38,7 @@ function tRequest(req: Request, key: string): string {
 export const SPECIFIC_CHANNEL_VERSION_HEADER =
   '701e3ae1dc3f7975556d354e0675168d004891c8';
 
-/** Writes an OpenAI-compatible JSON error response (`{ error: { message, type, param, code } }`). */
+/** Writes an OpenAI-compatible JSON error response (or Anthropic envelope on `/v1/messages*`). */
 export function sendOpenAiError(
   res: Response,
   statusCode: number,
@@ -46,6 +46,27 @@ export function sendOpenAiError(
   code = '',
   type = 'new_api_error',
 ): void {
+  const rawUrl = res.req?.originalUrl || res.req?.url || '';
+  const pathname = rawUrl.split('?')[0] || '';
+  if (pathname.startsWith('/v1/messages')) {
+    res.status(statusCode).json({
+      type: 'error',
+      error: {
+        type:
+          type && type !== 'new_api_error'
+            ? type
+            : statusCode === 401
+              ? 'authentication_error'
+              : statusCode === 403
+                ? 'permission_error'
+                : statusCode === 400
+                  ? 'invalid_request_error'
+                  : 'new_api_error',
+        message,
+      },
+    });
+    return;
+  }
   res.status(statusCode).json({
     error: {
       message,

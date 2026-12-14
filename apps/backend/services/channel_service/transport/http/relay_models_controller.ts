@@ -1,4 +1,4 @@
-import {Router, type Response} from 'express';
+import {Router, type Request, type Response} from 'express';
 
 import type {DatabaseClient} from '../../../../framework/database/postgresql.js';
 import {
@@ -49,18 +49,39 @@ export function createRelayModelsRouter(deps: {
   db: DatabaseClient;
   optionCenter: OptionCenter;
   tokenAuthDeps: TokenAuthMiddlewareDeps;
+  predictLongRunningHook?: (
+    req: Request,
+    res: Response,
+  ) => Promise<boolean> | boolean;
 }): Router {
   const router = Router();
   const tokenAuth = createTokenAuthMiddleware(deps.tokenAuthDeps);
 
-  // Short-circuit `/v1beta/*:countTokens` with 404 before auth (`relay-router.go:197-202`)
-  router.use((req, res, next) => {
-    const pathname = req.originalUrl.split('?')[0] || req.path;
-    if (pathname.startsWith('/v1beta/') && pathname.endsWith(':countTokens')) {
-      sendRelayNotFound(req, res);
-      return;
+  // Pre-auth `/v1beta/*` interceptors (`relay-router.go:197-210`):
+  // `:countTokens` returns 404 immediately; `:predictLongRunning` delegates to Phase 9 plugin dispatcher (404 until registered).
+  router.use(async (req, res, next) => {
+    try {
+      const pathname = (req.originalUrl || req.url).split('?')[0] || req.path;
+      if (pathname.startsWith('/v1beta/')) {
+        if (pathname.endsWith(':countTokens')) {
+          sendRelayNotFound(req, res);
+          return;
+        }
+        if (pathname.endsWith(':predictLongRunning')) {
+          if (deps.predictLongRunningHook) {
+            const handled = await deps.predictLongRunningHook(req, res);
+            if (handled || res.headersSent) {
+              return;
+            }
+          }
+          sendRelayNotFound(req, res);
+          return;
+        }
+      }
+      next();
+    } catch (err) {
+      next(err);
     }
-    next();
   });
 
   const loadAuthorizedModels = async (

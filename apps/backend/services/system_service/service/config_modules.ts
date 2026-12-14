@@ -426,6 +426,12 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
   },
   {
     module: 'global',
+    field: 'disable_store',
+    defaultValue: 'false',
+    validate: boolStringValidator,
+  },
+  {
+    module: 'global',
     field: 'thinking_model_blacklist',
     defaultValue: '["moonshotai/kimi-k2-thinking","kimi-k2-thinking"]',
     validate: jsonValidator(z.array(z.string())),

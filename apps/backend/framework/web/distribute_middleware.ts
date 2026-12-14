@@ -183,6 +183,16 @@ async function resolveModelRequest(
   if (pathname.startsWith('/v1/moderations') && model === '') {
     model = 'text-moderation-stable';
   }
+  if (
+    pathname.startsWith('/v1/engines/') &&
+    pathname.endsWith('/embeddings') &&
+    model === ''
+  ) {
+    const engineMatch = /^\/v1\/engines\/([^/]+)\/embeddings$/.exec(pathname);
+    if (engineMatch?.[1]) {
+      model = decodeURIComponent(engineMatch[1]);
+    }
+  }
   if (pathname.startsWith('/v1/tools/search')) {
     model = 'deepseek-search';
   } else if (pathname.startsWith('/v1/tools/fetch')) {

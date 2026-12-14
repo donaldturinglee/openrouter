@@ -115,6 +115,7 @@ export interface ChannelMeta {
   channelMultiKeyIndex: number;
   channelBaseUrl: string;
   apiVersion: string;
+  other: string;
   apiKey: string;
   organization: string;
   channelCreateTime: number;
@@ -189,6 +190,7 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
   isStream = false;
   shouldIncludeUsage = true;
   disablePing = false;
+  isClaudeBetaQuery = false;
 
   // Phase 4 two-phase billing, pricing, and saturation state
   finalPreConsumedQuota = 0;
@@ -232,6 +234,15 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
   requestConversionChain: RelayFormat[] = [];
   private options: ConvOptions = {};
   lastError: NewApiError | null = null;
+  runtimeHeadersOverride: Record<string, string> | null = null;
+  useRuntimeHeadersOverride = false;
+  requestPluginHeaders: Array<{
+    action: 'set' | 'remove';
+    name: string;
+    value?: string;
+  }> = [];
+  paramOverrideAudit: string[] = [];
+  passThroughUncheckedStages: string[] = [];
 
   constructor(init: {
     requestId: string;
@@ -306,6 +317,11 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
     this.isSystemPromptOverwritten = false;
     this.builtInToolCounts = {};
     this.options = {};
+    this.runtimeHeadersOverride = null;
+    this.useRuntimeHeadersOverride = false;
+    this.requestPluginHeaders = [];
+    this.paramOverrideAudit = [];
+    this.passThroughUncheckedStages = [];
 
     const meta: ChannelMeta = {
       channelType: selected.channelType,
@@ -314,7 +330,13 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
       channelIsMultiKey: selected.isMultiKey,
       channelMultiKeyIndex: selected.multiKeyIndex,
       channelBaseUrl: selected.baseUrl,
-      apiVersion: selected.apiVersion ?? '',
+      apiVersion:
+        selected.apiVersion ||
+        selected.region ||
+        selected.plugin ||
+        selected.other ||
+        '',
+      other: selected.other ?? '',
       apiKey: selected.apiKey,
       organization: selected.organization ?? '',
       channelCreateTime: selected.channelCreatedTime,
@@ -447,6 +469,14 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
     return this.reasoningConversion;
   }
 
+  setReasoningState(state: ReasoningConversionState | undefined): void {
+    this.reasoningConversion = state;
+  }
+
+  setConvOptions(opts: ConvOptions): void {
+    this.options = opts;
+  }
+
   getEstimatePromptTokens(): number {
     return this.estimatePromptTokens;
   }
@@ -475,7 +505,9 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
   }
 
   appendRequestConversion(format: RelayFormat): void {
-    this.requestConversionChain.push(format);
+    if (this.requestConversionChain.at(-1) !== format) {
+      this.requestConversionChain.push(format);
+    }
   }
 
   convOptions(): ConvOptions {
@@ -548,4 +580,14 @@ export interface ChannelAdaptor {
   ): Promise<DoResponseResult>;
   getModelList(): readonly string[];
   getChannelName(): string;
+  finalizeResponsesRequest?(info: RelayInfo, jsonBody: string): string;
+  outboundImageCount?(rawBody: string): number | undefined;
+  signUpstreamRequest?(params: {
+    req: Request;
+    info: RelayInfo;
+    method: string;
+    url: URL;
+    headers: Headers;
+    body: Uint8Array | string;
+  }): Promise<void> | void;
 }

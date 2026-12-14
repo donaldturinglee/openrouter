@@ -96,30 +96,83 @@ export function buildCachedChannelEntry(row: ChannelRow): CachedChannelEntry {
   };
 }
 
+function matchAdvPathPattern(routePath: string, reqPath: string): boolean {
+  if (routePath === reqPath) {
+    return true;
+  }
+  const matchSingle = (pattern: string, actual: string): boolean => {
+    if (!pattern.includes('{model}')) {
+      return pattern === actual;
+    }
+    const escaped = pattern
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace('\\{model\\}', '([^/:]+)');
+    return new RegExp(`^${escaped}$`).test(actual);
+  };
+  if (routePath.endsWith(':generateContent')) {
+    const streamVariant = `${routePath.slice(0, -':generateContent'.length)}:streamGenerateContent`;
+    if (
+      matchSingle(routePath, reqPath) ||
+      matchSingle(streamVariant, reqPath)
+    ) {
+      return true;
+    }
+  }
+  return matchSingle(routePath, reqPath);
+}
+
 function advancedCustomSupportsPath(
   config: AdvancedCustomConfigJson | undefined,
   requestPath: string,
 ): {supported: boolean; nativeResponses: boolean} {
-  if (!config || !config.routes) {
+  if (!config) {
     return {supported: false, nativeResponses: false};
   }
-  if (Array.isArray(config.routes)) {
-    for (const route of config.routes) {
-      if (route && route.enabled !== false && route.path === requestPath) {
+  const cleanPath = requestPath.split('?')[0] || requestPath;
+  const isNativeConv = (conv: unknown): boolean => {
+    const s = typeof conv === 'string' ? conv.trim() : '';
+    return s === '' || s === 'none';
+  };
+
+  const listCandidates = Array.isArray(config.advanced_routes)
+    ? config.advanced_routes
+    : Array.isArray(config.routes)
+      ? config.routes
+      : null;
+
+  if (listCandidates) {
+    for (const route of listCandidates) {
+      if (!route || route.enabled === false) {
+        continue;
+      }
+      const inPath = String(route.incoming_path ?? route.path ?? '').trim();
+      if (inPath && matchAdvPathPattern(inPath, cleanPath)) {
         return {
           supported: true,
-          nativeResponses: requestPath === '/v1/responses' && !route.converter,
+          nativeResponses:
+            cleanPath === '/v1/responses' && isNativeConv(route.converter),
         };
       }
     }
     return {supported: false, nativeResponses: false};
   }
-  const route = config.routes[requestPath];
-  if (route && route.enabled !== false) {
-    return {
-      supported: true,
-      nativeResponses: requestPath === '/v1/responses' && !route.converter,
-    };
+
+  if (config.routes && typeof config.routes === 'object') {
+    for (const [routeKey, route] of Object.entries(config.routes)) {
+      if (!route || route.enabled === false) {
+        continue;
+      }
+      const inPath = String(
+        route.incoming_path ?? route.path ?? routeKey,
+      ).trim();
+      if (inPath && matchAdvPathPattern(inPath, cleanPath)) {
+        return {
+          supported: true,
+          nativeResponses:
+            cleanPath === '/v1/responses' && isNativeConv(route.converter),
+        };
+      }
+    }
   }
   return {supported: false, nativeResponses: false};
 }

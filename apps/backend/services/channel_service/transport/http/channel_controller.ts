@@ -482,6 +482,192 @@ export function createChannelRouter(deps: {
     }
   });
 
+  // --- Phase 5 Ollama, Codex OAuth, vLLM, and SGLang Operational Endpoints (`GET`, `POST`, `DELETE` only) ---
+
+  router.post('/channel/ollama/pull', adminAuth, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {
+        id?: number;
+        channel_id?: number;
+        model?: string;
+        name?: string;
+      };
+      const id = Number(body.id ?? body.channel_id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const model = String(body.model ?? body.name ?? '');
+      const data = await deps.channelService.ollamaPullModel(id, model);
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/channel/ollama/pull/stream',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const body = (req.body ?? {}) as {
+          id?: number;
+          channel_id?: number;
+          model?: string;
+          name?: string;
+        };
+        const id = Number(body.id ?? body.channel_id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const model = String(body.model ?? body.name ?? '');
+        await deps.channelService.ollamaPullModelStream(id, model, res);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  const handleOllamaDelete: RequestHandler = async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as {
+        id?: number;
+        channel_id?: number;
+        model?: string;
+        name?: string;
+      };
+      const id = Number(body.id ?? body.channel_id ?? req.query.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const model = String(
+        body.model ??
+          body.name ??
+          (typeof req.query.model === 'string' ? req.query.model : ''),
+      );
+      const data = await deps.channelService.ollamaDeleteModel(id, model);
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  router.post('/channel/ollama/delete', adminAuth, handleOllamaDelete);
+  router.delete('/channel/ollama/delete', adminAuth, handleOllamaDelete);
+
+  router.get(
+    '/channel/ollama/version/:id',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const data = await deps.channelService.getOllamaVersion(id);
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/channel/:id/codex/refresh',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const data = await deps.channelService.refreshCodexChannelOAuth(id);
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get('/channel/:id/codex/usage', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const data = await deps.channelService.getCodexChannelUsage(id);
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    [
+      '/channel/:id/codex/usage/reset',
+      '/channel/:id/codex/usage/reset/consume',
+    ],
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const payload =
+          req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+            ? (req.body as Record<string, unknown>)
+            : undefined;
+        const data = await deps.channelService.resetCodexChannelUsage(
+          id,
+          payload,
+        );
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.get('/channel/:id/vllm/status', adminAuth, async (req, res, next) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new ResponseError({message: createMessage('Invalid channel ID')});
+      }
+      const data = await deps.channelService.getVllmChannelStatus(id);
+      sendApiSuccess(res, data);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get(
+    '/channel/:id/sglang/status',
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid channel ID'),
+          });
+        }
+        const data = await deps.channelService.getSglangChannelStatus(id);
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   router.get('/channel/:id', adminAuth, async (req, res, next) => {
     try {
       const id = Number(req.params.id);

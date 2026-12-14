@@ -14,6 +14,23 @@ export const MAX_EARLY_KEEPALIVE_MS = 120 * 60 * 1000;
 export const MAX_STREAM_PING_MS = 30 * 60 * 1000;
 
 const SSE_HEADERS_SET_SYMBOL = Symbol('openrouter.sseHeadersSet');
+const STREAM_WRITER_SYMBOL = Symbol('openrouter.streamWriter');
+
+function getOrCreateStreamWriter(res: Response): {
+  lock: AsyncWriteLock;
+  budget: StreamWriteBudget;
+} {
+  const carrier = res as Response & {
+    [STREAM_WRITER_SYMBOL]?: {lock: AsyncWriteLock; budget: StreamWriteBudget};
+  };
+  if (!carrier[STREAM_WRITER_SYMBOL]) {
+    carrier[STREAM_WRITER_SYMBOL] = {
+      lock: new AsyncWriteLock(),
+      budget: new StreamWriteBudget(),
+    };
+  }
+  return carrier[STREAM_WRITER_SYMBOL];
+}
 
 /**
  * Sliding per-write timeout budget (`30s + bytes / 8KiB/s`, `new-api/relay/helper/stream_scanner.go:StreamWriteBudget`).
@@ -139,23 +156,58 @@ export async function writeWithStreamBudget(
   });
 }
 
-/** Writes an OpenAI-formatted error frame + `[DONE]` when SSE headers were already sent (e.g. early keepalive). */
+/** Writes a raw SSE frame (`event: ...\ndata: ...\n\n` or `data: ...\n\n`) under the response's write lock and budget. */
+export async function writeSseLine(
+  res: Response,
+  rawSseText: string,
+): Promise<void> {
+  const writer = getOrCreateStreamWriter(res);
+  await writer.lock.runExclusive(async () => {
+    await writeWithStreamBudget(res, writer.budget, rawSseText);
+  });
+}
+
+/** Writes a protocol-formatted error frame when SSE headers were already sent (e.g. early keepalive). */
 export async function writeRelayStreamError(
   res: Response,
   errorPayload: Record<string, unknown>,
+  anthropicEnvelope = false,
 ): Promise<void> {
   if (res.writableEnded || res.destroyed) {
     return;
   }
   setEventStreamHeaders(res);
-  const budget = new StreamWriteBudget();
+  const writer = getOrCreateStreamWriter(res);
   try {
-    await writeWithStreamBudget(
-      res,
-      budget,
-      `data: ${JSON.stringify({error: errorPayload})}\n\n`,
-    );
-    await writeWithStreamBudget(res, budget, 'data: [DONE]\n\n');
+    await writer.lock.runExclusive(async () => {
+      if (anthropicEnvelope) {
+        const body = {
+          type: 'error',
+          error: {
+            type:
+              typeof errorPayload.type === 'string' && errorPayload.type !== ''
+                ? errorPayload.type
+                : 'new_api_error',
+            message:
+              typeof errorPayload.message === 'string'
+                ? errorPayload.message
+                : 'Stream error',
+          },
+        };
+        await writeWithStreamBudget(
+          res,
+          writer.budget,
+          `event: error\ndata: ${JSON.stringify(body)}\n\n`,
+        );
+      } else {
+        await writeWithStreamBudget(
+          res,
+          writer.budget,
+          `data: ${JSON.stringify({error: errorPayload})}\n\n`,
+        );
+        await writeWithStreamBudget(res, writer.budget, 'data: [DONE]\n\n');
+      }
+    });
   } catch {
     // Client already disconnected
   } finally {
@@ -172,14 +224,17 @@ export async function writeRelayStreamError(
 export class EarlyStreamKeepAlive {
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
-  private readonly writeLock = new AsyncWriteLock();
-  private readonly budget = new StreamWriteBudget();
+  private readonly writeLock: AsyncWriteLock;
+  private readonly budget: StreamWriteBudget;
   private readonly startedAtMs = Date.now();
 
   constructor(
     private readonly res: Response,
     pingIntervalSeconds: number,
   ) {
+    const writer = getOrCreateStreamWriter(res);
+    this.writeLock = writer.lock;
+    this.budget = writer.budget;
     const intervalMs =
       (pingIntervalSeconds > 0
         ? pingIntervalSeconds
@@ -252,6 +307,277 @@ export interface StreamScannerOptions {
   ) => Promise<void> | void;
 }
 
+export interface RawLineStreamScannerOptions {
+  readonly res: Response;
+  readonly upstreamBody: ReadableStream<Uint8Array> | null;
+  readonly info: RelayInfo;
+  readonly streamingTimeoutSeconds: number;
+  readonly maxBufferMb: number;
+  readonly pingEnabled: boolean;
+  readonly pingIntervalSeconds: number;
+  readonly abortAttempt: () => void;
+  readonly onLine: (line: string) => Promise<boolean> | boolean;
+}
+
+async function runRawLineStreamScanner(
+  opts: RawLineStreamScannerOptions,
+): Promise<{
+  status: StreamStatus;
+  writeSseFrame: (rawSseText: string) => Promise<void>;
+}> {
+  const {
+    res,
+    upstreamBody,
+    info,
+    streamingTimeoutSeconds,
+    maxBufferMb,
+    pingEnabled,
+    pingIntervalSeconds,
+    abortAttempt,
+    onLine,
+  } = opts;
+
+  const writer = getOrCreateStreamWriter(res);
+  const maxBufferBytes = Math.max(1, maxBufferMb) * 1024 * 1024;
+  const idleTimeoutMs =
+    streamingTimeoutSeconds > 0 ? streamingTimeoutSeconds * 1000 : 0;
+
+  const status: StreamStatus = {
+    endReason: StreamEndReason.None,
+    responseOutcome: '',
+    errors: [],
+  };
+
+  const writeSseFrame = async (rawSseText: string): Promise<void> => {
+    await writer.lock.runExclusive(async () => {
+      await writeWithStreamBudget(res, writer.budget, rawSseText);
+    });
+  };
+
+  const reader = upstreamBody?.getReader();
+  if (!reader) {
+    status.endReason = StreamEndReason.Eof;
+    status.responseOutcome = 'completed';
+    info.streamStatus = status;
+    return {status, writeSseFrame};
+  }
+
+  let handlerStoppedEarly = false;
+  let clientDisconnected = false;
+  let idleTimedOut = false;
+  let pingFailed = false;
+
+  let resolveAbortSignal!: () => void;
+  const abortWakeupPromise = new Promise<'aborted'>((resolve) => {
+    resolveAbortSignal = () => resolve('aborted');
+  });
+
+  const onClientClose = () => {
+    if (!res.writableEnded && !handlerStoppedEarly) {
+      clientDisconnected = true;
+      abortAttempt();
+      resolveAbortSignal();
+      void reader.cancel().catch(() => undefined);
+    }
+  };
+  const clientSocket = res.socket;
+  res.on('close', onClientClose);
+  clientSocket?.on('close', onClientClose);
+
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdleTimer = () => {
+    if (idleTimeoutMs <= 0) {
+      return;
+    }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+    }
+    idleTimer = setTimeout(() => {
+      idleTimedOut = true;
+      abortAttempt();
+      resolveAbortSignal();
+      void reader.cancel().catch(() => undefined);
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  const pingStartMs = Date.now();
+  if (pingEnabled && !info.disablePing && info.isStream) {
+    const intervalMs =
+      (pingIntervalSeconds > 0
+        ? pingIntervalSeconds
+        : DEFAULT_PING_INTERVAL_SECONDS) * 1000;
+    pingTimer = setInterval(() => {
+      if (
+        clientDisconnected ||
+        idleTimedOut ||
+        handlerStoppedEarly ||
+        res.writableEnded ||
+        Date.now() - pingStartMs > MAX_STREAM_PING_MS
+      ) {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        return;
+      }
+      void writer.lock.runExclusive(async () => {
+        if (res.writableEnded || res.destroyed) {
+          return;
+        }
+        try {
+          setEventStreamHeaders(res);
+          await writeWithStreamBudget(res, writer.budget, ': PING\n\n');
+        } catch (err) {
+          pingFailed = true;
+          status.endError = err instanceof Error ? err.message : String(err);
+          abortAttempt();
+          void reader.cancel().catch(() => undefined);
+        }
+      });
+    }, intervalMs);
+    pingTimer.unref?.();
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  let pendingText = '';
+  let pendingUtf8Bytes = 0;
+
+  const dispatchRawLine = async (rawLine: string): Promise<boolean> => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line.trim() !== '') {
+      info.receivedResponseCount += 1;
+    }
+    const keepGoing = await onLine(line);
+    if (!keepGoing) {
+      handlerStoppedEarly = true;
+      status.endReason = StreamEndReason.Done;
+      if (!status.responseOutcome) {
+        status.responseOutcome = 'completed';
+      }
+      return false;
+    }
+    return true;
+  };
+
+  resetIdleTimer();
+
+  try {
+    while (true) {
+      const readRace = await Promise.race([reader.read(), abortWakeupPromise]);
+      if (readRace === 'aborted') {
+        break;
+      }
+      const {done, value} = readRace;
+      resetIdleTimer();
+
+      if (done) {
+        pendingText += decoder.decode();
+        if (pendingText.length > 0) {
+          const keepGoing = await dispatchRawLine(pendingText);
+          pendingText = '';
+          pendingUtf8Bytes = 0;
+          if (!keepGoing) {
+            break;
+          }
+        }
+        if (status.endReason === StreamEndReason.None) {
+          status.endReason = StreamEndReason.Eof;
+          if (!status.responseOutcome) {
+            status.responseOutcome = 'completed';
+          }
+        }
+        break;
+      }
+
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+
+      pendingUtf8Bytes += value.byteLength;
+      if (pendingUtf8Bytes > maxBufferBytes) {
+        status.endReason = StreamEndReason.ScannerError;
+        status.responseOutcome = 'failed';
+        status.endError = `stream line exceeded ${maxBufferMb} MiB limit`;
+        abortAttempt();
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+
+      pendingText += decoder.decode(value, {stream: true});
+      let newlineIdx = pendingText.indexOf('\n');
+      let stopNow = false;
+      while (newlineIdx !== -1) {
+        const line = pendingText.slice(0, newlineIdx);
+        pendingText = pendingText.slice(newlineIdx + 1);
+        pendingUtf8Bytes = Buffer.byteLength(pendingText, 'utf8');
+        const keepGoing = await dispatchRawLine(line);
+        if (!keepGoing) {
+          stopNow = true;
+          break;
+        }
+        newlineIdx = pendingText.indexOf('\n');
+      }
+      if (stopNow) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+  } catch (err) {
+    if (idleTimedOut) {
+      status.endReason = StreamEndReason.Timeout;
+      status.responseOutcome = 'failed';
+      status.endError = `streaming timeout (${streamingTimeoutSeconds}s)`;
+    } else if (pingFailed) {
+      status.endReason = StreamEndReason.PingFail;
+      status.responseOutcome = 'failed';
+    } else if (clientDisconnected || res.destroyed || res.writableEnded) {
+      status.endReason = StreamEndReason.ClientGone;
+      status.responseOutcome = 'cancelled';
+    } else if (status.endReason === StreamEndReason.None) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      status.endError = errMsg;
+      status.errors.push(errMsg);
+      status.endReason = errMsg.startsWith('stream write timeout')
+        ? StreamEndReason.ClientGone
+        : StreamEndReason.ScannerError;
+      status.responseOutcome = 'failed';
+    }
+  } finally {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+    }
+    res.removeListener('close', onClientClose);
+    clientSocket?.removeListener('close', onClientClose);
+  }
+
+  if (idleTimedOut && status.endReason !== StreamEndReason.Done) {
+    status.endReason = StreamEndReason.Timeout;
+    status.responseOutcome = 'failed';
+  } else if (pingFailed && status.endReason !== StreamEndReason.Done) {
+    status.endReason = StreamEndReason.PingFail;
+    status.responseOutcome = 'failed';
+  } else if (clientDisconnected) {
+    if (
+      handlerStoppedEarly &&
+      status.responseOutcome === 'completed' &&
+      status.errors.length === 0
+    ) {
+      status.endReason = StreamEndReason.Done;
+    } else {
+      status.endReason = StreamEndReason.ClientGone;
+      status.responseOutcome = 'cancelled';
+    }
+  }
+
+  info.streamStatus = status;
+  return {status, writeSseFrame};
+}
+
 /**
  * Production-grade SSE `StreamScannerHandler` (`new-api/relay/helper/stream_scanner.go`):
  * - Scans arbitrarily long lines up to `maxBufferMb` (`128 MiB` default, never truncating valid large chunks)
@@ -261,11 +587,15 @@ export interface StreamScannerOptions {
  * - Records `FirstResponseTime` (TTFT) and exact `StreamStatus` end reason.
  */
 export async function runStreamScannerHandler(
-  opts: StreamScannerOptions,
+  opts: StreamScannerOptions | RawLineStreamScannerOptions,
 ): Promise<{
   status: StreamStatus;
   writeSseFrame: (rawSseText: string) => Promise<void>;
 }> {
+  if ('onLine' in opts) {
+    return runRawLineStreamScanner(opts);
+  }
+
   const {
     req: _req,
     res,
@@ -290,8 +620,9 @@ export async function runStreamScannerHandler(
   const idleTimeoutMs =
     streamingTimeoutSeconds > 0 ? streamingTimeoutSeconds * 1000 : 0;
 
-  const writeLock = new AsyncWriteLock();
-  const writeBudget = new StreamWriteBudget();
+  const writer = getOrCreateStreamWriter(res);
+  const writeLock = writer.lock;
+  const writeBudget = writer.budget;
 
   const status: StreamStatus = {
     endReason: StreamEndReason.None,

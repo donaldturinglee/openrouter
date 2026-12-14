@@ -1,20 +1,41 @@
 import type {Request, Response} from 'express';
 import {
+  ConversionLossError,
+  ERROR_CODE_API_NOT_IMPLEMENTED,
   ERROR_CODE_CHANNEL_MODEL_MAPPED_ERROR,
   ERROR_CODE_CHANNEL_NO_AVAILABLE_KEY,
   ERROR_CODE_COUNT_TOKEN_FAILED,
   ERROR_CODE_GET_CHANNEL_FAILED,
   ERROR_CODE_INVALID_REQUEST,
   NewApiError,
+  RELAY_FORMAT_CLAUDE,
   RELAY_FORMAT_EMBEDDING,
+  RELAY_FORMAT_GEMINI,
   RELAY_FORMAT_OPENAI,
+  RELAY_FORMAT_OPENAI_RESPONSES,
   RELAY_FORMAT_RERANK,
+  TOKEN_TYPE_TOKENIZER,
+  convertRequest,
+  createClaudeRequest,
+  createGeminiChatRequest,
+  createOpenAIResponsesRequest,
+  extractClaudeTokenCountMeta,
   extractEmbeddingTokenCountMeta,
+  extractGeminiTokenCountMeta,
+  extractOpenAIResponsesTokenCountMeta,
   extractOpenAITokenCountMeta,
   extractRerankTokenCountMeta,
+  extractResponsesCompactionTokenCountMeta,
+  isPlainRecord,
   serializeOpenAIRequest,
+  setMediaResolver,
+  type ClaudeRequest,
   type EmbeddingRequest,
+  type FileSource,
+  type GeminiChatRequest,
   type GeneralOpenAIRequest,
+  type OpenAIResponsesCompactionRequest,
+  type OpenAIResponsesRequest,
   type RelayFormat,
   type RerankRequest,
   type TokenCountMeta,
@@ -70,21 +91,41 @@ import {
   selectChannelForRequest,
   type ChannelAffinityResolver,
 } from '../../channel_service/service/channel_select_service.js';
+import {
+  buildRelayConvOptions,
+  isGlobalDisableStoreEnabled,
+  isGlobalPassThroughRequestEnabled,
+  shouldChatCompletionsUseResponses,
+} from '../../system_service/service/model_settings.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import type {TokenCacheManager} from '../../token_service/service/token_cache_service.js';
 import type {AuthCacheManager} from '../../user_service/service/auth_cache_service.js';
+import {
+  channelTypeToApiType,
+  getAdaptor,
+  supportsResponsesCompact,
+} from '../adaptors/api_type.js';
+import type {AdaptorRuntimeDeps} from '../adaptors/base_adaptor.js';
 import {
   RelayMode,
   path2RelayMode,
   type RelayModeValue,
 } from '../domain/relay_mode.js';
+import {
+  assertSameBillingFields,
+  isRequestPluginProtectedHeader,
+  type RequestPluginHooks,
+} from './http_transport.js';
 import type {LogService} from './log_service.js';
+import {applyReasoningModelSuffix} from './model_modifiers.js';
 import {
   EarlyStreamKeepAlive,
-  OpenAIAdaptor,
-  applyParamOverride,
   parseUpstreamRelayError,
 } from './openai_adaptor.js';
+import {
+  applyParamOverrideWithRelayInfo,
+  removeDisabledFields,
+} from './param_override.js';
 import {RelayInfo, type ChannelAdaptor} from './relay_info.js';
 import {
   decideRelayRetry,
@@ -109,33 +150,416 @@ export interface RelayServiceDeps {
   readonly quotaStore: QuotaAccountingStore;
   readonly notificationService?: UserNotificationService;
   readonly subscriptionHooks?: SubscriptionProviderHooks;
+  readonly requestPluginHooks?: RequestPluginHooks;
   readonly affinityResolver?: ChannelAffinityResolver;
   readonly fetchFn?: typeof fetch;
   readonly onLog?: (line: string) => void;
+}
+
+interface OutboundPipelineContext {
+  readonly optionCenter: OptionCenter;
+  readonly requestPluginHooks?: RequestPluginHooks;
 }
 
 interface ParsedProtocolPayload {
   readonly relayFormat: RelayFormat;
   readonly relayMode: RelayModeValue;
   readonly isStream: boolean;
+  readonly shouldIncludeUsage: boolean;
   readonly reasoningEffort: string;
+  readonly imageRequestCount: number;
   readonly tokenCountMeta: TokenCountMeta;
   readonly buildAttemptBody: (
     req: Request,
     adaptor: ChannelAdaptor,
     info: RelayInfo,
     rawBodyBytes: Buffer,
-  ) => Uint8Array | string;
+    ctx: OutboundPipelineContext,
+  ) => Promise<Uint8Array | string>;
 }
 
-function parseAndValidateProtocolPayload(
-  rawBytes: Buffer,
-  relayMode: RelayModeValue,
-  originModelName: string,
-): ParsedProtocolPayload {
+const EMPTY_TOKEN_COUNT_META: TokenCountMeta = {
+  combineText: '',
+  tokenType: TOKEN_TYPE_TOKENIZER,
+  messagesCount: 0,
+  nameCount: 0,
+  toolsCount: 0,
+  maxTokens: 0,
+  files: [],
+};
+
+function sniffMimeTypeFromBytes(bytes: Uint8Array): string {
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46
+  ) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46
+  ) {
+    return 'application/pdf';
+  }
+  return 'application/octet-stream';
+}
+
+function decodeDataUrlString(input: string): {
+  mimeType: string;
+  base64Data: string;
+} {
+  if (input.startsWith('data:')) {
+    const commaIdx = input.indexOf(',');
+    if (commaIdx !== -1) {
+      const header = input.slice(5, commaIdx);
+      const semiIdx = header.indexOf(';');
+      const mimeType =
+        (semiIdx === -1 ? header : header.slice(0, semiIdx)).trim() ||
+        'application/octet-stream';
+      const rawData = input.slice(commaIdx + 1);
+      const isBase64 = header.toLowerCase().includes(';base64');
+      const base64Data = isBase64
+        ? rawData
+        : Buffer.from(decodeURIComponent(rawData), 'utf8').toString('base64');
+      return {mimeType, base64Data};
+    }
+  }
+  const decoded = Buffer.from(input, 'base64');
+  return {
+    mimeType: sniffMimeTypeFromBytes(decoded),
+    base64Data: input,
+  };
+}
+
+function serializeConvertedRequestDto(dto: unknown): string {
+  if (typeof dto === 'string') {
+    return dto;
+  }
+  if (dto instanceof Uint8Array) {
+    return Buffer.from(dto).toString('utf8');
+  }
+  if (isPlainRecord(dto)) {
+    if (typeof dto.model === 'string') {
+      return serializeOpenAIRequest(dto as GeneralOpenAIRequest);
+    }
+    const clean: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(dto)) {
+      if (v === undefined || k === 'reasoningConversion') {
+        continue;
+      }
+      clean[k] = v;
+    }
+    return JSON.stringify(clean);
+  }
+  return JSON.stringify(dto ?? {});
+}
+
+function applyChannelSystemPromptToOpenAI(
+  info: RelayInfo,
+  req: GeneralOpenAIRequest,
+): void {
+  const sysPrompt = (
+    info.channelMeta?.channelSetting.system_prompt ?? ''
+  ).trim();
+  if (sysPrompt === '') {
+    return;
+  }
+  const sysOverride = Boolean(
+    info.channelMeta?.channelSetting.system_prompt_override,
+  );
+  req.messages = Array.isArray(req.messages) ? [...req.messages] : [];
+  const existingIdx = req.messages.findIndex(
+    (m) => m.role === 'system' || m.role === 'developer',
+  );
+  if (existingIdx === -1) {
+    req.messages.unshift({role: 'system', content: sysPrompt});
+    return;
+  }
+  if (!sysOverride) {
+    return;
+  }
+  info.isSystemPromptOverwritten = true;
+  const existing = req.messages[existingIdx]!;
+  if (typeof existing.content === 'string') {
+    req.messages[existingIdx] = {
+      ...existing,
+      content:
+        existing.content !== ''
+          ? `${sysPrompt}\n${existing.content}`
+          : sysPrompt,
+    };
+  } else if (Array.isArray(existing.content)) {
+    req.messages[existingIdx] = {
+      ...existing,
+      content: [{type: 'text', text: sysPrompt}, ...existing.content],
+    };
+  } else {
+    req.messages.unshift({role: 'system', content: sysPrompt});
+  }
+}
+
+function applyChannelSystemPromptToClaude(
+  info: RelayInfo,
+  req: ClaudeRequest,
+): void {
+  const sysPrompt = (
+    info.channelMeta?.channelSetting.system_prompt ?? ''
+  ).trim();
+  if (sysPrompt === '') {
+    return;
+  }
+  const sysOverride = Boolean(
+    info.channelMeta?.channelSetting.system_prompt_override,
+  );
+  if (
+    req.system === undefined ||
+    req.system === null ||
+    (typeof req.system === 'string' && req.system.trim() === '') ||
+    (Array.isArray(req.system) && req.system.length === 0)
+  ) {
+    req.system = sysPrompt;
+    return;
+  }
+  if (!sysOverride) {
+    return;
+  }
+  info.isSystemPromptOverwritten = true;
+  if (typeof req.system === 'string') {
+    req.system = `${sysPrompt}\n${req.system}`;
+  } else if (Array.isArray(req.system)) {
+    req.system = [{type: 'text', text: sysPrompt}, ...req.system];
+  }
+}
+
+function applyChannelSystemPromptToGemini(
+  info: RelayInfo,
+  req: GeminiChatRequest,
+): void {
+  const sysPrompt = (
+    info.channelMeta?.channelSetting.system_prompt ?? ''
+  ).trim();
+  if (sysPrompt === '') {
+    return;
+  }
+  const sysOverride = Boolean(
+    info.channelMeta?.channelSetting.system_prompt_override,
+  );
+  const existingParts = req.systemInstruction?.parts ?? [];
+  if (existingParts.length === 0) {
+    req.systemInstruction = {parts: [{text: sysPrompt}]};
+    return;
+  }
+  if (!sysOverride) {
+    return;
+  }
+  info.isSystemPromptOverwritten = true;
+  const first = existingParts[0];
+  if (first && typeof first.text === 'string' && first.text !== '') {
+    req.systemInstruction = {
+      ...req.systemInstruction,
+      parts: [
+        {...first, text: `${sysPrompt}\n${first.text}`},
+        ...existingParts.slice(1),
+      ],
+    };
+  } else {
+    req.systemInstruction = {
+      ...req.systemInstruction,
+      parts: [{text: sysPrompt}, ...existingParts],
+    };
+  }
+}
+
+function runOutboundPluginHook(
+  req: Request,
+  info: RelayInfo,
+  jsonText: string,
+  hooks: RequestPluginHooks | undefined,
+): string {
+  if (!hooks?.outbound) {
+    return jsonText;
+  }
+  const res = hooks.outbound(req, info, jsonText);
+  assertSameBillingFields(jsonText, res.jsonBody);
+  for (const eff of res.headerEffects ?? []) {
+    if (!isRequestPluginProtectedHeader(eff.name)) {
+      info.requestPluginHeaders.push(eff);
+    }
+  }
+  return res.jsonBody;
+}
+
+function runParamOverrideStage(
+  req: Request,
+  info: RelayInfo,
+  jsonText: string,
+): string {
+  const paramOverride = info.channelMeta?.paramOverride;
+  if (!paramOverride || Object.keys(paramOverride).length === 0) {
+    return jsonText;
+  }
+  const overrideRes = applyParamOverrideWithRelayInfo(
+    jsonText,
+    paramOverride,
+    info,
+    req,
+  );
+  info.runtimeHeadersOverride = overrideRes.runtimeHeadersOverride;
+  info.useRuntimeHeadersOverride = true;
+  info.paramOverrideAudit = overrideRes.audit;
+  return overrideRes.jsonText;
+}
+
+function runStandardPostConvertPipeline(params: {
+  req: Request;
+  info: RelayInfo;
+  adaptor: ChannelAdaptor;
+  jsonText: string;
+  ctx: OutboundPipelineContext;
+  isResponsesTarget: boolean;
+}): string {
+  const {req, info, adaptor, ctx, isResponsesTarget} = params;
+  const globalDisableStore = isGlobalDisableStoreEnabled(ctx.optionCenter);
+  let json = removeDisabledFields(
+    params.jsonText,
+    info.channelMeta?.channelOtherSettings,
+    false,
+    globalDisableStore,
+  );
+  json = runOutboundPluginHook(req, info, json, ctx.requestPluginHooks);
+  json = runParamOverrideStage(req, info, json);
+  if (isResponsesTarget && adaptor.finalizeResponsesRequest) {
+    json = adaptor.finalizeResponsesRequest(info, json);
+  }
+  ctx.requestPluginHooks?.egress?.(req, info, json, info.requestPluginHeaders);
+  return json;
+}
+
+async function runAutoUpgradeToResponsesPipeline(params: {
+  req: Request;
+  info: RelayInfo;
+  adaptor: ChannelAdaptor;
+  preConvertedDto: Record<string, unknown>;
+  ctx: OutboundPipelineContext;
+}): Promise<string> {
+  const {req, info, adaptor, preConvertedDto, ctx} = params;
+  const globalDisableStore = isGlobalDisableStoreEnabled(ctx.optionCenter);
+
+  // Exact auto-upgrade order (`ROADMAP.md:264`):
+  // `removeDisabledFields` -> `outbound` -> `applyParamOverride` on Chat/Claude body ->
+  // convert to Responses -> `removeDisabledFields` -> (`finalizeResponsesRequest`) -> `egress`.
+  let preJson = serializeConvertedRequestDto(preConvertedDto);
+  preJson = removeDisabledFields(
+    preJson,
+    info.channelMeta?.channelOtherSettings,
+    false,
+    globalDisableStore,
+  );
+  preJson = runOutboundPluginHook(req, info, preJson, ctx.requestPluginHooks);
+  preJson = runParamOverrideStage(req, info, preJson);
+
+  const mutatedPreDto = JSON.parse(preJson) as unknown;
+  const upgraded = await convertRequest<OpenAIResponsesRequest>(
+    info,
+    RELAY_FORMAT_OPENAI_RESPONSES,
+    mutatedPreDto,
+  );
+  const adaptorConverted = await adaptor.convertOpenAIResponsesRequest(
+    req,
+    info,
+    upgraded.value,
+  );
+
+  let respJson = serializeConvertedRequestDto(adaptorConverted);
+  respJson = removeDisabledFields(
+    respJson,
+    info.channelMeta?.channelOtherSettings,
+    false,
+    globalDisableStore,
+  );
+  if (adaptor.finalizeResponsesRequest) {
+    respJson = adaptor.finalizeResponsesRequest(info, respJson);
+  }
+  ctx.requestPluginHooks?.egress?.(
+    req,
+    info,
+    respJson,
+    info.requestPluginHeaders,
+  );
+  return respJson;
+}
+
+function parseAndValidateProtocolPayload(params: {
+  req: Request;
+  rawBytes: Buffer;
+  relayMode: RelayModeValue;
+  rawPathname: string;
+  originModelName: string;
+  requestPluginHooks?: RequestPluginHooks;
+}): ParsedProtocolPayload {
+  const {req, rawBytes, rawPathname, originModelName, requestPluginHooks} =
+    params;
+  let effectiveMode = params.relayMode;
+  const isAnthropicEndpoint =
+    rawPathname === '/v1/messages' || rawPathname.startsWith('/v1/messages/');
+  if (isAnthropicEndpoint && effectiveMode === RelayMode.Unknown) {
+    effectiveMode = RelayMode.ChatCompletions;
+  }
+
+  let detectedFormat: RelayFormat = RELAY_FORMAT_OPENAI;
+  if (isAnthropicEndpoint) {
+    detectedFormat = RELAY_FORMAT_CLAUDE;
+  } else if (
+    effectiveMode === RelayMode.Responses ||
+    effectiveMode === RelayMode.ResponsesCompact
+  ) {
+    detectedFormat = RELAY_FORMAT_OPENAI_RESPONSES;
+  } else if (effectiveMode === RelayMode.Gemini) {
+    detectedFormat = RELAY_FORMAT_GEMINI;
+  } else if (effectiveMode === RelayMode.Embeddings) {
+    detectedFormat = RELAY_FORMAT_EMBEDDING;
+  } else if (effectiveMode === RelayMode.Rerank) {
+    detectedFormat = RELAY_FORMAT_RERANK;
+  }
+
+  let rawStr = rawBytes.toString('utf8');
+  if (requestPluginHooks?.ingress) {
+    rawStr = requestPluginHooks.ingress(req, detectedFormat, rawStr);
+  }
+
   let rawJson: unknown;
   try {
-    rawJson = JSON.parse(rawBytes.toString('utf8'));
+    rawJson = JSON.parse(rawStr);
   } catch {
     throw new NewApiError('Invalid JSON request body', {
       statusCode: 400,
@@ -155,14 +579,307 @@ function parseAndValidateProtocolPayload(
     });
   }
 
-  validateRequestBillingMultipliers(rawJson as Record<string, unknown>, {
-    isImageRequest:
-      relayMode === RelayMode.ImagesGenerations ||
-      relayMode === RelayMode.ImagesEdits,
-  });
+  const rawRecord = rawJson as Record<string, unknown>;
+  const isImageRequest =
+    effectiveMode === RelayMode.ImagesGenerations ||
+    effectiveMode === RelayMode.ImagesEdits;
 
-  if (relayMode === RelayMode.Embeddings) {
-    const embReq = rawJson as EmbeddingRequest;
+  validateRequestBillingMultipliers(rawRecord, {isImageRequest});
+
+  const imageRequestCount =
+    isImageRequest && typeof rawRecord.n === 'number' && rawRecord.n > 0
+      ? Math.trunc(rawRecord.n)
+      : 1;
+
+  // 1. Anthropic Messages (`POST /v1/messages`)
+  if (isAnthropicEndpoint) {
+    const claudeReq = createClaudeRequest({
+      ...(rawRecord as unknown as ClaudeRequest),
+      model: originModelName || String(rawRecord.model ?? ''),
+    });
+    if (!Array.isArray(claudeReq.messages) || claudeReq.messages.length === 0) {
+      throw new NewApiError('field messages is required', {
+        statusCode: 400,
+        errorType: 'invalid_request_error',
+        errorCode: ERROR_CODE_INVALID_REQUEST,
+        skipRetry: true,
+        localError: true,
+      });
+    }
+    return {
+      relayFormat: RELAY_FORMAT_CLAUDE,
+      relayMode: effectiveMode,
+      isStream: Boolean(claudeReq.stream),
+      shouldIncludeUsage: true,
+      reasoningEffort:
+        isPlainRecord(claudeReq.output_config) &&
+        typeof claudeReq.output_config.effort === 'string'
+          ? claudeReq.output_config.effort
+          : '',
+      imageRequestCount: 1,
+      tokenCountMeta: extractClaudeTokenCountMeta(claudeReq),
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        const attemptDto = structuredClone(claudeReq);
+        applyReasoningModelSuffix(
+          info,
+          attemptDto as unknown as Record<string, unknown>,
+          ctx.optionCenter,
+          ctx.requestPluginHooks?.request,
+        );
+        applyChannelSystemPromptToClaude(info, attemptDto);
+
+        if (
+          shouldChatCompletionsUseResponses(
+            ctx.optionCenter,
+            info.getChannelId(),
+            info.getChannelType(),
+            info.originModelName,
+            false,
+          )
+        ) {
+          info.relayMode = RelayMode.Responses;
+          return runAutoUpgradeToResponsesPipeline({
+            req: curReq,
+            info,
+            adaptor,
+            preConvertedDto: attemptDto as unknown as Record<string, unknown>,
+            ctx,
+          });
+        }
+
+        const converted = await adaptor.convertClaudeRequest(
+          curReq,
+          info,
+          attemptDto,
+        );
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: serializeConvertedRequestDto(converted),
+          ctx,
+          isResponsesTarget: false,
+        });
+      },
+    };
+  }
+
+  // 2. OpenAI Responses (`POST /v1/responses`)
+  if (effectiveMode === RelayMode.Responses) {
+    const respReq = createOpenAIResponsesRequest({
+      ...(rawRecord as unknown as OpenAIResponsesRequest),
+      model: originModelName || String(rawRecord.model ?? ''),
+    });
+    if (
+      respReq.input === undefined ||
+      respReq.input === null ||
+      (typeof respReq.input === 'string' && respReq.input === '')
+    ) {
+      throw new NewApiError('field input is required', {
+        statusCode: 400,
+        errorType: 'invalid_request_error',
+        errorCode: ERROR_CODE_INVALID_REQUEST,
+        skipRetry: true,
+        localError: true,
+      });
+    }
+    return {
+      relayFormat: RELAY_FORMAT_OPENAI_RESPONSES,
+      relayMode: effectiveMode,
+      isStream: Boolean(respReq.stream),
+      shouldIncludeUsage: true,
+      reasoningEffort:
+        typeof respReq.reasoning?.effort === 'string'
+          ? respReq.reasoning.effort
+          : '',
+      imageRequestCount: 1,
+      tokenCountMeta: extractOpenAIResponsesTokenCountMeta(respReq),
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        const attemptDto = structuredClone(respReq);
+        applyReasoningModelSuffix(
+          info,
+          attemptDto as unknown as Record<string, unknown>,
+          ctx.optionCenter,
+          ctx.requestPluginHooks?.request,
+        );
+        const converted = await adaptor.convertOpenAIResponsesRequest(
+          curReq,
+          info,
+          attemptDto,
+        );
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: serializeConvertedRequestDto(converted),
+          ctx,
+          isResponsesTarget: true,
+        });
+      },
+    };
+  }
+
+  // 3. OpenAI Responses Compaction (`POST /v1/responses/compact`)
+  if (effectiveMode === RelayMode.ResponsesCompact) {
+    const compactReq: OpenAIResponsesCompactionRequest = {
+      ...(rawRecord as unknown as OpenAIResponsesCompactionRequest),
+      model: originModelName || String(rawRecord.model ?? ''),
+    };
+    return {
+      relayFormat: RELAY_FORMAT_OPENAI_RESPONSES,
+      relayMode: effectiveMode,
+      isStream: false,
+      shouldIncludeUsage: true,
+      reasoningEffort: '',
+      imageRequestCount: 1,
+      tokenCountMeta: extractResponsesCompactionTokenCountMeta(compactReq),
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        const chType = info.getChannelType();
+        const {apiType} = channelTypeToApiType(
+          chType,
+          Boolean(info.channelMeta?.channelSetting.task_plugin_key),
+        );
+        if (!supportsResponsesCompact(chType, apiType)) {
+          throw new NewApiError(
+            'responses/compact endpoint is not supported by this channel',
+            {
+              statusCode: 400,
+              errorCode: ERROR_CODE_API_NOT_IMPLEMENTED,
+              errorType: 'invalid_request_error',
+              skipRetry: true,
+            },
+          );
+        }
+        const attemptDto = structuredClone(compactReq);
+        const converted = await adaptor.convertOpenAIResponsesRequest(
+          curReq,
+          info,
+          attemptDto,
+        );
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: serializeConvertedRequestDto(converted),
+          ctx,
+          isResponsesTarget: false,
+        });
+      },
+    };
+  }
+
+  // 4. Google Gemini (`POST /v1beta/models/*path` & `POST /v1/models/*path`)
+  if (effectiveMode === RelayMode.Gemini) {
+    const isEmbedAction =
+      rawPathname.includes(':embedContent') ||
+      rawPathname.includes(':batchEmbedContents');
+    const isStreamAction =
+      rawPathname.includes(':streamGenerateContent') ||
+      Boolean(rawRecord.stream);
+    const gemReq = createGeminiChatRequest(rawRecord);
+    return {
+      relayFormat: RELAY_FORMAT_GEMINI,
+      relayMode: effectiveMode,
+      isStream: isStreamAction,
+      shouldIncludeUsage: true,
+      reasoningEffort:
+        typeof gemReq.generationConfig?.thinkingConfig?.thinkingLevel ===
+        'string'
+          ? gemReq.generationConfig.thinkingConfig.thinkingLevel.toLowerCase()
+          : '',
+      imageRequestCount: 1,
+      tokenCountMeta: isEmbedAction
+        ? EMPTY_TOKEN_COUNT_META
+        : extractGeminiTokenCountMeta(gemReq),
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        if (isEmbedAction) {
+          return runStandardPostConvertPipeline({
+            req: curReq,
+            info,
+            adaptor,
+            jsonText: JSON.stringify(rawRecord),
+            ctx,
+            isResponsesTarget: false,
+          });
+        }
+        const attemptDto = structuredClone(gemReq);
+        applyReasoningModelSuffix(
+          info,
+          attemptDto as unknown as Record<string, unknown>,
+          ctx.optionCenter,
+          ctx.requestPluginHooks?.request,
+        );
+        applyChannelSystemPromptToGemini(info, attemptDto);
+        const converted = await adaptor.convertGeminiRequest(
+          curReq,
+          info,
+          attemptDto,
+        );
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: serializeConvertedRequestDto(converted),
+          ctx,
+          isResponsesTarget: false,
+        });
+      },
+    };
+  }
+
+  // 5. AlphaSearch & DeepSeek Tools (`POST /v1/alpha/search`, `POST /v1/tools/{search,fetch}`)
+  if (
+    effectiveMode === RelayMode.AlphaSearch ||
+    effectiveMode === RelayMode.ToolsSearch ||
+    effectiveMode === RelayMode.ToolsFetch
+  ) {
+    if (effectiveMode === RelayMode.ToolsFetch) {
+      if (typeof rawRecord.url !== 'string' || rawRecord.url.trim() === '') {
+        throw new NewApiError('field url is required', {
+          statusCode: 400,
+          errorType: 'invalid_request_error',
+          errorCode: ERROR_CODE_INVALID_REQUEST,
+          skipRetry: true,
+          localError: true,
+        });
+      }
+    } else if (
+      typeof rawRecord.query !== 'string' ||
+      rawRecord.query.trim() === ''
+    ) {
+      throw new NewApiError('field query is required', {
+        statusCode: 400,
+        errorType: 'invalid_request_error',
+        errorCode: ERROR_CODE_INVALID_REQUEST,
+        skipRetry: true,
+        localError: true,
+      });
+    }
+    return {
+      relayFormat: RELAY_FORMAT_OPENAI,
+      relayMode: effectiveMode,
+      isStream: false,
+      shouldIncludeUsage: false,
+      reasoningEffort: '',
+      imageRequestCount: 1,
+      tokenCountMeta: EMPTY_TOKEN_COUNT_META,
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        const cloned = structuredClone(rawRecord);
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: JSON.stringify(cloned),
+          ctx,
+          isResponsesTarget: false,
+        });
+      },
+    };
+  }
+
+  // 6. Embeddings (`POST /v1/embeddings` & `POST /v1/engines/:model/embeddings`)
+  if (effectiveMode === RelayMode.Embeddings) {
+    const embReq = rawRecord as unknown as EmbeddingRequest;
     embReq.model = originModelName || embReq.model;
     if (embReq.input === undefined || embReq.input === null) {
       throw new NewApiError('field input is required', {
@@ -175,31 +892,33 @@ function parseAndValidateProtocolPayload(
     }
     return {
       relayFormat: RELAY_FORMAT_EMBEDDING,
-      relayMode,
+      relayMode: effectiveMode,
       isStream: false,
+      shouldIncludeUsage: true,
       reasoningEffort: '',
+      imageRequestCount: 1,
       tokenCountMeta: extractEmbeddingTokenCountMeta(embReq),
-      buildAttemptBody: (req, adaptor, info, raw) => {
-        if (info.channelMeta?.channelSetting.pass_through_body_enabled) {
-          return raw;
-        }
-        const converted = adaptor.convertEmbeddingRequest(
-          req,
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        const converted = await adaptor.convertEmbeddingRequest(
+          curReq,
           info,
           embReq,
-        ) as Record<string, unknown>;
-        applyParamOverride(
-          converted,
-          info.channelMeta?.paramOverride ?? null,
-          undefined,
         );
-        return JSON.stringify(converted);
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: serializeConvertedRequestDto(converted),
+          ctx,
+          isResponsesTarget: false,
+        });
       },
     };
   }
 
-  if (relayMode === RelayMode.Rerank) {
-    const rerankReq = rawJson as RerankRequest;
+  // 7. Rerank (`POST /v1/rerank`)
+  if (effectiveMode === RelayMode.Rerank) {
+    const rerankReq = rawRecord as unknown as RerankRequest;
     rerankReq.model = originModelName || rerankReq.model;
     if (typeof rerankReq.query !== 'string' || rerankReq.query.trim() === '') {
       throw new NewApiError('field query is required', {
@@ -224,35 +943,76 @@ function parseAndValidateProtocolPayload(
     }
     return {
       relayFormat: RELAY_FORMAT_RERANK,
-      relayMode,
+      relayMode: effectiveMode,
       isStream: false,
+      shouldIncludeUsage: true,
       reasoningEffort: '',
+      imageRequestCount: 1,
       tokenCountMeta: extractRerankTokenCountMeta(rerankReq),
-      buildAttemptBody: (req, adaptor, info, raw) => {
-        if (info.channelMeta?.channelSetting.pass_through_body_enabled) {
-          return raw;
-        }
-        const converted = adaptor.convertRerankRequest(
-          req,
-          relayMode,
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        const converted = (await adaptor.convertRerankRequest(
+          curReq,
+          effectiveMode,
           rerankReq,
-        ) as Record<string, unknown>;
-        converted.model = info.getUpstreamModelName();
-        applyParamOverride(
-          converted,
-          info.channelMeta?.paramOverride ?? null,
-          undefined,
-        );
-        return JSON.stringify(converted);
+        )) as Record<string, unknown>;
+        if (isPlainRecord(converted) && 'model' in converted) {
+          converted.model = info.getUpstreamModelName();
+        }
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: serializeConvertedRequestDto(converted),
+          ctx,
+          isResponsesTarget: false,
+        });
       },
     };
   }
 
-  // OpenAI text path: Chat Completions, Legacy Completions, Moderations
-  const oaiReq = rawJson as GeneralOpenAIRequest;
+  // 8. Image Generations (`POST /v1/images/generations`)
+  if (isImageRequest) {
+    const promptStr =
+      typeof rawRecord.prompt === 'string' ? rawRecord.prompt : '';
+    return {
+      relayFormat: RELAY_FORMAT_OPENAI,
+      relayMode: effectiveMode,
+      isStream: false,
+      shouldIncludeUsage: false,
+      reasoningEffort: '',
+      imageRequestCount,
+      tokenCountMeta: {
+        combineText: promptStr,
+        tokenType: TOKEN_TYPE_TOKENIZER,
+        messagesCount: 0,
+        nameCount: 0,
+        toolsCount: 0,
+        maxTokens: 0,
+        files: [],
+      },
+      buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+        const converted = await adaptor.convertImageRequest(
+          curReq,
+          info,
+          structuredClone(rawRecord),
+        );
+        return runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: serializeConvertedRequestDto(converted),
+          ctx,
+          isResponsesTarget: false,
+        });
+      },
+    };
+  }
+
+  // 9. OpenAI Chat Completions, Legacy Completions, and Moderations
+  const oaiReq = rawRecord as GeneralOpenAIRequest;
   oaiReq.model = originModelName || oaiReq.model;
 
-  if (relayMode === RelayMode.ChatCompletions) {
+  if (effectiveMode === RelayMode.ChatCompletions) {
     const hasMessages =
       Array.isArray(oaiReq.messages) && oaiReq.messages.length > 0;
     const hasFim = oaiReq.prefix !== undefined || oaiReq.suffix !== undefined;
@@ -265,7 +1025,7 @@ function parseAndValidateProtocolPayload(
         localError: true,
       });
     }
-  } else if (relayMode === RelayMode.Completions) {
+  } else if (effectiveMode === RelayMode.Completions) {
     if (
       oaiReq.prompt === undefined ||
       oaiReq.prompt === null ||
@@ -279,7 +1039,7 @@ function parseAndValidateProtocolPayload(
         localError: true,
       });
     }
-  } else if (relayMode === RelayMode.Moderations) {
+  } else if (effectiveMode === RelayMode.Moderations) {
     if (
       oaiReq.input === undefined ||
       oaiReq.input === null ||
@@ -311,43 +1071,119 @@ function parseAndValidateProtocolPayload(
     }
   }
 
+  const shouldIncludeUsage =
+    oaiReq.stream_options?.include_usage === undefined
+      ? true
+      : Boolean(oaiReq.stream_options.include_usage);
+
   return {
     relayFormat: RELAY_FORMAT_OPENAI,
-    relayMode,
+    relayMode: effectiveMode,
     isStream: Boolean(oaiReq.stream),
+    shouldIncludeUsage,
     reasoningEffort:
       typeof oaiReq.reasoning_effort === 'string'
         ? oaiReq.reasoning_effort
         : '',
+    imageRequestCount: 1,
     tokenCountMeta: extractOpenAITokenCountMeta(oaiReq),
-    buildAttemptBody: (req, adaptor, info, raw) => {
-      if (info.channelMeta?.channelSetting.pass_through_body_enabled) {
-        return raw;
-      }
-      const converted = adaptor.convertOpenAIRequest(
-        req,
+    buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
+      const attemptDto = structuredClone(oaiReq);
+      applyReasoningModelSuffix(
         info,
-        oaiReq,
-      ) as GeneralOpenAIRequest;
-      applyParamOverride(
-        converted as Record<string, unknown>,
-        info.channelMeta?.paramOverride ?? null,
-        undefined,
+        attemptDto as Record<string, unknown>,
+        ctx.optionCenter,
+        ctx.requestPluginHooks?.request,
       );
-      return serializeOpenAIRequest(converted);
+      if (effectiveMode === RelayMode.ChatCompletions) {
+        applyChannelSystemPromptToOpenAI(info, attemptDto);
+      }
+
+      if (
+        effectiveMode === RelayMode.ChatCompletions &&
+        shouldChatCompletionsUseResponses(
+          ctx.optionCenter,
+          info.getChannelId(),
+          info.getChannelType(),
+          info.originModelName,
+          false,
+        )
+      ) {
+        info.relayMode = RelayMode.Responses;
+        return runAutoUpgradeToResponsesPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          preConvertedDto: attemptDto as Record<string, unknown>,
+          ctx,
+        });
+      }
+
+      const converted = await adaptor.convertOpenAIRequest(
+        curReq,
+        info,
+        attemptDto,
+      );
+      return runStandardPostConvertPipeline({
+        req: curReq,
+        info,
+        adaptor,
+        jsonText: serializeConvertedRequestDto(converted),
+        ctx,
+        isResponsesTarget: false,
+      });
     },
   };
 }
 
 /**
- * Core Phase 3 OpenAI-compatible sync + SSE streaming relay service
- * (`new-api/controller/relay.go`, `controller/playground.go`, `service/relay_error.go`, `service/channel.go`).
+ * Phase 5 multi-protocol sync + SSE streaming relay service supporting all 4 text protocols
+ * (`openai`, `openai_responses`, `claude`, `gemini`), 51 text channel types, passthrough mode,
+ * automatic Chat/Claude -> Responses upgrade, `@` model modifiers, `removeDisabledFields`,
+ * and declarative `ParamOverride` / `HeaderOverride` (`new-api/controller/relay.go`, `relay/`).
  */
 export class RelayService {
-  constructor(private readonly deps: RelayServiceDeps) {}
+  constructor(private readonly deps: RelayServiceDeps) {
+    this.configureMediaResolver();
+  }
 
-  private createAdaptorForChannel(_channelType: number): ChannelAdaptor {
-    return new OpenAIAdaptor({
+  private configureMediaResolver(): void {
+    const fetchImpl = this.deps.fetchFn ?? fetch;
+    setMediaResolver({
+      getBase64Data: async (source: FileSource) => {
+        if (source.base64Data) {
+          return {
+            base64Data: source.base64Data,
+            mimeType:
+              source.mimeType ||
+              sniffMimeTypeFromBytes(Buffer.from(source.base64Data, 'base64')),
+          };
+        }
+        const url = source.url ?? '';
+        if (url.startsWith('data:')) {
+          return decodeDataUrlString(url);
+        }
+        const resp = await fetchImpl(url, {method: 'GET', redirect: 'manual'});
+        if (!resp.ok) {
+          throw new Error(`failed to fetch media URL: HTTP ${resp.status}`);
+        }
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        const headerCt = (resp.headers.get('content-type') ?? '')
+          .split(';')[0]!
+          .trim();
+        return {
+          base64Data: Buffer.from(bytes).toString('base64'),
+          mimeType: headerCt || sniffMimeTypeFromBytes(bytes),
+        };
+      },
+      decodeBase64FileData: async (base64String: string) =>
+        decodeDataUrlString(base64String),
+    });
+  }
+
+  private getAdaptorRuntimeDeps(): AdaptorRuntimeDeps {
+    return {
+      optionCenter: this.deps.optionCenter,
       fetchFn: this.deps.fetchFn,
       forceStreamOption: this.deps.config.forceStreamOption,
       azureDefaultApiVersion: this.deps.config.azureDefaultApiVersion,
@@ -362,7 +1198,26 @@ export class RelayService {
         'general_setting.ping_interval_seconds',
         60,
       ),
-    });
+    };
+  }
+
+  private createAdaptorForChannel(
+    channelType: number,
+    hasProviderPlugin = false,
+  ): ChannelAdaptor {
+    const {apiType} = channelTypeToApiType(channelType, hasProviderPlugin);
+    const adaptor = getAdaptor(apiType, this.getAdaptorRuntimeDeps());
+    if (!adaptor) {
+      throw new NewApiError(
+        `No adaptor available for channel type ${channelType}`,
+        {
+          statusCode: 500,
+          errorCode: ERROR_CODE_API_NOT_IMPLEMENTED,
+          skipRetry: true,
+        },
+      );
+    }
+    return adaptor;
   }
 
   private getBillingSessionDeps(): BillingSessionDeps {
@@ -544,7 +1399,7 @@ export class RelayService {
       .catch(() => undefined);
   }
 
-  /** Executes the full OpenAI-compatible sync/SSE relay request with immediate retry loop. */
+  /** Executes the full multi-protocol sync/SSE relay request with immediate retry loop. */
   async handleRelayRequest(req: Request, res: Response): Promise<void> {
     const ctx = getRequestContext(req);
     const relayAuth = ctx.relayAuth;
@@ -556,6 +1411,7 @@ export class RelayService {
 
     const startTimeMs = Date.now();
     const rawOriginalUrl = req.originalUrl || req.url;
+    const rawPathname = rawOriginalUrl.split('?')[0] || req.path;
     const relayMode = path2RelayMode(rawOriginalUrl);
 
     const storage = await getOrLoadRequestBodyStorage(req, {
@@ -579,11 +1435,14 @@ export class RelayService {
     const rawBodyBytes = await storage.bytes();
     let parsedProtocol: ParsedProtocolPayload;
     try {
-      parsedProtocol = parseAndValidateProtocolPayload(
-        rawBodyBytes,
+      parsedProtocol = parseAndValidateProtocolPayload({
+        req,
+        rawBytes: rawBodyBytes,
         relayMode,
-        initialChannel.originModelName,
-      );
+        rawPathname,
+        originModelName: initialChannel.originModelName,
+        requestPluginHooks: this.deps.requestPluginHooks,
+      });
     } catch (err) {
       const apiErr =
         err instanceof NewApiError
@@ -603,6 +1462,7 @@ export class RelayService {
         apiErr.statusCode,
         apiErr.message,
         String(apiErr.errorCode),
+        apiErr.errorType || 'invalid_request_error',
       );
       return;
     }
@@ -633,7 +1493,13 @@ export class RelayService {
       startTimeMs,
     });
     info.isStream = parsedProtocol.isStream;
+    info.shouldIncludeUsage = parsedProtocol.shouldIncludeUsage;
     info.reasoningEffort = parsedProtocol.reasoningEffort;
+    info.isClaudeBetaQuery = req.query.beta === 'true';
+    info.isImageRequest =
+      parsedProtocol.relayMode === RelayMode.ImagesGenerations ||
+      parsedProtocol.relayMode === RelayMode.ImagesEdits;
+    info.imageRequestCount = parsedProtocol.imageRequestCount;
     info.userEmail = relayAuth.user.email;
     info.userSetting = relayAuth.user.parsedSetting;
     info.userQuota = relayAuth.user.quota;
@@ -732,7 +1598,6 @@ export class RelayService {
 
     let lastError: NewApiError | null = null;
     let currentSelected: SelectedChannelState = initialChannel;
-    // Safety cap against infinite `channel:*` retry loops if every channel has broken config
     let totalIterations = 0;
     const maxSafetyIterations = Math.max(20, (retryTimes + 1) * 10);
 
@@ -745,9 +1610,10 @@ export class RelayService {
       const isFirstAttempt = totalIterations === 0;
       totalIterations += 1;
       info.retryIndex = retryParam.getRetry();
+      info.relayMode = parsedProtocol.relayMode;
+      info.reasoningEffort = parsedProtocol.reasoningEffort;
 
       if (!isFirstAttempt) {
-        // Reselect channel on retry (`controller/relay.go:getChannel`)
         const reselection = await selectChannelForRequest({
           channelCache: this.deps.channelCache,
           optionCenter: this.deps.optionCenter,
@@ -848,16 +1714,38 @@ export class RelayService {
       const observedStatusBefore =
         preAttemptCached?.row.status ?? CHANNEL_STATUS_ENABLED;
 
-      info.initChannelMeta(currentSelected);
-      const adaptor = this.createAdaptorForChannel(currentSelected.channelType);
-      adaptor.init(info);
+      const meta = info.initChannelMeta(currentSelected);
+      if (isGlobalPassThroughRequestEnabled(this.deps.optionCenter)) {
+        meta.channelSetting = {
+          ...meta.channelSetting,
+          pass_through_body_enabled: true,
+        };
+      }
+      info.setConvOptions(
+        buildRelayConvOptions(
+          this.deps.optionCenter,
+          currentSelected.channelType,
+          currentSelected.otherSettings,
+        ),
+      );
 
       let attemptError: NewApiError | null = null;
       let attemptUsage: Usage | null = null;
 
       try {
+        const adaptor = this.createAdaptorForChannel(
+          currentSelected.channelType,
+          Boolean(currentSelected.setting.task_plugin_key),
+        );
+        adaptor.init(info);
+
+        const passThroughActive = Boolean(
+          info.channelMeta?.channelSetting.pass_through_body_enabled,
+        );
+
         // Validate raw override JSON syntax before sending (`channel:param_override_invalid` / `channel:header_override_invalid`)
         if (
+          !passThroughActive &&
           currentSelected.paramOverrideRaw.trim() !== '' &&
           currentSelected.paramOverrideRaw.trim() !== '{}' &&
           info.channelMeta?.paramOverride === null
@@ -878,12 +1766,66 @@ export class RelayService {
           });
         }
 
-        const outboundBody = parsedProtocol.buildAttemptBody(
-          req,
-          adaptor,
-          info,
-          rawBodyBytes,
-        );
+        let outboundBody: Uint8Array | string;
+        if (passThroughActive) {
+          info.passThroughUncheckedStages = [
+            'model_modifiers',
+            'protocol_conversion',
+            'remove_disabled_fields',
+            'param_override',
+            'finalize_responses_request',
+          ];
+          this.deps.requestPluginHooks?.passThrough?.(req, info, rawBodyBytes);
+          const rawStrForImageCheck = rawBodyBytes.toString('utf8');
+          const outImgCount = adaptor.outboundImageCount?.(rawStrForImageCheck);
+          if (
+            outImgCount !== undefined &&
+            outImgCount > info.imageRequestCount
+          ) {
+            throw new NewApiError(
+              `outbound image count (${outImgCount}) exceeds validated request count (${info.imageRequestCount})`,
+              {
+                statusCode: 400,
+                errorCode: ERROR_CODE_INVALID_REQUEST,
+                errorType: 'invalid_request_error',
+                skipRetry: true,
+              },
+            );
+          }
+          outboundBody = rawBodyBytes;
+        } else {
+          outboundBody = await parsedProtocol.buildAttemptBody(
+            req,
+            adaptor,
+            info,
+            rawBodyBytes,
+            {
+              optionCenter: this.deps.optionCenter,
+              requestPluginHooks: this.deps.requestPluginHooks,
+            },
+          );
+          if (info.isImageRequest && adaptor.outboundImageCount) {
+            const bodyStr =
+              typeof outboundBody === 'string'
+                ? outboundBody
+                : Buffer.from(outboundBody).toString('utf8');
+            const outImgCount = adaptor.outboundImageCount(bodyStr);
+            if (
+              outImgCount !== undefined &&
+              outImgCount > info.imageRequestCount
+            ) {
+              throw new NewApiError(
+                `outbound image count (${outImgCount}) exceeds validated request count (${info.imageRequestCount})`,
+                {
+                  statusCode: 400,
+                  errorCode: ERROR_CODE_INVALID_REQUEST,
+                  errorType: 'invalid_request_error',
+                  skipRetry: true,
+                },
+              );
+            }
+          }
+        }
 
         if (
           info.isStream &&
@@ -930,13 +1872,21 @@ export class RelayService {
           }
         }
       } catch (err) {
-        attemptError =
-          err instanceof NewApiError
-            ? err
-            : new NewApiError(
-                err instanceof Error ? err.message : String(err),
-                {statusCode: 500},
-              );
+        if (err instanceof NewApiError) {
+          attemptError = err;
+        } else if (err instanceof ConversionLossError) {
+          attemptError = new NewApiError(err.message, {
+            statusCode: 400,
+            errorCode: ERROR_CODE_INVALID_REQUEST,
+            errorType: 'invalid_request_error',
+            skipRetry: true,
+          });
+        } else {
+          attemptError = new NewApiError(
+            err instanceof Error ? err.message : String(err),
+            {statusCode: 500},
+          );
+        }
       }
 
       if (!attemptError) {
@@ -1035,25 +1985,41 @@ export class RelayService {
       ? `${maskedMessage} (request id: ${ctx.requestId})`
       : maskedMessage;
 
-    if (hasSseHeadersCommitted(res)) {
-      await writeRelayStreamError(res, {
-        message: finalMessageWithReqId,
-        type: finalErr.errorType || 'new_api_error',
-        param: finalErr.param || '',
-        code: finalErr.errorCode || '',
-      });
-      return;
-    }
+    const useAnthropicEnvelope = rawPathname.startsWith('/v1/messages');
 
-    if (!res.headersSent) {
-      res.status(finalErr.statusCode || 500).json({
-        error: {
+    if (hasSseHeadersCommitted(res)) {
+      await writeRelayStreamError(
+        res,
+        {
           message: finalMessageWithReqId,
           type: finalErr.errorType || 'new_api_error',
           param: finalErr.param || '',
           code: finalErr.errorCode || '',
         },
-      });
+        useAnthropicEnvelope,
+      );
+      return;
+    }
+
+    if (!res.headersSent) {
+      if (useAnthropicEnvelope) {
+        res.status(finalErr.statusCode || 500).json({
+          type: 'error',
+          error: {
+            type: finalErr.errorType || 'new_api_error',
+            message: finalMessageWithReqId,
+          },
+        });
+      } else {
+        res.status(finalErr.statusCode || 500).json({
+          error: {
+            message: finalMessageWithReqId,
+            type: finalErr.errorType || 'new_api_error',
+            param: finalErr.param || '',
+            code: finalErr.errorCode || '',
+          },
+        });
+      }
     }
   }
 

@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import type {Response as ExpressResponse} from 'express';
 import {eq} from 'drizzle-orm';
 
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
@@ -60,6 +61,12 @@ import {
   updateChannelsStatusBatch,
 } from '../repository/channel_repository.js';
 import type {ChannelCacheManager} from './channel_cache_service.js';
+import {
+  buildCodexWhamHeaders,
+  generateCodexRedeemRequestId,
+  parseCodexOAuthKey,
+  refreshCodexOAuthToken,
+} from '../../relay_service/adaptors/deepseek_and_codex_adaptors.js';
 
 /** Maximum lossless integer priority in IEEE-754 double precision (`2^53 - 1`). */
 const MAX_SORTABLE_PRIORITY = Number.MAX_SAFE_INTEGER;
@@ -585,6 +592,13 @@ export class ChannelService {
             ),
           });
         }
+        if (parsedSetting.http_protocol === 'http1' && shards > 1) {
+          throw new ResponseError({
+            message: createMessage(
+              'http2_connection_shards > 1 cannot be combined with http_protocol http1',
+            ),
+          });
+        }
       }
       if (
         typeof parsedSetting.proxy === 'string' &&
@@ -618,11 +632,16 @@ export class ChannelService {
       if (
         parsedOther.tool_loss_policy !== undefined &&
         parsedOther.tool_loss_policy !== '' &&
+        parsedOther.tool_loss_policy !== 'allow' &&
+        parsedOther.tool_loss_policy !== 'safe' &&
+        parsedOther.tool_loss_policy !== 'strict' &&
         parsedOther.tool_loss_policy !== 'drop' &&
         parsedOther.tool_loss_policy !== 'error'
       ) {
         throw new ResponseError({
-          message: createMessage('tool_loss_policy must be drop or error'),
+          message: createMessage(
+            'tool_loss_policy must be allow, safe, strict, drop, or error',
+          ),
         });
       }
     }
@@ -644,29 +663,32 @@ export class ChannelService {
     }
 
     if (params.type === ChannelType.VertexAi) {
-      if (params.other.trim() === '') {
+      const trimmedRegion = params.other.trim();
+      if (trimmedRegion === '') {
         throw new ResponseError({
           message: createMessage('Deployment region cannot be empty'),
         });
       }
-      let regionObj: Record<string, unknown>;
-      try {
-        const parsed = JSON.parse(params.other) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw new Error('not object');
+      if (trimmedRegion.startsWith('{') || trimmedRegion.startsWith('[')) {
+        let regionObj: Record<string, unknown>;
+        try {
+          const parsed = JSON.parse(trimmedRegion) as unknown;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('not object');
+          }
+          regionObj = parsed as Record<string, unknown>;
+        } catch {
+          throw new ResponseError({
+            message: createMessage('Deployment region must be valid JSON'),
+          });
         }
-        regionObj = parsed as Record<string, unknown>;
-      } catch {
-        throw new ResponseError({
-          message: createMessage('Deployment region must be valid JSON'),
-        });
-      }
-      if (regionObj.default === undefined || regionObj.default === null) {
-        throw new ResponseError({
-          message: createMessage(
-            'Deployment region must include a default field',
-          ),
-        });
+        if (regionObj.default === undefined || regionObj.default === null) {
+          throw new ResponseError({
+            message: createMessage(
+              'Deployment region must include a default field',
+            ),
+          });
+        }
       }
       const otherSettings = parseChannelOtherSettings(params.settingsStr);
       if (
@@ -700,16 +722,16 @@ export class ChannelService {
             message: createMessage('Codex key JSON must include access_token'),
           });
         }
-        if (!String(keyObj.account_id ?? '').trim()) {
-          throw new ResponseError({
-            message: createMessage('Codex key JSON must include account_id'),
-          });
-        }
       }
     }
 
     if (params.isAdd) {
-      if (params.key.trim() === '') {
+      const allowEmptyKey =
+        params.type === ChannelType.Ollama ||
+        params.type === ChannelType.VLLM ||
+        params.type === ChannelType.SGLang ||
+        params.type === ChannelType.AdvancedCustom;
+      if (!allowEmptyKey && params.key.trim() === '') {
         throw new ResponseError({
           message: createMessage('Channel key cannot be empty'),
         });
@@ -2425,5 +2447,488 @@ export class ChannelService {
         model: targetModel,
       };
     }
+  }
+
+  // --- Phase 5 Channel Operational Actions: Ollama, Codex OAuth, vLLM, and SGLang ---
+
+  private async loadTypedChannelForOps(
+    id: number,
+    expectedType: number,
+    typeLabel: string,
+  ): Promise<{channel: ChannelRow; base: string; firstKey: string}> {
+    const channel = await findChannelById(this.db, id, true);
+    if (!channel) {
+      throw new ResponseError({
+        message: createMessage('Channel does not exist'),
+      });
+    }
+    if (channel.type !== expectedType) {
+      throw new ResponseError({
+        message: createMessage(`Channel is not a ${typeLabel} channel`),
+      });
+    }
+    const base = resolveChannelBaseUrl(channel).replace(/\/+$/, '');
+    if (!base) {
+      throw new ResponseError({
+        message: createMessage(`${typeLabel} channel base URL cannot be empty`),
+      });
+    }
+    const firstKey = parseChannelKeys(channel.key)[0] ?? channel.key.trim();
+    return {channel, base, firstKey};
+  }
+
+  /** `POST /api/channel/ollama/pull` — pulls a model synchronously on an Ollama channel. */
+  async ollamaPullModel(
+    id: number,
+    modelName: string,
+  ): Promise<Record<string, unknown>> {
+    const trimmedModel = modelName.trim();
+    if (!trimmedModel) {
+      throw new ResponseError({
+        message: createMessage('Model name is required'),
+      });
+    }
+    const {base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.Ollama,
+      'Ollama',
+    );
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (firstKey) {
+      headers.Authorization = `Bearer ${firstKey}`;
+    }
+    const resp = await this.fetchFn(`${base}/api/pull`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: trimmedModel,
+        model: trimmedModel,
+        stream: false,
+      }),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new ResponseError({
+        message: createMessage('Ollama pull failed ({{status}}): {{detail}}', {
+          status: resp.status,
+          detail: scrubSecretFromErrorMessage(errText, firstKey),
+        }),
+      });
+    }
+    const data = (await resp.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    return {
+      status: typeof data.status === 'string' ? data.status : 'success',
+      model: trimmedModel,
+      ...data,
+    };
+  }
+
+  /** `POST /api/channel/ollama/pull/stream` — streams Ollama model pull progress over SSE (never gzipped). */
+  async ollamaPullModelStream(
+    id: number,
+    modelName: string,
+    res: ExpressResponse,
+  ): Promise<void> {
+    const trimmedModel = modelName.trim();
+    if (!trimmedModel) {
+      throw new ResponseError({
+        message: createMessage('Model name is required'),
+      });
+    }
+    const {base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.Ollama,
+      'Ollama',
+    );
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (firstKey) {
+      headers.Authorization = `Bearer ${firstKey}`;
+    }
+
+    const abortCtrl = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortCtrl.abort();
+      }
+    });
+
+    const resp = await this.fetchFn(`${base}/api/pull`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: trimmedModel,
+        model: trimmedModel,
+        stream: true,
+      }),
+      signal: abortCtrl.signal,
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new ResponseError({
+        message: createMessage('Ollama pull failed ({{status}}): {{detail}}', {
+          status: resp.status,
+          detail: scrubSecretFromErrorMessage(errText, firstKey),
+        }),
+      });
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+
+    const reader = resp.body?.getReader();
+    if (reader) {
+      const decoder = new TextDecoder('utf-8');
+      let pending = '';
+      try {
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) {
+            pending += decoder.decode();
+            if (pending.trim() !== '') {
+              const line = pending.trim().startsWith('data:')
+                ? pending.trim().slice(5).trim()
+                : pending.trim();
+              res.write(`data: ${line}\n\n`);
+            }
+            break;
+          }
+          pending += decoder.decode(value, {stream: true});
+          let idx = pending.indexOf('\n');
+          while (idx !== -1) {
+            const rawLine = pending.slice(0, idx).trim();
+            pending = pending.slice(idx + 1);
+            if (rawLine !== '') {
+              const payload = rawLine.startsWith('data:')
+                ? rawLine.slice(5).trim()
+                : rawLine;
+              res.write(`data: ${payload}\n\n`);
+            }
+            idx = pending.indexOf('\n');
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined);
+      }
+    }
+
+    if (!res.writableEnded) {
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }
+  }
+
+  /** `POST` / `DELETE /api/channel/ollama/delete` — deletes a model from an Ollama instance. */
+  async ollamaDeleteModel(
+    id: number,
+    modelName: string,
+  ): Promise<{deleted: string}> {
+    const trimmedModel = modelName.trim();
+    if (!trimmedModel) {
+      throw new ResponseError({
+        message: createMessage('Model name is required'),
+      });
+    }
+    const {base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.Ollama,
+      'Ollama',
+    );
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (firstKey) {
+      headers.Authorization = `Bearer ${firstKey}`;
+    }
+    const resp = await this.fetchFn(`${base}/api/delete`, {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({name: trimmedModel, model: trimmedModel}),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new ResponseError({
+        message: createMessage(
+          'Ollama delete failed ({{status}}): {{detail}}',
+          {
+            status: resp.status,
+            detail: scrubSecretFromErrorMessage(errText, firstKey),
+          },
+        ),
+      });
+    }
+    return {deleted: trimmedModel};
+  }
+
+  /** `GET /api/channel/ollama/version/:id` — queries an Ollama channel's upstream daemon version. */
+  async getOllamaVersion(id: number): Promise<{version: string}> {
+    const {base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.Ollama,
+      'Ollama',
+    );
+    const headers: Record<string, string> = {};
+    if (firstKey) {
+      headers.Authorization = `Bearer ${firstKey}`;
+    }
+    const resp = await this.fetchFn(`${base}/api/version`, {
+      method: 'GET',
+      headers,
+    });
+    if (!resp.ok) {
+      throw new ResponseError({
+        message: createMessage('Failed to query Ollama version ({{status}})', {
+          status: resp.status,
+        }),
+      });
+    }
+    const data = (await resp.json().catch(() => ({}))) as {version?: unknown};
+    return {
+      version: typeof data.version === 'string' ? data.version : '',
+    };
+  }
+
+  /** `POST /api/channel/:id/codex/refresh` — refreshes OAuth credentials for a Codex subscription channel. */
+  async refreshCodexChannelOAuth(id: number): Promise<Record<string, unknown>> {
+    const {channel, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.Codex,
+      'Codex',
+    );
+    let currentOAuth;
+    try {
+      currentOAuth = parseCodexOAuthKey(firstKey || channel.key);
+    } catch (err) {
+      throw new ResponseError({
+        message: createMessage(
+          err instanceof Error ? err.message : 'Invalid Codex OAuth key',
+        ),
+      });
+    }
+
+    let refreshed;
+    try {
+      refreshed = await refreshCodexOAuthToken(currentOAuth, this.fetchFn);
+    } catch (err) {
+      throw new ResponseError({
+        message: createMessage('Codex OAuth refresh failed: {{error}}', {
+          error: scrubSecretFromErrorMessage(
+            err instanceof Error ? err.message : String(err),
+            channel.key,
+          ),
+        }),
+      });
+    }
+
+    await updateChannelById(this.db, channel.id, {
+      key: JSON.stringify(refreshed),
+    });
+    this.channelCache.bumpSyncTopicChannels();
+    await this.channelCache.initChannelCache();
+
+    return {
+      channel_id: channel.id,
+      account_id: refreshed.account_id ?? '',
+      email: refreshed.email ?? '',
+      last_refresh: refreshed.last_refresh ?? '',
+      expired: refreshed.expired ?? '',
+    };
+  }
+
+  /** `GET /api/channel/:id/codex/usage` — fetches Codex WHAM subscription usage & rate-limit windows. */
+  async getCodexChannelUsage(id: number): Promise<Record<string, unknown>> {
+    const {channel, base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.Codex,
+      'Codex',
+    );
+    const oauth = parseCodexOAuthKey(firstKey || channel.key);
+    const resp = await this.fetchFn(`${base}/backend-api/wham/usage`, {
+      method: 'GET',
+      headers: buildCodexWhamHeaders(oauth),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new ResponseError({
+        message: createMessage(
+          'Codex usage query failed ({{status}}): {{detail}}',
+          {
+            status: resp.status,
+            detail: scrubSecretFromErrorMessage(errText, channel.key),
+          },
+        ),
+      });
+    }
+    return (await resp.json()) as Record<string, unknown>;
+  }
+
+  /** `POST /api/channel/:id/codex/usage/reset` — redeems Codex rate-limit reset credits. */
+  async resetCodexChannelUsage(
+    id: number,
+    payload?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const {channel, base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.Codex,
+      'Codex',
+    );
+    const oauth = parseCodexOAuthKey(firstKey || channel.key);
+    const requestBody = {
+      request_id: generateCodexRedeemRequestId(),
+      ...(payload ?? {}),
+    };
+    const resp = await this.fetchFn(
+      `${base}/backend-api/wham/rate-limit-reset-credits/consume`,
+      {
+        method: 'POST',
+        headers: {
+          ...buildCodexWhamHeaders(oauth),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(requestBody),
+      },
+    );
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new ResponseError({
+        message: createMessage(
+          'Codex usage reset failed ({{status}}): {{detail}}',
+          {
+            status: resp.status,
+            detail: scrubSecretFromErrorMessage(errText, channel.key),
+          },
+        ),
+      });
+    }
+    const data = (await resp.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    return {
+      redeemed: true,
+      request_id: requestBody.request_id,
+      ...data,
+    };
+  }
+
+  /** `GET /api/channel/:id/vllm/status` — probes health, version, and served models on a vLLM channel. */
+  async getVllmChannelStatus(id: number): Promise<Record<string, unknown>> {
+    const {base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.VLLM,
+      'vLLM',
+    );
+    const headers: Record<string, string> = {Accept: 'application/json'};
+    if (firstKey) {
+      headers.Authorization = `Bearer ${firstKey}`;
+    }
+
+    const healthResp = await this.fetchFn(`${base}/health`, {
+      method: 'GET',
+      headers,
+    }).catch(() => null);
+    const healthy = Boolean(healthResp?.ok);
+
+    let version = '';
+    const verResp = await this.fetchFn(`${base}/version`, {
+      method: 'GET',
+      headers,
+    }).catch(() => null);
+    if (verResp?.ok) {
+      const verJson = (await verResp.json().catch(() => ({}))) as {
+        version?: unknown;
+      };
+      if (typeof verJson.version === 'string') {
+        version = verJson.version;
+      }
+    }
+
+    const models: string[] = [];
+    const modelsResp = await this.fetchFn(`${base}/v1/models`, {
+      method: 'GET',
+      headers,
+    }).catch(() => null);
+    if (modelsResp?.ok) {
+      const mJson = (await modelsResp.json().catch(() => ({}))) as {
+        data?: Array<{id?: unknown}>;
+      };
+      for (const entry of mJson.data ?? []) {
+        if (typeof entry.id === 'string' && entry.id.trim() !== '') {
+          models.push(entry.id.trim());
+        }
+      }
+    }
+
+    return {
+      healthy,
+      status_code: healthResp?.status ?? 0,
+      version,
+      models,
+    };
+  }
+
+  /** `GET /api/channel/:id/sglang/status` — probes health, server info, and served models on an SGLang channel. */
+  async getSglangChannelStatus(id: number): Promise<Record<string, unknown>> {
+    const {base, firstKey} = await this.loadTypedChannelForOps(
+      id,
+      ChannelType.SGLang,
+      'SGLang',
+    );
+    const headers: Record<string, string> = {Accept: 'application/json'};
+    if (firstKey) {
+      headers.Authorization = `Bearer ${firstKey}`;
+    }
+
+    const healthResp = await this.fetchFn(`${base}/health`, {
+      method: 'GET',
+      headers,
+    }).catch(() => null);
+    const healthy = Boolean(healthResp?.ok);
+
+    let serverInfo: Record<string, unknown> = {};
+    const infoResp = await this.fetchFn(`${base}/get_server_info`, {
+      method: 'GET',
+      headers,
+    }).catch(() => null);
+    if (infoResp?.ok) {
+      const parsed = (await infoResp.json().catch(() => ({}))) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        serverInfo = parsed as Record<string, unknown>;
+      }
+    }
+
+    const models: string[] = [];
+    const modelsResp = await this.fetchFn(`${base}/v1/models`, {
+      method: 'GET',
+      headers,
+    }).catch(() => null);
+    if (modelsResp?.ok) {
+      const mJson = (await modelsResp.json().catch(() => ({}))) as {
+        data?: Array<{id?: unknown}>;
+      };
+      for (const entry of mJson.data ?? []) {
+        if (typeof entry.id === 'string' && entry.id.trim() !== '') {
+          models.push(entry.id.trim());
+        }
+      }
+    }
+
+    return {
+      healthy,
+      status_code: healthResp?.status ?? 0,
+      server_info: serverInfo,
+      models,
+    };
   }
 }

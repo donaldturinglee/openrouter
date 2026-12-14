@@ -199,6 +199,26 @@ function readConfiguredFields(entry: ModelPricingEntryDto | undefined): {
   };
 }
 
+function ToggleSwitch(props: {
+  'aria-label'?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <Switch
+      checked={props.checked}
+      disabled={props.disabled}
+      onCheckedChange={props.onCheckedChange}
+    >
+      <Switch.Control>
+        <Switch.Thumb />
+      </Switch.Control>
+      <Switch.HiddenInput aria-label={props['aria-label']} />
+    </Switch>
+  );
+}
+
 function SystemSettingsWorkbench(props: {
   optionMap: Record<string, string>;
   pricingSnapshot: ModelPricingSnapshotDto;
@@ -335,6 +355,230 @@ function SystemSettingsWorkbench(props: {
   const [newToolKey, setNewToolKey] = useState('');
   const [newToolPrice, setNewToolPrice] = useState('');
   const [savingTools, setSavingTools] = useState(false);
+
+  // 5. Phase 5 Model & Protocol Settings (`global`, `claude`, `gemini`, `grok`)
+  const initialUpgradePolicy = useMemo(() => {
+    try {
+      const parsed = JSON.parse(
+        optionMap['global.chat_completions_to_responses_policy'] ||
+          '{"enabled":false,"all_channels":true}',
+      ) as {
+        enabled?: boolean;
+        all_channels?: boolean;
+        channel_ids?: number[];
+        channel_types?: number[];
+        model_patterns?: string[];
+      };
+      return {
+        enabled: Boolean(parsed.enabled),
+        allChannels: parsed.all_channels !== false,
+        channelIds: Array.isArray(parsed.channel_ids)
+          ? parsed.channel_ids.join(',')
+          : '',
+        channelTypes: Array.isArray(parsed.channel_types)
+          ? parsed.channel_types.join(',')
+          : '',
+        modelPatterns: Array.isArray(parsed.model_patterns)
+          ? parsed.model_patterns.join(',')
+          : '',
+      };
+    } catch {
+      return {
+        enabled: false,
+        allChannels: true,
+        channelIds: '',
+        channelTypes: '',
+        modelPatterns: '',
+      };
+    }
+  }, [optionMap]);
+
+  const [globalPassThrough, setGlobalPassThrough] = useState(
+    () => optionMap['global.pass_through_request_enabled'] === 'true',
+  );
+  const [globalDisableStore, setGlobalDisableStore] = useState(
+    () =>
+      optionMap['global.disable_store'] === 'true' ||
+      optionMap.DisableStore === 'true',
+  );
+  const [thinkingBlacklistJson, setThinkingBlacklistJson] = useState(
+    () =>
+      optionMap['global.thinking_model_blacklist'] ||
+      '["moonshotai/kimi-k2-thinking","kimi-k2-thinking"]',
+  );
+  const [effortTailIdsJson, setEffortTailIdsJson] = useState(
+    () =>
+      optionMap['global.effort_tail_model_ids'] ||
+      '["gpt-5.1-codex-max","qwen-image-edit-max","qwen-max","stable-diffusion-3-medium","yi-medium"]',
+  );
+  const [upgradeEnabled, setUpgradeEnabled] = useState(
+    initialUpgradePolicy.enabled,
+  );
+  const [upgradeAllChannels, setUpgradeAllChannels] = useState(
+    initialUpgradePolicy.allChannels,
+  );
+  const [upgradeChannelIds, setUpgradeChannelIds] = useState(
+    initialUpgradePolicy.channelIds,
+  );
+  const [upgradeChannelTypes, setUpgradeChannelTypes] = useState(
+    initialUpgradePolicy.channelTypes,
+  );
+  const [upgradeModelPatterns, setUpgradeModelPatterns] = useState(
+    initialUpgradePolicy.modelPatterns,
+  );
+
+  const [claudeHeadersJson, setClaudeHeadersJson] = useState(
+    () => optionMap['claude.model_headers_settings'] || '{}',
+  );
+  const [claudeMaxTokensJson, setClaudeMaxTokensJson] = useState(
+    () => optionMap['claude.default_max_tokens'] || '{"default":8192}',
+  );
+  const [claudeThinkingAdapter, setClaudeThinkingAdapter] = useState(
+    () => (optionMap['claude.thinking_adapter_enabled'] ?? 'true') !== 'false',
+  );
+  const [claudeThinkingBudgetPct, setClaudeThinkingBudgetPct] = useState(
+    () =>
+      optionMap['claude.thinking_adapter_budget_tokens_percentage'] ?? '0.8',
+  );
+
+  const [geminiSafetyJson, setGeminiSafetyJson] = useState(
+    () => optionMap['gemini.safety_settings'] || '{"default":"OFF"}',
+  );
+  const [geminiVersionJson, setGeminiVersionJson] = useState(
+    () =>
+      optionMap['gemini.version_settings'] ||
+      '{"default":"v1beta","gemini-1.0-pro":"v1"}',
+  );
+  const [geminiImagineModelsJson, setGeminiImagineModelsJson] = useState(
+    () =>
+      optionMap['gemini.supported_imagine_models'] ||
+      '["gemini-2.0-flash-exp-image-generation","gemini-2.0-flash-exp","gemini-3-pro-image-preview","gemini-3-pro-image","gemini-2.5-flash-image"]',
+  );
+  const [geminiThinkingAdapter, setGeminiThinkingAdapter] = useState(
+    () => optionMap['gemini.thinking_adapter_enabled'] === 'true',
+  );
+  const [geminiThinkingBudgetPct, setGeminiThinkingBudgetPct] = useState(
+    () =>
+      optionMap['gemini.thinking_adapter_budget_tokens_percentage'] ?? '0.6',
+  );
+  const [geminiThoughtSig, setGeminiThoughtSig] = useState(
+    () =>
+      (optionMap['gemini.function_call_thought_signature_enabled'] ??
+        'true') !== 'false',
+  );
+  const [geminiRemoveRespId, setGeminiRemoveRespId] = useState(
+    () =>
+      (optionMap['gemini.remove_function_response_id_enabled'] ?? 'true') !==
+      'false',
+  );
+  const [savingProtocolSettings, setSavingProtocolSettings] = useState(false);
+
+  const handleSaveModelProtocolSettings = async (
+    e: FormEvent,
+  ): Promise<void> => {
+    e.preventDefault();
+    const parseIntCsv = (raw: string): number[] =>
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s !== '')
+        .map((s) => Math.trunc(Number(s)))
+        .filter((n) => Number.isFinite(n));
+    const patterns = upgradeModelPatterns
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s !== '');
+
+    const policyPayload = {
+      enabled: upgradeEnabled,
+      all_channels: upgradeAllChannels,
+      ...(upgradeChannelIds.trim() !== ''
+        ? {channel_ids: parseIntCsv(upgradeChannelIds)}
+        : {}),
+      ...(upgradeChannelTypes.trim() !== ''
+        ? {channel_types: parseIntCsv(upgradeChannelTypes)}
+        : {}),
+      model_patterns: patterns,
+    };
+
+    setSavingProtocolSettings(true);
+    try {
+      const res = await api.post<ApiEnvelope<null>>('/api/option/', {
+        options: [
+          {
+            key: 'global.pass_through_request_enabled',
+            value: String(globalPassThrough),
+          },
+          {key: 'global.disable_store', value: String(globalDisableStore)},
+          {
+            key: 'global.thinking_model_blacklist',
+            value: thinkingBlacklistJson.trim(),
+          },
+          {
+            key: 'global.effort_tail_model_ids',
+            value: effortTailIdsJson.trim(),
+          },
+          {
+            key: 'global.chat_completions_to_responses_policy',
+            value: JSON.stringify(policyPayload),
+          },
+          {
+            key: 'claude.model_headers_settings',
+            value: claudeHeadersJson.trim(),
+          },
+          {
+            key: 'claude.default_max_tokens',
+            value: claudeMaxTokensJson.trim(),
+          },
+          {
+            key: 'claude.thinking_adapter_enabled',
+            value: String(claudeThinkingAdapter),
+          },
+          {
+            key: 'claude.thinking_adapter_budget_tokens_percentage',
+            value: claudeThinkingBudgetPct.trim(),
+          },
+          {key: 'gemini.safety_settings', value: geminiSafetyJson.trim()},
+          {key: 'gemini.version_settings', value: geminiVersionJson.trim()},
+          {
+            key: 'gemini.supported_imagine_models',
+            value: geminiImagineModelsJson.trim(),
+          },
+          {
+            key: 'gemini.thinking_adapter_enabled',
+            value: String(geminiThinkingAdapter),
+          },
+          {
+            key: 'gemini.thinking_adapter_budget_tokens_percentage',
+            value: geminiThinkingBudgetPct.trim(),
+          },
+          {
+            key: 'gemini.function_call_thought_signature_enabled',
+            value: String(geminiThoughtSig),
+          },
+          {
+            key: 'gemini.remove_function_response_id_enabled',
+            value: String(geminiRemoveRespId),
+          },
+          {
+            key: 'grok.violation_deduction_enabled',
+            value: String(violationEnabled),
+          },
+          {
+            key: 'grok.violation_deduction_amount',
+            value: violationAmount.trim(),
+          },
+        ],
+      });
+      requireServerSuccess(res.data);
+      await mutateOptions();
+      toast.success(t('Model & protocol settings updated'));
+    } catch (err) {
+      handleServerError(err);
+    } finally {
+      setSavingProtocolSettings(false);
+    }
+  };
 
   const buildCurrentModelPricingDraft = (): Record<string, unknown> => {
     const draft: Record<string, unknown> = {
@@ -678,7 +922,7 @@ function SystemSettingsWorkbench(props: {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex items-center justify-between rounded border border-line p-3">
               <Text size="small">{t('Expose Ratio API')}</Text>
-              <Switch
+              <ToggleSwitch
                 aria-label="ExposeRatioEnabled"
                 checked={exposeRatioEnabled}
                 onCheckedChange={setExposeRatioEnabled}
@@ -687,7 +931,7 @@ function SystemSettingsWorkbench(props: {
 
             <div className="flex items-center justify-between rounded border border-line p-3">
               <Text size="small">{t('Self-Use Mode')}</Text>
-              <Switch
+              <ToggleSwitch
                 aria-label="SelfUseModeEnabled"
                 checked={selfUseModeEnabled}
                 onCheckedChange={setSelfUseModeEnabled}
@@ -696,7 +940,7 @@ function SystemSettingsWorkbench(props: {
 
             <div className="flex items-center justify-between rounded border border-line p-3">
               <Text size="small">{t('Pre-Consume Free Models')}</Text>
-              <Switch
+              <ToggleSwitch
                 aria-label="EnableFreeModelPreConsume"
                 checked={enableFreeModelPreConsume}
                 onCheckedChange={setEnableFreeModelPreConsume}
@@ -705,7 +949,7 @@ function SystemSettingsWorkbench(props: {
 
             <div className="flex items-center justify-between rounded border border-line p-3">
               <Text size="small">{t('Grok Violation Fee Enabled')}</Text>
-              <Switch
+              <ToggleSwitch
                 aria-label="ViolationDeductionEnabled"
                 checked={violationEnabled}
                 onCheckedChange={setViolationEnabled}
@@ -1063,6 +1307,268 @@ function SystemSettingsWorkbench(props: {
               ))
           )}
         </div>
+      </Card>
+
+      {/* 5. Phase 5 Model & Protocol Settings (`model_setting.global`, `claude`, `gemini`, `grok`) */}
+      <Card className="space-y-4 p-5">
+        <Heading as="h2" size="medium">
+          {t('Model & Protocol Settings')}
+        </Heading>
+
+        <form
+          onSubmit={(e) => void handleSaveModelProtocolSettings(e)}
+          className="space-y-4"
+          data-testid="model-protocol-settings-form"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+              <Text size="small">{t('Global Passthrough Mode')}</Text>
+              <ToggleSwitch
+                aria-label="GlobalPassThroughSwitch"
+                checked={globalPassThrough}
+                onCheckedChange={setGlobalPassThrough}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+              <Text size="small">{t('Global Disable Store')}</Text>
+              <ToggleSwitch
+                aria-label="GlobalDisableStoreSwitch"
+                checked={globalDisableStore}
+                onCheckedChange={setGlobalDisableStore}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormControl>
+              <FormControl.Label>
+                {t('Thinking Model Blacklist (JSON array)')}
+              </FormControl.Label>
+              <Textarea
+                aria-label="ThinkingModelBlacklist"
+                rows={2}
+                value={thinkingBlacklistJson}
+                onChange={(e) => setThinkingBlacklistJson(e.target.value)}
+                block
+              />
+            </FormControl>
+
+            <FormControl>
+              <FormControl.Label>
+                {t('Effort Tail Model IDs (JSON array)')}
+              </FormControl.Label>
+              <Textarea
+                aria-label="EffortTailModelIds"
+                rows={2}
+                value={effortTailIdsJson}
+                onChange={(e) => setEffortTailIdsJson(e.target.value)}
+                block
+              />
+            </FormControl>
+          </div>
+
+          <div className="space-y-3 rounded border border-line p-3">
+            <div className="flex items-center justify-between">
+              <Text weight="medium" size="small">
+                {t('Auto-Upgrade Chat/Claude to Responses')}
+              </Text>
+              <ToggleSwitch
+                aria-label="ChatToResponsesUpgradeSwitch"
+                checked={upgradeEnabled}
+                onCheckedChange={setUpgradeEnabled}
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <Text size="small">{t('Match All Channels')}</Text>
+              <ToggleSwitch
+                aria-label="ChatToResponsesAllChannelsSwitch"
+                checked={upgradeAllChannels}
+                onCheckedChange={setUpgradeAllChannels}
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <FormControl>
+                <FormControl.Label>
+                  {t('Model Regex Patterns (comma-separated)')}
+                </FormControl.Label>
+                <TextInput
+                  aria-label="ChatToResponsesModelPatterns"
+                  value={upgradeModelPatterns}
+                  onChange={(e) => setUpgradeModelPatterns(e.target.value)}
+                  placeholder="^gpt-5.*,^o[34].*"
+                  block
+                />
+              </FormControl>
+              <FormControl>
+                <FormControl.Label>Channel IDs (CSV)</FormControl.Label>
+                <TextInput
+                  aria-label="ChatToResponsesChannelIds"
+                  value={upgradeChannelIds}
+                  onChange={(e) => setUpgradeChannelIds(e.target.value)}
+                  placeholder="1,2"
+                  disabled={upgradeAllChannels}
+                  block
+                />
+              </FormControl>
+              <FormControl>
+                <FormControl.Label>Channel Types (CSV)</FormControl.Label>
+                <TextInput
+                  aria-label="ChatToResponsesChannelTypes"
+                  value={upgradeChannelTypes}
+                  onChange={(e) => setUpgradeChannelTypes(e.target.value)}
+                  placeholder="1,57"
+                  disabled={upgradeAllChannels}
+                  block
+                />
+              </FormControl>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormControl>
+              <FormControl.Label>
+                {t('Claude Model Headers Settings (JSON)')}
+              </FormControl.Label>
+              <Textarea
+                aria-label="ClaudeModelHeadersSettings"
+                rows={2}
+                value={claudeHeadersJson}
+                onChange={(e) => setClaudeHeadersJson(e.target.value)}
+                block
+              />
+            </FormControl>
+
+            <FormControl>
+              <FormControl.Label>
+                {t('Claude Default Max Tokens (JSON)')}
+              </FormControl.Label>
+              <Textarea
+                aria-label="ClaudeDefaultMaxTokens"
+                rows={2}
+                value={claudeMaxTokensJson}
+                onChange={(e) => setClaudeMaxTokensJson(e.target.value)}
+                block
+              />
+            </FormControl>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+              <Text size="small">{t('Claude Thinking Adapter Enabled')}</Text>
+              <ToggleSwitch
+                aria-label="ClaudeThinkingAdapterSwitch"
+                checked={claudeThinkingAdapter}
+                onCheckedChange={setClaudeThinkingAdapter}
+              />
+            </div>
+
+            <FormControl>
+              <FormControl.Label>
+                {t('Claude Thinking Budget Percentage')}
+              </FormControl.Label>
+              <TextInput
+                aria-label="ClaudeThinkingBudgetPercentage"
+                value={claudeThinkingBudgetPct}
+                onChange={(e) => setClaudeThinkingBudgetPct(e.target.value)}
+                block
+              />
+            </FormControl>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <FormControl>
+              <FormControl.Label>
+                {t('Gemini Safety Settings (JSON)')}
+              </FormControl.Label>
+              <Textarea
+                aria-label="GeminiSafetySettings"
+                rows={2}
+                value={geminiSafetyJson}
+                onChange={(e) => setGeminiSafetyJson(e.target.value)}
+                block
+              />
+            </FormControl>
+
+            <FormControl>
+              <FormControl.Label>
+                {t('Gemini Version Settings (JSON)')}
+              </FormControl.Label>
+              <Textarea
+                aria-label="GeminiVersionSettings"
+                rows={2}
+                value={geminiVersionJson}
+                onChange={(e) => setGeminiVersionJson(e.target.value)}
+                block
+              />
+            </FormControl>
+
+            <FormControl>
+              <FormControl.Label>
+                {t('Gemini Supported Imagine Models (JSON array)')}
+              </FormControl.Label>
+              <Textarea
+                aria-label="GeminiSupportedImagineModels"
+                rows={2}
+                value={geminiImagineModelsJson}
+                onChange={(e) => setGeminiImagineModelsJson(e.target.value)}
+                block
+              />
+            </FormControl>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+              <Text size="small">{t('Gemini Thinking Adapter Enabled')}</Text>
+              <ToggleSwitch
+                aria-label="GeminiThinkingAdapterSwitch"
+                checked={geminiThinkingAdapter}
+                onCheckedChange={setGeminiThinkingAdapter}
+              />
+            </div>
+
+            <FormControl>
+              <FormControl.Label>
+                {t('Gemini Thinking Budget Percentage')}
+              </FormControl.Label>
+              <TextInput
+                aria-label="GeminiThinkingBudgetPercentage"
+                value={geminiThinkingBudgetPct}
+                onChange={(e) => setGeminiThinkingBudgetPct(e.target.value)}
+                block
+              />
+            </FormControl>
+
+            <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+              <Text size="small">{t('Gemini Thought Signature Enabled')}</Text>
+              <ToggleSwitch
+                aria-label="GeminiThoughtSignatureSwitch"
+                checked={geminiThoughtSig}
+                onCheckedChange={setGeminiThoughtSig}
+              />
+            </div>
+
+            <div className="flex items-center justify-between rounded border border-line px-3 py-2">
+              <Text size="small">{t('Gemini Strip Function Response ID')}</Text>
+              <ToggleSwitch
+                aria-label="GeminiRemoveFunctionResponseIdSwitch"
+                checked={geminiRemoveRespId}
+                onCheckedChange={setGeminiRemoveRespId}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={savingProtocolSettings}
+              data-testid="save-model-protocol-settings-btn"
+            >
+              {t('Save Model & Protocol Settings')}
+            </Button>
+          </div>
+        </form>
       </Card>
     </div>
   );

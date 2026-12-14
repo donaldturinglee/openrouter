@@ -202,6 +202,34 @@ export const CHANNEL_TYPE_NAMES: Readonly<Record<number, string>> = {
   63: 'SGLang',
 };
 
+/** Symbolic coding-plan virtual base URLs (`new-api/constant/channel.go:ChannelSpecialBases`). */
+export interface ChannelSpecialBaseSpec {
+  readonly claudeBaseUrl: string;
+  readonly openAIBaseUrl: string;
+}
+
+/** Map of symbolic coding-plan `base_url` keys to protocol-specific upstream base URLs. */
+export const CHANNEL_SPECIAL_BASES: Readonly<
+  Record<string, ChannelSpecialBaseSpec>
+> = {
+  'glm-coding-plan': {
+    claudeBaseUrl: 'https://open.bigmodel.cn/api/anthropic',
+    openAIBaseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
+  },
+  'glm-coding-plan-international': {
+    claudeBaseUrl: 'https://api.z.ai/api/anthropic',
+    openAIBaseUrl: 'https://api.z.ai/api/coding/paas/v4',
+  },
+  'kimi-coding-plan': {
+    claudeBaseUrl: 'https://api.kimi.com/coding',
+    openAIBaseUrl: 'https://api.kimi.com/coding/v1',
+  },
+  'doubao-coding-plan': {
+    claudeBaseUrl: 'https://ark.cn-beijing.volces.com/api/coding',
+    openAIBaseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+  },
+};
+
 /** Structured JSON stored in `channels.setting` (`ChannelSettings`). */
 export interface ChannelSettingsJson {
   force_format?: boolean;
@@ -220,12 +248,26 @@ export interface ChannelSettingsJson {
   [key: string]: unknown;
 }
 
-/** Route entry inside `AdvancedCustomConfig` (type 58). */
+/** Auth override inside `AdvancedCustomRouteJson`. */
+export interface AdvancedCustomAuthJson {
+  mode?: '' | 'none' | 'header' | 'query';
+  header_name?: string;
+  value_template?: string;
+  query_param?: string;
+}
+
+/** Route entry inside `AdvancedCustomConfig` (`ChannelType.AdvancedCustom = 58`). */
 export interface AdvancedCustomRouteJson {
   path?: string;
   upstream_path?: string;
+  upstream_url?: string;
   method?: string;
   enabled?: boolean;
+  models?: string[];
+  converter?: string;
+  response_converter?: string;
+  pass_through_body_enabled?: boolean;
+  auth?: AdvancedCustomAuthJson;
   [key: string]: unknown;
 }
 
@@ -233,6 +275,7 @@ export interface AdvancedCustomRouteJson {
 export interface AdvancedCustomConfigJson {
   preset?: string;
   routes?: Record<string, AdvancedCustomRouteJson> | AdvancedCustomRouteJson[];
+  advanced_routes?: AdvancedCustomRouteJson[];
   [key: string]: unknown;
 }
 
@@ -240,7 +283,17 @@ export interface AdvancedCustomConfigJson {
 export interface ChannelOtherSettingsJson {
   vertex_key_type?: string;
   vertex_api_version?: string;
-  tool_loss_policy?: '' | 'drop' | 'error';
+  aws_key_type?: '' | 'ak_sk' | 'api_key';
+  aws_bedrock_mode?: '' | 'invoke_model' | 'mantle';
+  claude_beta_query?: boolean;
+  ollama_openai_chat?: boolean;
+  allow_service_tier?: boolean;
+  allow_inference_geo?: boolean;
+  allow_speed?: boolean;
+  disable_store?: boolean;
+  allow_safety_identifier?: boolean;
+  allow_include_obfuscation?: boolean;
+  tool_loss_policy?: '' | 'allow' | 'safe' | 'strict' | 'drop' | 'error';
   upstream_model_update_check_enabled?: boolean;
   upstream_model_update_auto_add?: boolean;
   upstream_model_update_ignored_models?: string[];

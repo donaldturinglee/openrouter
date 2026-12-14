@@ -1157,6 +1157,13 @@ export async function parseUpstreamRelayError(
     const raw = JSON.parse(bodyText) as unknown;
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       parsed = raw as Record<string, unknown>;
+    } else if (
+      Array.isArray(raw) &&
+      raw[0] &&
+      typeof raw[0] === 'object' &&
+      !Array.isArray(raw[0])
+    ) {
+      parsed = raw[0] as Record<string, unknown>;
     }
   } catch {
     const msg = showBodyWhenFail
