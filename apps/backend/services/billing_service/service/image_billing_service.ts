@@ -191,12 +191,6 @@ export async function recheckOutboundImageBilling(params: {
   const count = resolveImageRequestCount(outboundImageCount);
   info.imageRequestCount = count;
 
-  const enableFreeModelPreConsume = optionCenter.getBool(
-    'quota_setting.enable_free_model_pre_consume',
-    true,
-  );
-  const groupRatio = info.priceData.groupRatioInfo.groupRatio;
-
   let targetQuota: number;
   try {
     if (info.tieredSnapshot !== null) {
@@ -212,20 +206,14 @@ export async function recheckOutboundImageBilling(params: {
         Date.now(),
         snap.requestContext,
       );
-      let quotaBeforeGroup = (evalOut.rawCost / 1_000_000) * snap.quotaPerUnit;
+      let rawQuota = (evalOut.rawCost / 1_000_000) * snap.quotaPerUnit;
       if (evalOut.billingUnit !== 'request') {
-        quotaBeforeGroup *= snap.preConsumeMultiplier;
+        rawQuota *= snap.preConsumeMultiplier;
       }
-      targetQuota =
-        !enableFreeModelPreConsume && groupRatio === 0
-          ? 0
-          : quotaRoundStrict(quotaBeforeGroup * groupRatio, onSysError);
+      targetQuota = quotaRoundStrict(rawQuota, onSysError);
 
       info.tieredSnapshot = {
         ...snap,
-        groupRatio,
-        estimatedQuotaBeforeGroup: quotaBeforeGroup,
-        estimatedQuotaAfterGroup: targetQuota,
         estimatedTier: evalOut.matchedTier,
         estimatedBillingUnit: evalOut.billingUnit,
         estimatedFixedPrice: evalOut.fixedPrice,
@@ -238,7 +226,7 @@ export async function recheckOutboundImageBilling(params: {
         targetQuota = 0;
       } else {
         const raw = info.priceData.applyOtherRatiosToFloat(
-          info.priceData.modelPrice * quotaPerUnit * groupRatio,
+          info.priceData.modelPrice * quotaPerUnit,
         );
         targetQuota = quotaFromFloatStrict(raw, onSysError);
       }
@@ -486,7 +474,6 @@ export function calculateImageSettlementQuota(params: {
 } {
   const {priceData, tieredSnapshot, chargedImageCount, usage, optionCenter} =
     params;
-  const groupRatio = priceData.groupRatioInfo.groupRatio;
 
   if (tieredSnapshot !== null) {
     const promptTokens = usage.prompt_tokens ?? 0;
@@ -510,7 +497,7 @@ export function calculateImageSettlementQuota(params: {
       tieredSnapshot.requestContext,
     );
     const rawQuota =
-      (evalOut.rawCost / 1_000_000) * tieredSnapshot.quotaPerUnit * groupRatio;
+      (evalOut.rawCost / 1_000_000) * tieredSnapshot.quotaPerUnit;
     const rounded = quotaRoundChecked(rawQuota, params.onSysError);
     return {
       ...rounded,
@@ -523,9 +510,9 @@ export function calculateImageSettlementQuota(params: {
   const quotaPerUnit = getQuotaPerUnit(optionCenter);
   if (priceData.usePrice) {
     priceData.addOtherRatio('n', chargedImageCount);
-    let baseDec = new Decimal(priceData.modelPrice)
-      .mul(new Decimal(quotaPerUnit))
-      .mul(new Decimal(groupRatio));
+    let baseDec = new Decimal(priceData.modelPrice).mul(
+      new Decimal(quotaPerUnit),
+    );
     baseDec = priceData.applyOtherRatiosToDecimal(baseDec);
     return quotaFromDecimalChecked(baseDec, params.onSysError);
   }
@@ -535,7 +522,7 @@ export function calculateImageSettlementQuota(params: {
   const completionTokens = usage.completion_tokens ?? 0;
   const imgTokens = usage.prompt_tokens_details?.image_tokens ?? 0;
   const textTokens = Math.max(0, promptTokens - imgTokens);
-  const ratio = new Decimal(priceData.modelRatio).mul(new Decimal(groupRatio));
+  const ratio = new Decimal(priceData.modelRatio);
 
   if (completionTokens > 0 || imgTokens > 0) {
     let dec = new Decimal(textTokens)

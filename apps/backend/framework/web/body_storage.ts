@@ -446,7 +446,7 @@ async function scanTopLevelScalarFieldsFromDisk(
   const found: Record<string, unknown> = {};
   const total = storage.size();
 
-  // Stream through bounded windows to capture small top-level scalar values (`"model"`, `"group"`)
+  // Stream through bounded windows to capture small top-level scalar values (such as `"model"`)
   // without holding multi-megabyte string values (like base64 images) in a parsed AST!
   let depth = 0;
   let rootObject = false;

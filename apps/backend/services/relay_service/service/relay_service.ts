@@ -59,7 +59,6 @@ import {
   preConsumeBilling,
   settleBilling,
   type BillingSessionDeps,
-  type SubscriptionProviderHooks,
 } from '../../billing_service/service/billing_session.js';
 import {
   NotifyType,
@@ -70,11 +69,7 @@ import {
   extractOutboundImageCount,
   recheckOutboundImageBilling,
 } from '../../billing_service/service/image_billing_service.js';
-import {
-  prepareModelPricing,
-  recalculateTieredQuotaForGroup,
-  resolveGroupRatioInfo,
-} from '../../billing_service/service/pricing_engine.js';
+import {prepareModelPricing} from '../../billing_service/service/pricing_engine.js';
 import {validateRequestBillingMultipliers} from '../../billing_service/service/request_validation.js';
 import {calculateTextQuotaSummary} from '../../billing_service/service/text_quota_service.js';
 import {
@@ -164,13 +159,11 @@ export interface RelayServiceDeps {
   readonly logService: LogService;
   readonly quotaStore: QuotaAccountingStore;
   readonly notificationService?: UserNotificationService;
-  readonly subscriptionHooks?: SubscriptionProviderHooks;
   readonly requestPluginHooks?: RequestPluginHooks;
   readonly affinityResolver?: ChannelAffinityResolver;
   readonly affinityService?: ChannelAffinityService;
   readonly quotaAnalytics?: QuotaDataAnalyticsService;
   readonly perfMetricsService?: PerfMetricsService;
-  readonly onChannelAutoDisabled?: (channelId: number) => void;
   readonly fetchFn?: typeof fetch;
   readonly onLog?: (line: string) => void;
 }
@@ -772,10 +765,7 @@ async function parseAndValidateProtocolPayload(params: {
       tokenCountMeta: extractResponsesCompactionTokenCountMeta(compactReq),
       buildAttemptBody: async (curReq, adaptor, info, _raw, ctx) => {
         const chType = info.getChannelType();
-        const {apiType} = channelTypeToApiType(
-          chType,
-          Boolean(info.channelMeta?.channelSetting.task_plugin_key),
-        );
+        const {apiType} = channelTypeToApiType(chType);
         if (!supportsResponsesCompact(chType, apiType)) {
           throw new NewApiError(
             'responses/compact endpoint is not supported by this channel',
@@ -1200,11 +1190,8 @@ export class RelayService {
     };
   }
 
-  private createAdaptorForChannel(
-    channelType: number,
-    hasProviderPlugin = false,
-  ): ChannelAdaptor {
-    const {apiType} = channelTypeToApiType(channelType, hasProviderPlugin);
+  private createAdaptorForChannel(channelType: number): ChannelAdaptor {
+    const {apiType} = channelTypeToApiType(channelType);
     const adaptor = getAdaptor(apiType, this.getAdaptorRuntimeDeps());
     if (!adaptor) {
       throw new NewApiError(
@@ -1224,7 +1211,6 @@ export class RelayService {
       store: this.deps.quotaStore,
       optionCenter: this.deps.optionCenter,
       notificationService: this.deps.notificationService,
-      subscriptionHooks: this.deps.subscriptionHooks,
       onLog: this.deps.onLog,
     };
   }
@@ -1282,9 +1268,6 @@ export class RelayService {
     await settleBilling(info, summary.quota, this.getBillingSessionDeps());
 
     const useTimeSeconds = Math.floor((Date.now() - info.startTimeMs) / 1000);
-    const userGroupRatio = info.priceData.groupRatioInfo.hasSpecialRatio
-      ? info.priceData.groupRatioInfo.groupSpecialRatio
-      : -1;
 
     await this.deps.logService.recordConsumeLog({
       info,
@@ -1295,12 +1278,10 @@ export class RelayService {
       useTimeSeconds,
       upstreamRequestId,
       modelRatio: summary.modelRatio,
-      groupRatio: summary.groupRatio,
       completionRatio: summary.completionRatio,
       cacheTokens: summary.cacheTokens,
       cacheRatio: summary.cacheRatio,
       modelPrice: summary.modelPrice,
-      userGroupRatio,
       quotaSummary: summary,
     });
 
@@ -1310,7 +1291,6 @@ export class RelayService {
       tokenId: info.tokenId,
       tokenName: info.tokenName,
       modelName: info.getBillingModelName() || info.originModelName,
-      group: info.usingGroup,
       channelId,
       quota: summary.quota,
       tokenUsed: summary.promptTokens + summary.completionTokens,
@@ -1388,7 +1368,6 @@ export class RelayService {
       void this.deps.affinityService
         ?.notifyChannelDisabled(selected.channelId)
         .catch(() => undefined);
-      this.deps.onChannelAutoDisabled?.(selected.channelId);
       void this.deps.channelCache
         .updateChannelOrKeyStatus({
           channelId: selected.channelId,
@@ -1503,16 +1482,11 @@ export class RelayService {
       requestId: ctx.requestId,
       userId: relayAuth.user.id,
       username: relayAuth.user.username,
-      userGroup: relayAuth.user.group || 'default',
-      usingGroup: initialChannel.selectedGroup || relayAuth.usingGroup,
       recordIpLog,
       clientIp: ctx.clientIp,
       tokenId: isPlayground ? 0 : relayAuth.token.id,
       tokenKey: isPlayground ? '' : relayAuth.token.key,
-      tokenName: isPlayground
-        ? `playground-${initialChannel.selectedGroup || relayAuth.usingGroup}`
-        : relayAuth.token.name,
-      tokenGroup: relayAuth.usingGroup,
+      tokenName: isPlayground ? 'playground' : relayAuth.token.name,
       tokenUnlimited: isPlayground ? false : relayAuth.token.unlimitedQuota,
       isPlayground,
       relayMode: parsedProtocol.relayMode,
@@ -1577,8 +1551,6 @@ export class RelayService {
     try {
       const prepared = prepareModelPricing({
         originModelName: info.originModelName,
-        userGroup: info.userGroup,
-        usingGroup: info.usingGroup,
         promptTokens: info.estimatePromptTokens,
         relayFormat: info.relayFormat,
         userSetting: info.userSetting,
@@ -1657,7 +1629,6 @@ export class RelayService {
       if (!isFirstAttempt) {
         const reselection = await selectChannelForRequest({
           channelCache: this.deps.channelCache,
-          optionCenter: this.deps.optionCenter,
           constraints,
           modelName: info.originModelName,
           retryParam,
@@ -1679,39 +1650,8 @@ export class RelayService {
             channelCache: this.deps.channelCache,
             channel: reselection.channel,
             originModelName: info.originModelName,
-            selectedGroup: reselection.selectedGroup || info.usingGroup,
             retryParam,
           });
-          if (info.isPlayground) {
-            info.tokenName = `playground-${currentSelected.selectedGroup}`;
-          }
-          if (
-            currentSelected.selectedGroup &&
-            currentSelected.selectedGroup !== info.usingGroup
-          ) {
-            const nextGroupRatio = resolveGroupRatioInfo(
-              this.deps.optionCenter,
-              info.userGroup,
-              currentSelected.selectedGroup,
-            );
-            info.priceData.groupRatioInfo = nextGroupRatio;
-            if (info.tieredSnapshot) {
-              const recalc = recalculateTieredQuotaForGroup(
-                info.tieredSnapshot,
-                nextGroupRatio,
-                this.deps.optionCenter.getBool(
-                  'quota_setting.enable_free_model_pre_consume',
-                  true,
-                ),
-                (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
-              );
-              info.priceData.quotaToPreConsume = recalc.preConsumedQuota;
-              info.priceData.freeModel = recalc.freeModel;
-              if (info.billing && recalc.preConsumedQuota > 0) {
-                await info.billing.reserve(recalc.preConsumedQuota);
-              }
-            }
-          }
           updateRequestContext(req, {selectedChannel: currentSelected});
         } catch (err) {
           const msg =
@@ -1786,7 +1726,6 @@ export class RelayService {
       try {
         const adaptor = this.createAdaptorForChannel(
           currentSelected.channelType,
-          Boolean(currentSelected.setting.task_plugin_key),
         );
         adaptor.init(info);
 
@@ -1963,7 +1902,6 @@ export class RelayService {
           attemptUsage?.prompt_tokens_details?.cached_tokens ?? 0;
         this.deps.perfMetricsService?.recordRelaySample({
           modelName: info.getBillingModelName() || info.originModelName,
-          group: info.usingGroup,
           channelId: currentSelected.channelId,
           statusCode: 200,
           ttftMs: ttftMs > 0 ? ttftMs : latencyMs,
@@ -1976,7 +1914,6 @@ export class RelayService {
             session: ctx.affinitySession,
             succeededChannelId: currentSelected.channelId,
             modelName: info.originModelName,
-            usingGroup: info.usingGroup,
             promptCacheTokens: cachedToks,
           });
         }
@@ -2037,7 +1974,6 @@ export class RelayService {
     )!;
     this.deps.perfMetricsService?.recordRelaySample({
       modelName: info.getBillingModelName() || info.originModelName,
-      group: info.usingGroup,
       channelId: currentSelected.channelId,
       statusCode: finalErr.statusCode || 500,
       errorCode: finalErr.errorCode || '',

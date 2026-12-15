@@ -12,42 +12,31 @@ import {
 import {
   CHANNEL_STATUS_ENABLED,
   channels,
-  parseChannelGroups,
   parseChannelModels,
   type ChannelRow,
 } from '../domain/channel.js';
 
 const ABILITY_INSERT_CHUNK_SIZE = 50;
 
-/** Builds deduplicated `NewAbilityRow` entries for a channel's `(group x model)` cartesian product. */
+/** Builds deduplicated `NewAbilityRow` entries for a channel's configured models. */
 export function buildAbilitiesForChannel(
   channel: Pick<
     ChannelRow,
-    'id' | 'models' | 'group' | 'status' | 'priority' | 'weight' | 'tag'
+    'id' | 'models' | 'status' | 'priority' | 'weight' | 'tag'
   >,
 ): NewAbilityRow[] {
   const modelsList = parseChannelModels(channel.models);
-  const groupsList = parseChannelGroups(channel.group);
-  const seen = new Set<string>();
   const rows: NewAbilityRow[] = [];
 
   for (const modelName of modelsList) {
-    for (const groupName of groupsList) {
-      const compositeKey = `${groupName}\x00${modelName}`;
-      if (seen.has(compositeKey)) {
-        continue;
-      }
-      seen.add(compositeKey);
-      rows.push({
-        group: groupName,
-        model: modelName,
-        channelId: channel.id,
-        enabled: channel.status === CHANNEL_STATUS_ENABLED,
-        priority: channel.priority ?? 0,
-        weight: Math.max(0, channel.weight ?? 0),
-        tag: channel.tag ?? null,
-      });
-    }
+    rows.push({
+      model: modelName,
+      channelId: channel.id,
+      enabled: channel.status === CHANNEL_STATUS_ENABLED,
+      priority: channel.priority ?? 0,
+      weight: Math.max(0, channel.weight ?? 0),
+      tag: channel.tag ?? null,
+    });
   }
   return rows;
 }
@@ -57,7 +46,7 @@ export async function insertChannelAbilities(
   db: QueryExecutor,
   channel: Pick<
     ChannelRow,
-    'id' | 'models' | 'group' | 'status' | 'priority' | 'weight' | 'tag'
+    'id' | 'models' | 'status' | 'priority' | 'weight' | 'tag'
   >,
 ): Promise<void> {
   const rows = buildAbilitiesForChannel(channel);
@@ -75,7 +64,7 @@ export async function insertChannelsAbilitiesBatch(
   db: QueryExecutor,
   channelList: readonly Pick<
     ChannelRow,
-    'id' | 'models' | 'group' | 'status' | 'priority' | 'weight' | 'tag'
+    'id' | 'models' | 'status' | 'priority' | 'weight' | 'tag'
   >[],
 ): Promise<void> {
   const allRows: NewAbilityRow[] = [];
@@ -117,7 +106,7 @@ export async function replaceChannelAbilities(
   db: DatabaseClient,
   channel: Pick<
     ChannelRow,
-    'id' | 'models' | 'group' | 'status' | 'priority' | 'weight' | 'tag'
+    'id' | 'models' | 'status' | 'priority' | 'weight' | 'tag'
   >,
 ): Promise<void> {
   await db.transaction(async (tx) => {
@@ -189,35 +178,20 @@ export async function updateAbilityByTag(
   await db.update(abilities).set(updateSet).where(eq(abilities.tag, tag));
 }
 
-/** Selects all rows from `abilities`. */
-export async function listAllAbilities(
+/** Selects enabled `abilities` for `modelName` ordered by `priority DESC, weight DESC`. */
+export async function listEnabledAbilitiesByModel(
   db: QueryExecutor,
-): Promise<AbilityRow[]> {
-  return db.select().from(abilities);
-}
-
-/** Selects enabled `abilities` for `(group, modelName)` ordered by `priority DESC, weight DESC`. */
-export async function listEnabledAbilitiesByGroupAndModel(
-  db: QueryExecutor,
-  group: string,
   modelName: string,
 ): Promise<AbilityRow[]> {
   return db
     .select()
     .from(abilities)
-    .where(
-      and(
-        eq(abilities.group, group),
-        eq(abilities.model, modelName),
-        eq(abilities.enabled, true),
-      ),
-    )
+    .where(and(eq(abilities.model, modelName), eq(abilities.enabled, true)))
     .orderBy(desc(abilities.priority), desc(abilities.weight));
 }
 
 /** Enabled ability row joined with its parent channel type (`GetAllEnableAbilityWithChannels`). */
 export interface EnabledAbilityWithChannel {
-  readonly group: string;
   readonly model: string;
   readonly channelId: number;
   readonly channelName: string;
@@ -230,7 +204,6 @@ export async function listEnabledAbilitiesWithChannels(
 ): Promise<EnabledAbilityWithChannel[]> {
   const rows = await db
     .select({
-      group: abilities.group,
       model: abilities.model,
       channelId: abilities.channelId,
       channelName: channels.name,
@@ -242,22 +215,14 @@ export async function listEnabledAbilitiesWithChannels(
   return rows;
 }
 
-/** Lists distinct enabled model names across all groups or within specific `groups`. */
+/** Lists distinct enabled model names. */
 export async function listDistinctEnabledModels(
   db: QueryExecutor,
-  groups?: readonly string[],
 ): Promise<string[]> {
-  if (groups && groups.length === 0) {
-    return [];
-  }
-  const whereClause =
-    groups && groups.length > 0
-      ? and(eq(abilities.enabled, true), inArray(abilities.group, [...groups]))
-      : eq(abilities.enabled, true);
   const rows = await db
     .selectDistinct({model: abilities.model})
     .from(abilities)
-    .where(whereClause);
+    .where(eq(abilities.enabled, true));
   return rows
     .map((r) => r.model)
     .filter((m) => m !== '')

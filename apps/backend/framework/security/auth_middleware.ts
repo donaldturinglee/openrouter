@@ -36,7 +36,6 @@ export interface AuthenticatedActor {
   readonly username?: string;
   readonly role: number;
   readonly status: number;
-  readonly group?: string;
   readonly email?: string;
   readonly setting?: string;
   readonly sessionId?: string;
@@ -64,7 +63,7 @@ export type RequestActorResolver = (
   req: Request,
 ) => Promise<AuthenticatedActor | ActorResolutionOutcome | undefined>;
 
-/** Verified claims carried inside an internal HS256 console access JWT (`role`/`status`/`group` never trusted). */
+/** Verified claims carried inside an internal HS256 console access JWT (`role`/`status` never trusted). */
 export interface VerifiedAccessTokenClaims {
   readonly userId: number;
   readonly sid: string;
@@ -134,7 +133,7 @@ function isInternalJwtPayload(token: string): boolean {
 
 /**
  * Issues a 15-minute HS256 access JWT carrying `sub`, `sid`, `uv`, `sv`, and `jti`
- * (never embedding or trusting `role`, `status`, or `group` permissions).
+ * (never embedding or trusting `role` or `status` permissions).
  */
 export async function issueAccessToken(
   sessionSecret: string,

@@ -20,7 +20,6 @@ interface DashboardDataPayload {
     createdAt: number;
     modelName: string;
     username: string;
-    group: string;
     count: number;
     quota: number;
     tokenUsed: number;
@@ -78,7 +77,6 @@ interface SankeyPayload {
 interface PerfSummaryPayload {
   items: Array<{
     model_name: string;
-    group: string;
     total_requests: number;
     success_count: number;
     avg_ttft_ms: number;
@@ -97,25 +95,21 @@ function DashboardSubNav() {
 
   const tabs = [
     {
-      to: '/dashboard/overview',
-      match: ['/dashboard', '/dashboard/overview'],
+      to: '/overview',
       label: t('Overview'),
     },
     {
       to: '/dashboard/models',
-      match: ['/dashboard/models'],
       label: t('Models Analytics'),
     },
     {
       to: '/dashboard/flow',
-      match: ['/dashboard/flow'],
       label: t('Traffic Flow'),
     },
     ...(isAdmin
       ? [
           {
             to: '/dashboard/users',
-            match: ['/dashboard/users'],
             label: t('Users Analytics'),
           },
         ]
@@ -124,11 +118,11 @@ function DashboardSubNav() {
 
   return (
     <nav
-      aria-label="Dashboard sections"
+      aria-label={t('Dashboard sections')}
       className="flex flex-wrap gap-2 border-b border-line pb-4"
     >
       {tabs.map((tab) => {
-        const active = tab.match.includes(location.pathname);
+        const active = tab.to === location.pathname;
         return (
           <Link
             key={tab.to}
@@ -144,7 +138,7 @@ function DashboardSubNav() {
   );
 }
 
-/** `/dashboard` & `/dashboard/overview` */
+/** `/overview` */
 export function DashboardOverviewPage() {
   const {t, language} = useTranslation();
   const systemName = useSystemConfigStore((s) => s.systemName);
@@ -463,7 +457,7 @@ export function DashboardModelsPage() {
                   <th className="py-2.5 pr-4">{t('Requests')}</th>
                   <th className="py-2.5 pr-4">{t('Tokens')}</th>
                   <th className="py-2.5 pr-4">{t('Spend')}</th>
-                  <th className="py-2.5 pr-4">TTFT (ms)</th>
+                  <th className="py-2.5 pr-4">{t('TTFT (ms)')}</th>
                   <th className="py-2.5 pr-4">TPS</th>
                   <th className="py-2.5">{t('Availability')}</th>
                 </tr>
@@ -511,9 +505,9 @@ export function DashboardModelsPage() {
 
 /**
  * `/dashboard/flow` — Role-Isolated Traffic Sankey Diagram:
- * - Common user: `token -> group -> model`
- * - Admin: `user -> group -> model -> channel` (no tokens!)
- * - Root: `user -> token -> group -> model -> channel`
+ * - Common user: `token -> model`
+ * - Admin: `user -> model -> channel` (no tokens!)
+ * - Root: `user -> token -> model -> channel`
  */
 export function DashboardFlowPage() {
   const {t, language} = useTranslation();

@@ -494,7 +494,7 @@ export function matchAdvancedCustomRoute(
 }
 
 /**
- * Declarative `AdvancedCustom` (`58`), `vLLM` (`62`), `SGLang` (`63`), and `ProviderPlugin` (`61`) adaptor.
+ * Declarative adaptor for AdvancedCustom, vLLM, and SGLang channels.
  */
 export class AdvancedCustomAdaptor extends BaseChannelAdaptor {
   private readonly openAiDelegate: FullOpenAIAdaptor;

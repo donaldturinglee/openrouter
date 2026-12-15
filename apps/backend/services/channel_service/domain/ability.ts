@@ -9,13 +9,12 @@ import {
 } from 'drizzle-orm/pg-core';
 
 /**
- * Denormalized `(group, model, channel_id)` routing index table (`abilities`),
+ * Denormalized `(model, channel_id)` routing index table (`abilities`),
  * aligned with `new-api/model/ability.go`.
  */
 export const abilities = pgTable(
   'abilities',
   {
-    group: varchar('group', {length: 64}).notNull(),
     model: varchar('model', {length: 255}).notNull(),
     channelId: integer('channel_id').notNull(),
     enabled: boolean('enabled').notNull().default(false),
@@ -26,7 +25,7 @@ export const abilities = pgTable(
   (table) => [
     primaryKey({
       name: 'pk_abilities',
-      columns: [table.group, table.model, table.channelId],
+      columns: [table.model, table.channelId],
     }),
     index('idx_abilities_channel_id').on(table.channelId),
     index('idx_abilities_priority').on(table.priority),

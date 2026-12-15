@@ -5,7 +5,6 @@ import {
   Drawer,
   FormControl,
   Heading,
-  NativeSelect,
   Switch,
   Text,
   TextInput,
@@ -20,7 +19,6 @@ import {
   type UrlDataTableColumn,
 } from '@/components/data-table/UrlDataTable';
 import {useUrlTableState} from '@/components/data-table/useUrlTableState';
-import {AutoGroupOrderEditor} from '@/features/keys/AutoGroupOrderEditor';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {
@@ -46,9 +44,6 @@ export interface RelayTokenItem {
   model_limits: string;
   allow_ips: string;
   used_quota: number;
-  group: string;
-  cross_group_retry: boolean;
-  auto_groups: string[] | null;
   allow_user_quota_query: boolean;
 }
 
@@ -57,11 +52,6 @@ interface TokensPageResponse {
   page_size: number;
   total: number;
   items: RelayTokenItem[];
-}
-
-interface AutoGroupsOptionResponse {
-  groups: string[];
-  max_count: number;
 }
 
 async function copyTextSafely(text: string): Promise<boolean> {
@@ -131,9 +121,6 @@ export function KeysPage() {
   const [drawerMode, setDrawerMode] = useState<'create' | 'edit' | null>(null);
   const [editingToken, setEditingToken] = useState<RelayTokenItem | null>(null);
   const [formName, setFormName] = useState('');
-  const [formGroup, setFormGroup] = useState('');
-  const [formAutoGroups, setFormAutoGroups] = useState<string[]>([]);
-  const [formCrossGroupRetry, setFormCrossGroupRetry] = useState(false);
   const [formUnlimitedQuota, setFormUnlimitedQuota] = useState(true);
   const [formRemainQuota, setFormRemainQuota] = useState('500000');
   const [formNeverExpires, setFormNeverExpires] = useState(true);
@@ -186,31 +173,6 @@ export function KeysPage() {
     },
   );
 
-  const {data: usableGroupsData} = useSWR<Record<string, string>>(
-    ['user-self-groups'],
-    async () => {
-      const res = await api.get<ApiEnvelope<Record<string, string>>>(
-        '/api/user/self/groups',
-      );
-      return requireServerSuccess(res.data).data ?? {default: 'Default group'};
-    },
-  );
-
-  const {data: autoGroupOptions} = useSWR<AutoGroupsOptionResponse>(
-    ['token-auto-groups'],
-    async () => {
-      const res = await api.get<ApiEnvelope<AutoGroupsOptionResponse>>(
-        '/api/token/auto_groups',
-      );
-      return (
-        requireServerSuccess(res.data).data ?? {
-          groups: ['default'],
-          max_count: 5,
-        }
-      );
-    },
-  );
-
   const {data: availableModels} = useSWR<string[]>(
     ['user-available-models'],
     async () => {
@@ -223,9 +185,6 @@ export function KeysPage() {
     setDrawerMode('create');
     setEditingToken(null);
     setFormName('');
-    setFormGroup('');
-    setFormAutoGroups([]);
-    setFormCrossGroupRetry(false);
     setFormUnlimitedQuota(true);
     setFormRemainQuota('500000');
     setFormNeverExpires(true);
@@ -240,9 +199,6 @@ export function KeysPage() {
     setDrawerMode('edit');
     setEditingToken(item);
     setFormName(item.name);
-    setFormGroup(item.group);
-    setFormAutoGroups(item.auto_groups ?? []);
-    setFormCrossGroupRetry(item.cross_group_retry);
     setFormUnlimitedQuota(item.unlimited_quota);
     setFormRemainQuota(String(item.remain_quota));
     if (item.expired_time === -1 || item.expired_time <= 0) {
@@ -390,9 +346,6 @@ export function KeysPage() {
 
     const payload = {
       name: trimmedName,
-      group: formGroup,
-      cross_group_retry: formGroup === 'auto' ? formCrossGroupRetry : false,
-      auto_groups: formGroup === 'auto' ? formAutoGroups : [],
       unlimited_quota: formUnlimitedQuota,
       remain_quota: remainQuotaNum,
       expired_time: expiredTimestamp,
@@ -447,24 +400,6 @@ export function KeysPage() {
       renderCell: (row) => renderTokenStatusBadge(row.status, t),
     },
     {
-      id: 'group',
-      header: t('Group'),
-      renderCell: (row) => (
-        <div className="space-y-0.5">
-          <Badge variant="outline" size="small">
-            {row.group || t('Follow User')}
-          </Badge>
-          {row.group === 'auto' &&
-            row.auto_groups &&
-            row.auto_groups.length > 0 && (
-              <div className="text-xs text-ink-muted">
-                {row.auto_groups.join(' → ')}
-              </div>
-            )}
-        </div>
-      ),
-    },
-    {
       id: 'quota',
       header: t('Quota'),
       align: 'end',
@@ -492,10 +427,6 @@ export function KeysPage() {
     },
   ];
 
-  const groupEntries = Object.entries(
-    usableGroupsData ?? {default: 'Default group'},
-  );
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -504,9 +435,7 @@ export function KeysPage() {
             {t('API Keys')}
           </Heading>
           <Text as="p" size="small" className="mt-1 block text-ink-muted">
-            {t(
-              'Create and manage relay API keys, quotas, IP/model allowlists, and Auto group routing',
-            )}
+            {t('Manage API keys, quotas, and IP and model allowlists.')}
           </Text>
         </div>
         <Button type="button" variant="primary" onClick={openCreateDrawer}>
@@ -666,46 +595,6 @@ export function KeysPage() {
                   block
                 />
               </FormControl>
-
-              <FormControl>
-                <FormControl.Label>{t('Bound Group')}</FormControl.Label>
-                <NativeSelect
-                  value={formGroup}
-                  onChange={(e) => setFormGroup(e.target.value)}
-                  block
-                >
-                  <NativeSelect.Option value="">
-                    {t('Follow User Default Group')}
-                  </NativeSelect.Option>
-                  {groupEntries.map(([groupKey, desc]) => (
-                    <NativeSelect.Option key={groupKey} value={groupKey}>
-                      {groupKey} ({desc})
-                    </NativeSelect.Option>
-                  ))}
-                </NativeSelect>
-              </FormControl>
-
-              {formGroup === 'auto' && (
-                <div className="space-y-3">
-                  <AutoGroupOrderEditor
-                    availableGroups={autoGroupOptions?.groups ?? ['default']}
-                    maxCount={autoGroupOptions?.max_count ?? 5}
-                    value={formAutoGroups}
-                    onChange={setFormAutoGroups}
-                  />
-                  <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
-                    <Text size="small">
-                      {t(
-                        'Enable Cross-Group Retry (reset retry budget per group)',
-                      )}
-                    </Text>
-                    <Switch
-                      checked={formCrossGroupRetry}
-                      onCheckedChange={setFormCrossGroupRetry}
-                    />
-                  </div>
-                </div>
-              )}
 
               <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
                 <Text size="small">{t('Unlimited Quota')}</Text>

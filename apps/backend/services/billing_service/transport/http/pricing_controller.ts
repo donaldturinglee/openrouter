@@ -3,14 +3,12 @@ import {Router, type Request, type Response} from 'express';
 import {USER_ROLE} from '../../../../api/enums/user_role.js';
 import {
   createRoleAuthMiddleware,
-  type AuthenticatedActor,
   type RequestActorResolver,
 } from '../../../../framework/security/auth_middleware.js';
 import {
   createMessage,
   sendApiSuccess,
 } from '../../../../framework/web/envelopes.js';
-import type {AuthCacheManager} from '../../../user_service/service/auth_cache_service.js';
 import {
   ModelPricingConflictError,
   type ModelPricingChange,
@@ -28,34 +26,6 @@ import type {
 import type {OptionCenter} from '../../../system_service/service/option_service.js';
 import type {PerfMetricsService} from '../../../system_service/service/analytics_and_perf_service.js';
 import {createHeaderNavModuleAuthMiddleware} from '../../../system_service/service/peripheral_operations_service.js';
-
-async function resolveOptionalUserGroup(
-  req: Request,
-  resolveActor: RequestActorResolver,
-  authCache: AuthCacheManager,
-): Promise<string> {
-  try {
-    const resolved = await resolveActor(req);
-    let actor: AuthenticatedActor | undefined;
-    if (resolved && typeof resolved === 'object' && 'kind' in resolved) {
-      if (resolved.kind === 'authenticated') {
-        actor = resolved.actor;
-      }
-    } else if (resolved) {
-      actor = resolved;
-    }
-    if (!actor || actor.userId <= 0) {
-      return '';
-    }
-    if (actor.group && actor.group.trim() !== '') {
-      return actor.group.trim();
-    }
-    const cached = await authCache.getUserCache(actor.userId);
-    return cached?.group?.trim() ?? '';
-  } catch {
-    return '';
-  }
-}
 
 function parseQueryModelArray(req: Request): string[] {
   const raw = req.query.model;
@@ -84,7 +54,6 @@ function parseQueryModelArray(req: Request): string[] {
 export function createPricingRouter(deps: {
   pricingService: PricingCatalogService;
   ratioSyncService?: RatioSyncService;
-  authCache: AuthCacheManager;
   resolveActor: RequestActorResolver;
   optionCenter?: OptionCenter;
   perfMetricsService?: PerfMetricsService;
@@ -105,13 +74,8 @@ export function createPricingRouter(deps: {
   router.get(
     '/pricing',
     pricingNavGuard,
-    async (req: Request, res: Response): Promise<void> => {
-      const userGroup = await resolveOptionalUserGroup(
-        req,
-        deps.resolveActor,
-        deps.authCache,
-      );
-      const payload = await deps.pricingService.getPricingResponse(userGroup);
+    async (_req: Request, res: Response): Promise<void> => {
+      const payload = await deps.pricingService.getPricingResponse();
       if (deps.perfMetricsService) {
         const sparklines =
           await deps.perfMetricsService.queryPricingSparklinesLast7Days();
@@ -245,7 +209,6 @@ export function createPricingRouter(deps: {
           ? (req.body as {
               expression?: unknown;
               usage?: Partial<RawUsageForAutoExclusion>;
-              group_ratio?: unknown;
               now_ms?: unknown;
               request_body?: unknown;
               request_headers?: unknown;
@@ -284,8 +247,6 @@ export function createPricingRouter(deps: {
         const result = deps.pricingService.simulateModelPricing({
           expression,
           usage,
-          groupRatio:
-            typeof body?.group_ratio === 'number' ? body.group_ratio : 1,
           nowMs: typeof body?.now_ms === 'number' ? body.now_ms : undefined,
           requestContext,
         });

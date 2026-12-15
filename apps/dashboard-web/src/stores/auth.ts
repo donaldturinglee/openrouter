@@ -16,15 +16,9 @@ export interface AuthUser {
   role: number;
   status: number;
   email?: string;
-  group?: string;
   quota?: number;
   used_quota?: number;
   request_count?: number;
-  aff_code?: string;
-  aff_count?: number;
-  aff_quota?: number;
-  aff_history_quota?: number;
-  inviter_id?: number;
   setting?: string;
   sidebar_modules?: string;
   github_id?: string;

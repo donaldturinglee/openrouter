@@ -17,7 +17,6 @@ import {
   SparklineMiniSvg,
   type ModelSparklineDto,
 } from '@/features/pricing/ModelRankingsAndDetailPages';
-import {useAuthStore} from '@/stores/auth';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {formatCurrencyFromUsd, formatNumber} from '@/utilities/format';
@@ -54,7 +53,6 @@ export interface PricingModelItem {
   image_ratio?: number;
   audio_ratio?: number;
   audio_completion_ratio?: number;
-  enable_groups: string[];
   supported_endpoint_types: string[];
   billing_mode?: string;
   billing_expr?: string;
@@ -65,10 +63,7 @@ export interface PricingCatalogPayload {
   success: boolean;
   data: PricingModelItem[];
   vendors: PricingVendorItem[];
-  group_ratio: Record<string, number>;
-  usable_group: Record<string, string>;
   supported_endpoint: Record<string, PricingEndpointInfo>;
-  auto_groups: string[];
   pricing_version?: string;
   sparklines?: Record<string, ModelSparklineDto>;
 }
@@ -94,70 +89,22 @@ function splitTags(raw?: string): string[] {
 
 /**
  * Public and console Model Square (`/pricing`) displaying searchable models,
- * vendor/endpoint/capability filters, group ratio selector, and multi-currency token/call prices.
+ * vendor/endpoint/capability filters, and multi-currency token/call prices.
  */
 export function PricingPage() {
   const {t, language} = useTranslation();
-  const userGroup = useAuthStore((state) => state.user?.group ?? '');
   const currency = useSystemConfigStore((state) => state.currency);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedVendorId, setSelectedVendorId] = useState<string>('all');
   const [selectedEndpoint, setSelectedEndpoint] = useState<string>('all');
   const [selectedCapability, setSelectedCapability] = useState<string>('all');
-  const [selectedGroupOverride, setSelectedGroupOverride] =
-    useState<string>('');
   const [copiedModel, setCopiedModel] = useState<string | null>(null);
 
   const {data, error, isLoading, mutate} = useSWR<PricingCatalogPayload>(
     '/api/pricing',
     fetchPricingCatalog,
   );
-
-  const usableGroups = useMemo(
-    () => data?.usable_group ?? {},
-    [data?.usable_group],
-  );
-  const groupRatios = useMemo(
-    () => data?.group_ratio ?? {},
-    [data?.group_ratio],
-  );
-
-  const groupKeys = useMemo(
-    () => Object.keys(usableGroups).filter((g) => g !== 'auto'),
-    [usableGroups],
-  );
-
-  const activeGroup = useMemo(() => {
-    if (
-      selectedGroupOverride !== '' &&
-      (selectedGroupOverride === 'all' ||
-        Object.prototype.hasOwnProperty.call(
-          usableGroups,
-          selectedGroupOverride,
-        ))
-    ) {
-      return selectedGroupOverride;
-    }
-    if (
-      userGroup &&
-      Object.prototype.hasOwnProperty.call(usableGroups, userGroup)
-    ) {
-      return userGroup;
-    }
-    if (Object.prototype.hasOwnProperty.call(usableGroups, 'default')) {
-      return 'default';
-    }
-    return groupKeys[0] ?? 'all';
-  }, [groupKeys, selectedGroupOverride, usableGroups, userGroup]);
-
-  const effectiveGroupRatio = useMemo(() => {
-    if (activeGroup === 'all') {
-      return 1;
-    }
-    const ratio = groupRatios[activeGroup];
-    return typeof ratio === 'number' && Number.isFinite(ratio) ? ratio : 1;
-  }, [activeGroup, groupRatios]);
 
   const vendorNameById = useMemo(() => {
     const map = new Map<number, string>();
@@ -186,13 +133,6 @@ export function PricingPage() {
     const models = data?.data ?? [];
     const q = searchQuery.trim().toLowerCase();
     return models.filter((item) => {
-      if (
-        activeGroup !== 'all' &&
-        !item.enable_groups.includes(activeGroup) &&
-        !item.enable_groups.includes('all')
-      ) {
-        return false;
-      }
       if (selectedVendorId !== 'all') {
         if (String(item.vendor_id ?? 0) !== selectedVendorId) {
           return false;
@@ -228,7 +168,6 @@ export function PricingPage() {
       return true;
     });
   }, [
-    activeGroup,
     data?.data,
     searchQuery,
     selectedCapability,
@@ -265,17 +204,6 @@ export function PricingPage() {
       <div className="space-y-8">
         <div className="gc-eyebrow-bar">
           <span>{t('Model Catalog & Billing Rates')}</span>
-          <Badge
-            variant="outline"
-            size="medium"
-            data-testid="effective-group-badge"
-          >
-            {t('Effective Group Ratio')}:{' '}
-            {formatNumber(effectiveGroupRatio, language, {
-              maximumFractionDigits: 4,
-            })}
-            x
-          </Badge>
         </div>
 
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -285,7 +213,7 @@ export function PricingPage() {
             </h1>
             <p className="mt-2.5 text-[15.5px] leading-relaxed text-ink-muted">
               {t(
-                'Explore available models, supported endpoints, and effective billing rates across groups.',
+                'Explore available models, supported endpoints, and billing rates.',
               )}
             </p>
           </div>
@@ -295,7 +223,7 @@ export function PricingPage() {
         </div>
 
         <div className="gc-editorial-card p-5 sm:p-6">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
             <FormControl>
               <FormControl.Label>{t('Search')}</FormControl.Label>
               <TextInput
@@ -304,29 +232,6 @@ export function PricingPage() {
                 placeholder={t('Search model name or capability...')}
                 aria-label={t('Search models')}
               />
-            </FormControl>
-
-            <FormControl>
-              <FormControl.Label>{t('Group')}</FormControl.Label>
-              <NativeSelect
-                aria-label={t('Select billing group')}
-                value={activeGroup}
-                onChange={(e) => setSelectedGroupOverride(e.target.value)}
-              >
-                <option value="all">{t('All Groups')}</option>
-                {groupKeys.map((gKey) => {
-                  const ratio = groupRatios[gKey] ?? 1;
-                  return (
-                    <option key={gKey} value={gKey}>
-                      {usableGroups[gKey] || gKey} ({gKey} ·{' '}
-                      {formatNumber(ratio, language, {
-                        maximumFractionDigits: 4,
-                      })}
-                      x)
-                    </option>
-                  );
-                })}
-              </NativeSelect>
             </FormControl>
 
             <FormControl>
@@ -415,11 +320,10 @@ export function PricingPage() {
               const isPerCall = !isTiered && item.quota_type === 1;
 
               const inputUsdPerMillion =
-                ((item.model_ratio * 1_000_000) / quotaPerUnit) *
-                effectiveGroupRatio;
+                (item.model_ratio * 1_000_000) / quotaPerUnit;
               const completionUsdPerMillion =
                 inputUsdPerMillion * item.completion_ratio;
-              const perCallUsd = item.model_price * effectiveGroupRatio;
+              const perCallUsd = item.model_price;
 
               return (
                 <article
@@ -477,7 +381,7 @@ export function PricingPage() {
                           ? t('Tiered Expression')
                           : isPerCall
                             ? t('Per Call')
-                            : t('Pay-as-you-go')}
+                            : t('Usage-based billing')}
                       </Badge>
                       {item.supported_endpoint_types.map((ep) => (
                         <Badge key={ep} variant="outline" size="small">
@@ -540,16 +444,6 @@ export function PricingPage() {
                         </div>
                       </>
                     )}
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {item.enable_groups.map((grp) => (
-                        <span
-                          key={grp}
-                          className="rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-muted"
-                        >
-                          {grp}
-                        </span>
-                      ))}
-                    </div>
                     {data?.sparklines?.[item.model_name] && (
                       <div
                         className="flex items-center justify-between border-t border-line pt-2.5 font-mono text-xs text-ink-muted"

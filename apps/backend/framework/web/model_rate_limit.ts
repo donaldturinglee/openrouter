@@ -105,7 +105,7 @@ interface InMemoryBucket {
 
 /**
  * Two-dimensional `ModelRequestRateLimit` (`ROADMAP.md:357`, `new-api/middleware/model-rate-limit.go`):
- * - Evaluates per `<userID>` or per `<userID>:<group>` when group overrides exist (`0` turns a dimension off).
+ * - Evaluates per `<userID>` (`0` turns a dimension off).
  * - Dimension 1: Total requests (Valkey Lua token bucket, or in-memory token bucket fallback).
  * - Dimension 2: Successful requests (sliding window, counted ONLY when `status < 400 && !StreamStatus.ResponseFailed()`).
  */
@@ -124,7 +124,7 @@ export class ModelRequestRateLimiter {
     this.nowMs = deps.nowMs ?? (() => Date.now());
   }
 
-  resolveRule(userId: number, group?: string): ModelRateLimitRule | null {
+  resolveRule(userId: number): ModelRateLimitRule | null {
     const oc = this.deps.optionCenter;
     if (!oc.getBool('ModelRequestRateLimitEnabled', false) || userId <= 0) {
       return null;
@@ -134,64 +134,13 @@ export class ModelRequestRateLimiter {
       1,
       oc.getInt('ModelRequestRateLimitDurationMinutes', 1),
     );
-    let durationSeconds = defaultDurationMin * 60;
-    let totalLimit = Math.max(0, oc.getInt('ModelRequestRateLimitCount', 0));
-    let successLimit = Math.max(
+    const durationSeconds = defaultDurationMin * 60;
+    const totalLimit = Math.max(0, oc.getInt('ModelRequestRateLimitCount', 0));
+    const successLimit = Math.max(
       0,
       oc.getInt('ModelRequestRateLimitSuccessCount', 0),
     );
-    let scopeKey = String(userId);
-
-    const trimmedGroup = (group ?? '').trim();
-    const rawGroupJson = oc.get('ModelRequestRateLimitGroup').trim();
-    if (trimmedGroup && rawGroupJson) {
-      try {
-        const parsed = JSON.parse(rawGroupJson) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const entry = (parsed as Record<string, unknown>)[trimmedGroup];
-          if (Array.isArray(entry) && entry.length >= 2) {
-            // Legacy tuple `[totalCount, successCount, durationMinutes?]`
-            totalLimit = Math.max(0, Math.trunc(Number(entry[0]) || 0));
-            successLimit = Math.max(0, Math.trunc(Number(entry[1]) || 0));
-            if (entry[2] !== undefined && Number(entry[2]) > 0) {
-              durationSeconds = Math.max(1, Math.trunc(Number(entry[2]))) * 60;
-            }
-            scopeKey = `${userId}:${trimmedGroup}`;
-          } else if (
-            entry &&
-            typeof entry === 'object' &&
-            !Array.isArray(entry)
-          ) {
-            const obj = entry as {
-              total_count?: unknown;
-              count?: unknown;
-              success_count?: unknown;
-              duration_minutes?: unknown;
-            };
-            const t = obj.total_count ?? obj.count;
-            if (t !== undefined) {
-              totalLimit = Math.max(0, Math.trunc(Number(t) || 0));
-            }
-            if (obj.success_count !== undefined) {
-              successLimit = Math.max(
-                0,
-                Math.trunc(Number(obj.success_count) || 0),
-              );
-            }
-            if (
-              obj.duration_minutes !== undefined &&
-              Number(obj.duration_minutes) > 0
-            ) {
-              durationSeconds =
-                Math.max(1, Math.trunc(Number(obj.duration_minutes))) * 60;
-            }
-            scopeKey = `${userId}:${trimmedGroup}`;
-          }
-        }
-      } catch {
-        // Ignore malformed JSON override and use global limits
-      }
-    }
+    const scopeKey = String(userId);
 
     if (totalLimit <= 0 && successLimit <= 0) {
       return null;
@@ -206,13 +155,13 @@ export class ModelRequestRateLimiter {
   }
 
   /** Pre-checks both dimensions before dispatching an upstream relay request. */
-  async checkBeforeRelay(params: {userId: number; group?: string}): Promise<{
+  async checkBeforeRelay(params: {userId: number}): Promise<{
     allowed: boolean;
     dimension?: 'total' | 'success';
     retryAfterSeconds: number;
     rule: ModelRateLimitRule | null;
   }> {
-    const rule = this.resolveRule(params.userId, params.group);
+    const rule = this.resolveRule(params.userId);
     if (!rule) {
       return {allowed: true, retryAfterSeconds: 0, rule: null};
     }
@@ -404,7 +353,6 @@ export function createModelRequestRateLimitMiddleware(
       }
       const check = await limiter.checkBeforeRelay({
         userId: relayAuth.user.id,
-        group: relayAuth.usingGroup,
       });
       if (!check.allowed) {
         sendModelRateLimitError(

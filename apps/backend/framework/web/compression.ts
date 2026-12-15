@@ -80,7 +80,7 @@ export function isConsoleSseRoute(req: Request): boolean {
 /**
  * Selective response `gzip` middleware used ONLY on non-SSE `/api/*`,
  * `/dashboard/billing/*`, `/v1/dashboard/billing/*`, and dynamic SPA HTML responses.
- * Never mounted globally or on relay/SSE/WS/task/plugin routes.
+ * Never mounted globally or on relay/SSE/WS/task routes.
  */
 export function createSelectiveGzipMiddleware(options?: {
   shouldSkip?: (req: Request, res: Response) => boolean;
@@ -168,7 +168,7 @@ function decompressBufferSync(
 
 /**
  * Request decompression and post-decompression size cap middleware (`DecompressRequestMiddleware`)
- * for relay/task/plugin/web routes. Decodes `gzip`, `br`, and `zstd` and caps non-GET bodies at `maxRequestBodyMb`.
+ * for relay/task/web routes. Decodes `gzip`, `br`, and `zstd` and caps non-GET bodies at `maxRequestBodyMb`.
  */
 export function createDecompressRequestMiddleware(
   maxRequestBodyMb: number,

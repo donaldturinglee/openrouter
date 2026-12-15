@@ -379,7 +379,6 @@ export class AuthSessionService {
             username: user.username,
             role: user.role,
             status: user.status,
-            group: user.group,
             email: user.email,
             setting: user.setting,
             sessionId: session.sid,

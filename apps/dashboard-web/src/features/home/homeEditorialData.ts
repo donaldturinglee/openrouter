@@ -335,13 +335,13 @@ export const HOME_FAQS: readonly HomeFaqItem[] = [
     question:
       'Can teams bring their own upstream provider keys alongside managed credits?',
     answer:
-      'Yes. Administrators can onboard 51+ upstream provider channel types (Direct APIs, AWS Bedrock, Google Vertex, Azure, Ollama, vLLM, and custom proxies) while issuing scoped sub-keys and group ratios to teams.',
+      'Yes. Administrators can onboard 51+ upstream provider channel types (Direct APIs, AWS Bedrock, Google Vertex, Azure, Ollama, vLLM, and custom proxies) while issuing API keys with model restrictions and quotas.',
   },
   {
     id: 'faq-privacy',
     question:
       'What data retention and security guardrails can be enforced per request?',
     answer:
-      'Channels can strip upstream store flags, rewrite headers inside an isolated zero-network V8 sandbox, enforce CIDR allowlists and model scopes per key, and protect accounts with WebAuthn Passkeys and TOTP 2FA.',
+      'Channels can strip upstream store flags, apply built-in header rules, enforce CIDR allowlists and model scopes per key, and protect accounts with WebAuthn Passkeys and TOTP 2FA.',
   },
 ];

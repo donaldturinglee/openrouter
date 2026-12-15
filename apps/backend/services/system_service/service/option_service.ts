@@ -65,49 +65,6 @@ export const DEFAULT_CHATS_JSON = JSON.stringify([
   {OpenCat: 'opencat://team/join?domain={address}&token={key}'},
 ]);
 
-const DEFAULT_MARKETPLACE_SOURCES_JSON = JSON.stringify([
-  {
-    name: 'Official',
-    index_url: 'https://www.newapi.ai/api/v1/plugins/index.json',
-  },
-  {
-    name: 'GitHub',
-    index_url:
-      'https://raw.githubusercontent.com/QuantumNous/new-api-plugins/main/index.json',
-  },
-  {
-    name: 'Community',
-    index_url: 'https://www.newapi.ai/api/v1/community/index.json',
-  },
-]);
-
-const DEFAULT_PAY_METHODS_JSON = JSON.stringify([
-  {icon: 'SiAlipay', name: '支付宝', type: 'alipay'},
-  {icon: 'SiWechat', name: '微信', type: 'wxpay'},
-  {icon: 'LuCreditCard', min_topup: '50', name: '自定义1', type: 'custom1'},
-]);
-
-const DEFAULT_WAFFO_PAY_METHODS_JSON = JSON.stringify([
-  {
-    name: 'Card',
-    icon: '/pay-card.png',
-    payMethodType: 'CREDITCARD,DEBITCARD',
-    payMethodName: '',
-  },
-  {
-    name: 'Apple Pay',
-    icon: '/pay-apple.png',
-    payMethodType: 'APPLEPAY',
-    payMethodName: 'APPLEPAY',
-  },
-  {
-    name: 'Google Pay',
-    icon: '/pay-google.png',
-    payMethodType: 'GOOGLEPAY',
-    payMethodName: 'GOOGLEPAY',
-  },
-]);
-
 const DEFAULT_AUTO_DISABLE_KEYWORDS = [
   'Your credit balance is too low',
   'This organization has been disabled.',
@@ -124,14 +81,11 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   ImageUploadPermission: '0',
   ImageDownloadPermission: '0',
   PasswordLoginEnabled: 'true',
-  PasswordRegisterEnabled: 'true',
-  EmailVerificationEnabled: 'false',
   GitHubOAuthEnabled: 'false',
   LinuxDOOAuthEnabled: 'false',
   TelegramOAuthEnabled: 'false',
   WeChatAuthEnabled: 'false',
   TurnstileCheckEnabled: 'false',
-  RegisterEnabled: 'true',
   GitHubClientId: '',
   GitHubClientSecret: '',
   LinuxDOClientId: '',
@@ -171,7 +125,6 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   WorkerUrl: '',
   WorkerValidKey: '',
   WorkerAllowHttpImageRequestEnabled: 'false',
-  TopUpLink: '',
   Chats: DEFAULT_CHATS_JSON,
   DefaultCollapseSidebar: 'false',
   LogConsumeEnabled: 'true',
@@ -179,9 +132,6 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   DisplayTokenStatEnabled: 'true',
   DrawingEnabled: 'true',
   TaskEnabled: 'true',
-  TaskPluginEnabled: 'true',
-  TaskPluginMarketplaceSources: DEFAULT_MARKETPLACE_SOURCES_JSON,
-  TaskPluginDisabledFactoryKeys: '[]',
   DataExportEnabled: 'true',
   DataExportInterval: '5',
   DataExportDefaultTime: 'hour',
@@ -199,25 +149,14 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   MjForwardUrlEnabled: 'true',
   MjActionCheckSuccessEnabled: 'true',
   QuotaPerUnit: '500000',
-  QuotaForNewUser: '0',
-  QuotaForInviter: '0',
-  QuotaForInvitee: '0',
   QuotaRemindEnabled: 'true',
   QuotaRemindThreshold: '1000',
   PreConsumedQuota: '500',
-  AutoGroups: '["default"]',
-  DefaultUseAutoGroup: 'false',
-  MaxTokenAutoGroups: '5',
-  UserUsableGroups: '{"default":"Default group","vip":"VIP group"}',
-  GroupRatio: '{"default":1,"vip":1,"svip":1}',
-  GroupGroupRatio: '{"vip":{"edit_this":0.9}}',
-  TopupGroupRatio: '{"default":1,"vip":1,"svip":1}',
   ExposeRatioEnabled: 'false',
   ModelRequestRateLimitEnabled: 'false',
   ModelRequestRateLimitCount: '0',
   ModelRequestRateLimitDurationMinutes: '1',
   ModelRequestRateLimitSuccessCount: '1000',
-  ModelRequestRateLimitGroup: '{}',
   ModelRatio: JSON.stringify(DEFAULT_MODEL_RATIO),
   ModelPrice: JSON.stringify(DEFAULT_MODEL_PRICE),
   CompletionRatio: JSON.stringify(DEFAULT_COMPLETION_RATIO),
@@ -226,59 +165,16 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   ImageRatio: JSON.stringify(DEFAULT_IMAGE_RATIO),
   AudioRatio: JSON.stringify(DEFAULT_AUDIO_RATIO),
   AudioCompletionRatio: JSON.stringify(DEFAULT_AUDIO_COMPLETION_RATIO),
-  Price: '7.3',
   USDExchangeRate: '7.3',
-  MinTopUp: '1',
-  PayAddress: '',
-  CustomCallbackAddress: '',
-  EpayId: '',
-  EpayKey: '',
-  PayMethods: DEFAULT_PAY_METHODS_JSON,
-  StripeMinTopUp: '1',
-  StripeApiSecret: '',
-  StripeWebhookSecret: '',
-  StripePriceId: '',
-  StripeUnitPrice: '8',
-  StripePromotionCodesEnabled: 'false',
-  CreemApiKey: '',
-  CreemProducts: '[]',
-  CreemTestMode: 'false',
-  CreemWebhookSecret: '',
-  WaffoEnabled: 'false',
-  WaffoApiKey: '',
-  WaffoPrivateKey: '',
-  WaffoPublicCert: '',
-  WaffoSandboxPublicCert: '',
-  WaffoSandboxApiKey: '',
-  WaffoSandboxPrivateKey: '',
-  WaffoSandbox: 'false',
-  WaffoMerchantId: '',
-  WaffoNotifyUrl: '',
-  WaffoReturnUrl: '',
-  WaffoSubscriptionReturnUrl: '',
-  WaffoCurrency: '',
-  WaffoUnitPrice: '1',
-  WaffoMinTopUp: '1',
-  WaffoPayMethods: DEFAULT_WAFFO_PAY_METHODS_JSON,
-  WaffoPancakeMerchantID: '',
-  WaffoPancakePrivateKey: '',
-  WaffoPancakeReturnURL: '',
-  WaffoPancakeUnitPrice: '1',
-  WaffoPancakeMinTopUp: '1',
-  WaffoPancakeStoreID: '',
-  WaffoPancakeProductID: '',
 };
 
 const FLAT_BOOL_KEYS = new Set([
   'PasswordLoginEnabled',
-  'PasswordRegisterEnabled',
-  'EmailVerificationEnabled',
   'GitHubOAuthEnabled',
   'LinuxDOOAuthEnabled',
   'TelegramOAuthEnabled',
   'WeChatAuthEnabled',
   'TurnstileCheckEnabled',
-  'RegisterEnabled',
   'EmailDomainRestrictionEnabled',
   'EmailAliasRestrictionEnabled',
   'SMTPSSLEnabled',
@@ -292,7 +188,6 @@ const FLAT_BOOL_KEYS = new Set([
   'DisplayTokenStatEnabled',
   'DrawingEnabled',
   'TaskEnabled',
-  'TaskPluginEnabled',
   'DataExportEnabled',
   'AutomaticDisableChannelEnabled',
   'AutomaticEnableChannelEnabled',
@@ -302,13 +197,8 @@ const FLAT_BOOL_KEYS = new Set([
   'MjForwardUrlEnabled',
   'MjActionCheckSuccessEnabled',
   'QuotaRemindEnabled',
-  'DefaultUseAutoGroup',
   'ExposeRatioEnabled',
   'ModelRequestRateLimitEnabled',
-  'StripePromotionCodesEnabled',
-  'CreemTestMode',
-  'WaffoEnabled',
-  'WaffoSandbox',
 ]);
 
 const FLAT_INT_KEYS = new Set([
@@ -320,29 +210,17 @@ const FLAT_INT_KEYS = new Set([
   'SMTPPort',
   'DataExportInterval',
   'RetryTimes',
-  'QuotaForNewUser',
-  'QuotaForInviter',
-  'QuotaForInvitee',
   'QuotaRemindThreshold',
   'PreConsumedQuota',
-  'MaxTokenAutoGroups',
   'ModelRequestRateLimitCount',
   'ModelRequestRateLimitDurationMinutes',
   'ModelRequestRateLimitSuccessCount',
-  'MinTopUp',
-  'StripeMinTopUp',
-  'WaffoMinTopUp',
-  'WaffoPancakeMinTopUp',
 ]);
 
 const FLAT_FLOAT_KEYS = new Set([
   'ChannelDisableThreshold',
   'QuotaPerUnit',
-  'Price',
   'USDExchangeRate',
-  'StripeUnitPrice',
-  'WaffoUnitPrice',
-  'WaffoPancakeUnitPrice',
 ]);
 
 const PRICING_RATIO_MAP_KEYS = [
@@ -357,14 +235,6 @@ const PRICING_RATIO_MAP_KEYS = [
 ] as const;
 
 const numericRecordSchema = z.record(z.string(), z.number().finite());
-const nonNegativeNumericRecordSchema = z.record(
-  z.string(),
-  z.number().finite().min(0),
-);
-const groupGroupRatioRecordSchema = z.record(
-  z.string(),
-  nonNegativeNumericRecordSchema,
-);
 
 /** Returns true if an option key ends with any of the 6 sensitive suffixes. */
 export function isSensitiveOptionKey(key: string): boolean {
@@ -374,6 +244,32 @@ export function isSensitiveOptionKey(key: string): boolean {
 /** Retired settings can contain credentials embedded in JSON. Never load or re-save them. */
 function isRetiredOption(key: string): boolean {
   return (
+    /^(?:payment_setting\.|Stripe|Creem|Waffo|Epay|Topup)/i.test(key) ||
+    [
+      'Price',
+      'CustomCallbackAddress',
+      'MinTopUp',
+      'PayAddress',
+      'PayMethods',
+    ].includes(key) ||
+    key.startsWith('group_ratio_setting.') ||
+    [
+      'GroupRatio',
+      'GroupGroupRatio',
+      'AutoGroups',
+      'DefaultUseAutoGroup',
+      'MaxTokenAutoGroups',
+      'UserUsableGroups',
+      'ModelRequestRateLimitGroup',
+    ].includes(key) ||
+    key === 'RegisterEnabled' ||
+    key === 'PasswordRegisterEnabled' ||
+    key === 'EmailVerificationEnabled' ||
+    key === 'QuotaForNewUser' ||
+    key === 'QuotaForInviter' ||
+    key === 'QuotaForInvitee' ||
+    key.startsWith('TaskPlugin') ||
+    key === 'billing_setting.plugin_billing_expr' ||
     key === 'IonetApiSettingsJson' ||
     key === 'IonetDeploymentsStateJson' ||
     key.startsWith('model_deployment.ionet.')
@@ -417,7 +313,7 @@ function parseJsonRecordOrEmpty<T>(raw: string | undefined): Record<string, T> {
 
 /**
  * Dynamic runtime configuration center managing both flat legacy `OptionMap` keys
- * and all 27 `<module>.<field>` `GlobalConfig` modules.
+ * and all `<module>.<field>` `GlobalConfig` modules.
  */
 export class OptionCenter {
   private readonly store = new Map<string, string>();
@@ -521,75 +417,6 @@ export class OptionCenter {
   /** Reads a floating-point option with fallback. */
   getFloat(key: string, fallback = 0): number {
     return this.getNumber(key, fallback);
-  }
-
-  /** Checks whether payment compliance has been confirmed (`compliance_confirmed && version === 'v1'`). */
-  isPaymentComplianceConfirmed(
-    map: ReadonlyMap<string, string> = this.store,
-  ): boolean {
-    return (
-      map.get('payment_setting.compliance_confirmed') === 'true' &&
-      map.get('payment_setting.compliance_terms_version') === 'v1'
-    );
-  }
-
-  /**
-   * Atomically confirms `v1` payment compliance (`POST /api/option/payment_compliance`, `ROADMAP.md:315`).
-   * May only be invoked by a root administrator from a browser session (never via generic `POST /api/option/` or PATs).
-   */
-  async confirmPaymentCompliance(params: {
-    db: DatabaseClient;
-    actorUserId: number;
-    clientIp: string;
-    confirmedAtSeconds: number;
-    termsVersion: string;
-  }): Promise<{
-    confirmed: true;
-    terms_version: 'v1';
-    confirmed_at: number;
-    confirmed_by: number;
-    confirmed_ip: string;
-  }> {
-    if (params.termsVersion !== 'v1') {
-      throw new ResponseError({
-        statusCode: 400,
-        message: 'Unsupported compliance terms version (expected "v1")',
-      });
-    }
-    const entries: Array<{key: string; value: string}> = [
-      {key: 'payment_setting.compliance_confirmed', value: 'true'},
-      {key: 'payment_setting.compliance_terms_version', value: 'v1'},
-      {
-        key: 'payment_setting.compliance_confirmed_at',
-        value: String(params.confirmedAtSeconds),
-      },
-      {
-        key: 'payment_setting.compliance_confirmed_by',
-        value: String(params.actorUserId),
-      },
-      {
-        key: 'payment_setting.compliance_confirmed_ip',
-        value: params.clientIp,
-      },
-    ];
-
-    await params.db.transaction(async (tx) => {
-      await optionRepository.upsertOptionsBatch(tx, entries);
-    });
-
-    const record: Record<string, string> = {};
-    for (const item of entries) {
-      record[item.key] = item.value;
-    }
-    this.applyCommittedOptionMapEntries(record);
-
-    return {
-      confirmed: true,
-      terms_version: 'v1',
-      confirmed_at: params.confirmedAtSeconds,
-      confirmed_by: params.actorUserId,
-      confirmed_ip: params.clientIp,
-    };
   }
 
   private computeEffectiveBilling(map: ReadonlyMap<string, string>): {
@@ -749,12 +576,6 @@ export class OptionCenter {
       }
       return;
     }
-    if (key.startsWith('payment_setting.compliance_')) {
-      throw new ResponseError({
-        message:
-          'Compliance confirmation fields cannot be changed through the general settings API',
-      });
-    }
     if (key === 'request_plugin_setting.instances') {
       throw new ResponseError({
         message:
@@ -792,11 +613,6 @@ export class OptionCenter {
       const parsed = Number(value.trim());
       if (!Number.isSafeInteger(parsed)) {
         throw new ResponseError({message: 'Invalid parameters'});
-      }
-      if (key === 'MaxTokenAutoGroups' && parsed <= 0) {
-        throw new ResponseError({
-          message: 'MaxTokenAutoGroups must be greater than 0',
-        });
       }
       return;
     }
@@ -847,38 +663,6 @@ export class OptionCenter {
       return;
     }
 
-    if (key === 'GroupRatio' || key === 'TopupGroupRatio') {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(value);
-      } catch {
-        throw new ResponseError({message: 'Invalid JSON map'});
-      }
-      const res = nonNegativeNumericRecordSchema.safeParse(parsed);
-      if (!res.success) {
-        throw new ResponseError({
-          message: 'group ratio must be not less than 0',
-        });
-      }
-      return;
-    }
-
-    if (key === 'GroupGroupRatio') {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(value);
-      } catch {
-        throw new ResponseError({message: 'Invalid JSON map'});
-      }
-      const res = groupGroupRatioRecordSchema.safeParse(parsed);
-      if (!res.success) {
-        throw new ResponseError({
-          message: 'group ratio must be not less than 0',
-        });
-      }
-      return;
-    }
-
     if ((PRICING_RATIO_MAP_KEYS as readonly string[]).includes(key)) {
       let parsed: unknown;
       try {
@@ -891,39 +675,6 @@ export class OptionCenter {
       }
       return;
     }
-
-    if (key === 'ModelRequestRateLimitGroup') {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(value);
-      } catch {
-        throw new ResponseError({message: 'Invalid JSON map'});
-      }
-      const groupSchema = z.record(
-        z.string(),
-        z.tuple([z.number().int().min(0), z.number().int().min(1)]),
-      );
-      if (!groupSchema.safeParse(parsed).success) {
-        throw new ResponseError({
-          message: 'Invalid ModelRequestRateLimitGroup configuration',
-        });
-      }
-      return;
-    }
-
-    if (key === 'AutoGroups' || key === 'TaskPluginDisabledFactoryKeys') {
-      try {
-        const parsed = JSON.parse(value) as unknown;
-        if (!z.array(z.string()).safeParse(parsed).success) {
-          throw new ResponseError({message: 'Invalid JSON array'});
-        }
-      } catch (error) {
-        if (error instanceof ResponseError) {
-          throw error;
-        }
-        throw new ResponseError({message: 'Invalid JSON array'});
-      }
-    }
   }
 
   private validateCrossOptionInvariants(
@@ -931,17 +682,6 @@ export class OptionCenter {
     key: string,
     value: string,
   ): void {
-    if (
-      (key === 'QuotaForInviter' || key === 'QuotaForInvitee') &&
-      Number(value) > 0 &&
-      !this.isPaymentComplianceConfirmed(staged)
-    ) {
-      throw new ResponseError({
-        message:
-          'Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.',
-      });
-    }
-
     if (value === 'true') {
       if (
         key === 'GitHubOAuthEnabled' &&
@@ -1077,15 +817,6 @@ export class OptionCenter {
         'general_setting.quota_display_type',
         normalizedValue === 'true' ? 'USD' : 'TOKENS',
       );
-    }
-    if (key === 'GroupRatio') {
-      target.set('group_ratio_setting.group_ratio', normalizedValue);
-    } else if (key === 'group_ratio_setting.group_ratio') {
-      target.set('GroupRatio', normalizedValue);
-    } else if (key === 'GroupGroupRatio') {
-      target.set('group_ratio_setting.group_group_ratio', normalizedValue);
-    } else if (key === 'group_ratio_setting.group_group_ratio') {
-      target.set('GroupGroupRatio', normalizedValue);
     }
   }
 

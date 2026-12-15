@@ -187,7 +187,6 @@ export interface GeneralOpenAIRequest {
   usage?: unknown;
   web_search_options?: WebSearchOptions;
   extra_body?: unknown;
-  group?: string;
   reasoningConversion?: ReasoningConversionState;
   [key: string]: unknown;
 }

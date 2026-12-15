@@ -7,6 +7,7 @@ import {
 import {useLocaleStore} from '@/stores/locale';
 import {
   createServerError,
+  getServerMessage,
   handleServerError,
   markServerErrorHandled,
 } from '@/utilities/error';
@@ -124,18 +125,39 @@ describe('Cause-chain WeakSet error deduplication and en-US / zh-CN i18n', () =>
           params: {max: 12},
         },
       ),
-    ).toBe('用户名长度不能超过 12 个字节');
+    ).toBe('用户名长度不能超过 12 个字符');
 
     expect(formatDisplayVersion('0.0.1')).toBe('v0.0.1');
     expect(formatDisplayVersion('v0.0.1')).toBe('v0.0.1');
     expect(formatDisplayVersion('')).toBe('v0.0.0');
+  });
 
-    for (const bundle of Object.values(FRONTEND_LOCALE_BUNDLES)) {
-      for (const value of Object.values(bundle)) {
-        const opens = (value.match(/\{\{/g) ?? []).length;
-        const closes = (value.match(/\}\}/g) ?? []).length;
-        expect(opens).toBe(closes);
-      }
+  it('keeps Chinese translations nonempty and preserves every placeholder', () => {
+    const en = FRONTEND_LOCALE_BUNDLES['en-US'];
+    const zh = FRONTEND_LOCALE_BUNDLES['zh-CN'];
+    const placeholders = (text: string) =>
+      (text.match(/\{\{\s*\w+\s*\}\}/g) ?? []).sort();
+    expect(Object.keys(en).filter((key) => !Object.hasOwn(zh, key))).toEqual(
+      [],
+    );
+    for (const [key, translated] of Object.entries(zh)) {
+      expect(translated.trim(), key).toBeTruthy();
+      expect(placeholders(translated), key).toEqual(
+        placeholders(en[key] ?? key),
+      );
+      expect(translated.replace(/\{\{\s*\w+\s*\}\}/g, ''), key).not.toMatch(
+        /\{\{|\}\}/,
+      );
     }
+  });
+
+  it('localizes API token errors with server-supplied values', () => {
+    useLocaleStore.getState().setLanguage('zh-CN');
+    expect(
+      getServerMessage({
+        message_key: 'Maximum number of tokens reached ({{max}})',
+        message_params: {max: 5},
+      }),
+    ).toBe('令牌数量已达上限（5 个）');
   });
 });

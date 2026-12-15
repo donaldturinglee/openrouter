@@ -3,7 +3,6 @@ import {
   formatMatchingModelName,
   routingMatchModelName,
 } from '../../system_service/service/default_ratios.js';
-import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {CHANNEL_STATUS_ENABLED} from '../domain/channel.js';
 import {
   channelSatisfiesFilters,
@@ -41,7 +40,7 @@ export interface ChannelPin {
   readonly retryMode: PinRetryMode;
 }
 
-/** Per-request channel pins and 4-stage filters (`ChannelConstraints`). */
+/** Per-request channel pins and filters (`ChannelConstraints`). */
 export class ChannelConstraints {
   readonly pins: ChannelPin[] = [];
   readonly filters: ChannelFilter[] = [];
@@ -108,144 +107,6 @@ export class ChannelConstraints {
   }
 }
 
-/** Parses global `AutoGroups` option into an ordered list of group names. */
-export function getGlobalAutoGroups(optionCenter: OptionCenter): string[] {
-  const raw = optionCenter.get('AutoGroups').trim();
-  if (!raw) {
-    return [];
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed
-      .filter((item): item is string => typeof item === 'string')
-      .map((g) => g.trim())
-      .filter((g) => g !== '');
-  } catch {
-    return [];
-  }
-}
-
-/** Parses `GroupRatio` option into a map of group ratios. */
-export function getGroupRatioMap(
-  optionCenter: OptionCenter,
-): Record<string, number> {
-  const raw = optionCenter.get('GroupRatio').trim();
-  if (!raw) {
-    return {default: 1};
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const out: Record<string, number> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        const num = Number(v);
-        if (Number.isFinite(num)) {
-          out[k] = num;
-        }
-      }
-      return out;
-    }
-  } catch {
-    // Fall back to default.
-  }
-  return {default: 1};
-}
-
-/** Returns whether `groupName` exists in `GroupRatio`. */
-export function containsGroupRatio(
-  optionCenter: OptionCenter,
-  groupName: string,
-): boolean {
-  const map = getGroupRatioMap(optionCenter);
-  return Object.prototype.hasOwnProperty.call(map, groupName);
-}
-
-/**
- * Returns the map of groups a user in `userGroup` is permitted to use (`GetUserUsableGroups`),
- * including `userGroup` itself and `'auto'` when `AutoGroups` is non-empty.
- */
-export function getUserUsableGroups(
-  optionCenter: OptionCenter,
-  userGroup: string,
-): Record<string, string> {
-  const base: Record<string, string> = {};
-  const raw = optionCenter.get('UserUsableGroups').trim();
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        for (const [key, desc] of Object.entries(parsed)) {
-          if (key.trim() !== '') {
-            base[key.trim()] = typeof desc === 'string' ? desc : key.trim();
-          }
-        }
-      }
-    } catch {
-      // Ignore malformed JSON.
-    }
-  }
-  if (Object.keys(base).length === 0) {
-    base.default = 'Default group';
-    base.vip = 'VIP group';
-  }
-  const effectiveUserGroup = userGroup.trim() || 'default';
-  if (!(effectiveUserGroup in base)) {
-    base[effectiveUserGroup] = effectiveUserGroup;
-  }
-  if (getGlobalAutoGroups(optionCenter).length > 0 && !('auto' in base)) {
-    base.auto = 'Auto group';
-  }
-  return base;
-}
-
-/** Checks whether `candidateGroup` is a concrete group (not `'auto'`) selectable by `userGroup`. */
-export function isUserSelectableAutoSubgroup(
-  optionCenter: OptionCenter,
-  userGroup: string,
-  candidateGroup: string,
-): boolean {
-  const trimmed = candidateGroup.trim();
-  if (!trimmed || trimmed === 'auto') {
-    return false;
-  }
-  const usable = getUserUsableGroups(optionCenter, userGroup);
-  return (
-    Object.prototype.hasOwnProperty.call(usable, trimmed) &&
-    containsGroupRatio(optionCenter, trimmed)
-  );
-}
-
-/** Returns the default ordered `auto` group list available to `userGroup`. */
-export function getUserAutoGroups(
-  optionCenter: OptionCenter,
-  userGroup: string,
-): string[] {
-  return getGlobalAutoGroups(optionCenter).filter((g) =>
-    isUserSelectableAutoSubgroup(optionCenter, userGroup, g),
-  );
-}
-
-/**
- * Resolves the ordered `auto` group cascade for a request:
- * uses the token's custom `tokenAutoGroups` (filtered by user permissions) when non-empty,
- * otherwise falls back to `getUserAutoGroups(optionCenter, userGroup)`.
- */
-export function getRequestAutoGroups(
-  optionCenter: OptionCenter,
-  userGroup: string,
-  tokenAutoGroups?: readonly string[],
-): string[] {
-  if (tokenAutoGroups && tokenAutoGroups.length > 0) {
-    return tokenAutoGroups.filter((g) =>
-      isUserSelectableAutoSubgroup(optionCenter, userGroup, g),
-    );
-  }
-  return getUserAutoGroups(optionCenter, userGroup);
-}
-
 /** Checks whether a token model-limit map authorizes `modelName` (exact, wildcard, or routing-normalized). */
 export function tokenModelLimitAllows(
   limitMap: Readonly<Record<string, boolean>>,
@@ -263,35 +124,20 @@ export function tokenModelLimitAllows(
 
 /** Mutable retry state carried across attempts for a single relay request (`service.RetryParam`). */
 export class RetryParam {
-  tokenGroup: string;
-  userGroup: string;
   modelName: string;
   requestPath: string;
   private retryCount: number;
-  private resetNextTry = false;
-  autoGroupIndex = 0;
-  selectedAutoGroup = '';
-  tokenAutoGroups: readonly string[];
-  tokenCrossGroupRetry: boolean;
   affinityRetryOffset: number;
 
   constructor(init: {
-    tokenGroup: string;
-    userGroup: string;
     modelName: string;
     requestPath: string;
     retry?: number;
-    tokenAutoGroups?: readonly string[];
-    tokenCrossGroupRetry?: boolean;
     affinityRetryOffset?: number;
   }) {
-    this.tokenGroup = init.tokenGroup;
-    this.userGroup = init.userGroup;
     this.modelName = init.modelName;
     this.requestPath = init.requestPath;
     this.retryCount = init.retry ?? 0;
-    this.tokenAutoGroups = init.tokenAutoGroups ?? [];
-    this.tokenCrossGroupRetry = Boolean(init.tokenCrossGroupRetry);
     this.affinityRetryOffset = init.affinityRetryOffset ?? 0;
   }
 
@@ -304,15 +150,7 @@ export class RetryParam {
   }
 
   increaseRetry(): void {
-    if (this.resetNextTry) {
-      this.resetNextTry = false;
-      return;
-    }
     this.retryCount += 1;
-  }
-
-  resetRetryNextTry(): void {
-    this.resetNextTry = true;
   }
 }
 
@@ -328,12 +166,8 @@ export interface ChannelSelectError {
 
 /** Optional Phase 10 session-affinity hook pluggable into `selectChannelForRequest`. */
 export interface ChannelAffinityResolver {
-  getPreferredChannel(params: {
-    modelName: string;
-    usingGroup: string;
-  }): number | undefined;
+  getPreferredChannel(params: {modelName: string}): number | undefined;
   onPreferredChannelUsed?(params: {
-    selectedGroup: string;
     channelId: number;
   }): {affinityRetryOffset?: number} | void;
 }
@@ -342,23 +176,20 @@ export interface ChannelAffinityResolver {
  * Full `SelectChannelForRequest` scheduling chain (`new-api/service/channel_select.go`):
  * 1. Ranked channel pin (`PinSourceToken` rank 0 vs `PinSourceOriginTask` rank 10)
  * 2. Session affinity on first attempt (`retry === 0`)
- * 3. `CacheGetRandomSatisfiedChannel` with ordered `"auto"` group cascade, `cross_group_retry` budget reset,
- *    4-stage constraint filters, priority tier fallback, and memory/DB weighted random pick.
+ * 3. Apply constraint filters, priority tier fallback, and memory/DB weighted random pick.
  */
 export async function selectChannelForRequest(params: {
   channelCache: ChannelCacheManager;
-  optionCenter: OptionCenter;
   constraints: ChannelConstraints;
   modelName: string;
   retryParam: RetryParam;
   affinityResolver?: ChannelAffinityResolver;
   onWarnLog?: (message: string) => void;
 }): Promise<
-  | {ok: true; channel: CachedChannelEntry; selectedGroup: string}
+  | {ok: true; channel: CachedChannelEntry}
   | {ok: false; error: ChannelSelectError}
 > {
-  const {channelCache, optionCenter, constraints, modelName, retryParam} =
-    params;
+  const {channelCache, constraints, modelName, retryParam} = params;
 
   // 1. Pinned channel resolution
   const pinResult = constraints.resolvedPin();
@@ -402,21 +233,19 @@ export async function selectChannelForRequest(params: {
         error: {
           statusCode: 400,
           code: filterCheck.failedKind ?? 'channel_rejected',
-          message: `No available channel for model ${modelName} under group ${retryParam.tokenGroup}`,
+          message: `No available channel for model ${modelName}`,
           filterKind: filterCheck.failedKind,
           channel: pinnedChannel,
         },
       };
     }
-    return {ok: true, channel: pinnedChannel, selectedGroup: ''};
+    return {ok: true, channel: pinnedChannel};
   }
 
   // 2. First-attempt session affinity hook (Phase 10 extension point)
-  const usingGroup = retryParam.tokenGroup;
   if (retryParam.getRetry() === 0 && params.affinityResolver) {
     const preferredId = params.affinityResolver.getPreferredChannel({
       modelName,
-      usingGroup,
     });
     if (preferredId !== undefined) {
       const preferred = await channelCache.cacheGetChannel(preferredId);
@@ -426,125 +255,23 @@ export async function selectChannelForRequest(params: {
         channelSatisfiesFilters(preferred, modelName, constraints.filters)
           .satisfied
       ) {
-        if (usingGroup === 'auto') {
-          for (const g of getRequestAutoGroups(
-            optionCenter,
-            retryParam.userGroup,
-            retryParam.tokenAutoGroups,
-          )) {
-            if (
-              channelCache.isChannelEnabledForGroupModel(
-                g,
-                modelName,
-                preferred.row.id,
-              )
-            ) {
-              retryParam.selectedAutoGroup = g;
-              const hookRes = params.affinityResolver.onPreferredChannelUsed?.({
-                selectedGroup: g,
-                channelId: preferred.row.id,
-              });
-              if (hookRes?.affinityRetryOffset !== undefined) {
-                retryParam.affinityRetryOffset = hookRes.affinityRetryOffset;
-              }
-              return {ok: true, channel: preferred, selectedGroup: g};
-            }
-          }
-        } else if (
-          channelCache.isChannelEnabledForGroupModel(
-            usingGroup,
-            modelName,
-            preferred.row.id,
-          )
+        if (
+          channelCache.isChannelEnabledForModel(modelName, preferred.row.id)
         ) {
           const hookRes = params.affinityResolver.onPreferredChannelUsed?.({
-            selectedGroup: usingGroup,
             channelId: preferred.row.id,
           });
           if (hookRes?.affinityRetryOffset !== undefined) {
             retryParam.affinityRetryOffset = hookRes.affinityRetryOffset;
           }
-          return {ok: true, channel: preferred, selectedGroup: usingGroup};
+          return {ok: true, channel: preferred};
         }
       }
     }
   }
 
-  // 3. Weighted random + priority tier + auto-group cascade
-  const retryTimes = Math.max(0, optionCenter.getInt('RetryTimes', 0));
-
-  if (usingGroup === 'auto') {
-    const autoGroups = getRequestAutoGroups(
-      optionCenter,
-      retryParam.userGroup,
-      retryParam.tokenAutoGroups,
-    );
-    if (autoGroups.length === 0) {
-      return {
-        ok: false,
-        error: {
-          statusCode: 503,
-          code: 'auto_groups_disabled',
-          message: 'auto groups is not enabled',
-        },
-      };
-    }
-
-    const startGroupIndex = retryParam.autoGroupIndex;
-    for (let i = startGroupIndex; i < autoGroups.length; i++) {
-      const autoGroup = autoGroups[i];
-      const groupRetry = i > startGroupIndex ? 0 : retryParam.getRetry();
-      const priorityRetry = Math.max(
-        groupRetry - retryParam.affinityRetryOffset,
-        0,
-      );
-
-      let candidate: CachedChannelEntry | undefined;
-      try {
-        candidate = await channelCache.getRandomSatisfiedChannel(
-          autoGroup,
-          modelName,
-          priorityRetry,
-          constraints.filters,
-        );
-      } catch {
-        candidate = undefined;
-      }
-
-      if (!candidate) {
-        retryParam.autoGroupIndex = i + 1;
-        retryParam.setRetry(0);
-        retryParam.affinityRetryOffset = 0;
-        continue;
-      }
-
-      retryParam.selectedAutoGroup = autoGroup;
-      if (retryParam.tokenCrossGroupRetry && groupRetry >= retryTimes) {
-        retryParam.autoGroupIndex = i + 1;
-        retryParam.setRetry(0);
-        retryParam.resetRetryNextTry();
-        retryParam.affinityRetryOffset = 0;
-      } else {
-        retryParam.autoGroupIndex = i;
-      }
-
-      return {ok: true, channel: candidate, selectedGroup: autoGroup};
-    }
-
-    return {
-      ok: false,
-      error: {
-        statusCode: 503,
-        code: 'model_not_found',
-        message: `No available channel for model ${modelName} under group auto`,
-        noAvailableChannel: true,
-      },
-    };
-  }
-
   try {
     const selected = await channelCache.getRandomSatisfiedChannel(
-      usingGroup,
       modelName,
       Math.max(retryParam.getRetry() - retryParam.affinityRetryOffset, 0),
       constraints.filters,
@@ -555,12 +282,12 @@ export async function selectChannelForRequest(params: {
         error: {
           statusCode: 503,
           code: 'model_not_found',
-          message: `No available channel for model ${modelName} under group ${usingGroup}`,
+          message: `No available channel for model ${modelName}`,
           noAvailableChannel: true,
         },
       };
     }
-    return {ok: true, channel: selected, selectedGroup: usingGroup};
+    return {ok: true, channel: selected};
   } catch (error) {
     return {
       ok: false,
@@ -570,7 +297,7 @@ export async function selectChannelForRequest(params: {
         message:
           error instanceof Error
             ? error.message
-            : `No available channel for model ${modelName} under group ${usingGroup}`,
+            : `No available channel for model ${modelName}`,
       },
     };
   }

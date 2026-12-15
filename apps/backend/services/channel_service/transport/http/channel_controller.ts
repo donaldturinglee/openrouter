@@ -95,30 +95,6 @@ export function createChannelRouter(deps: {
     }
   };
 
-  const assertTaskPluginBindPerm = async (
-    req: Parameters<RequestHandler>[0],
-  ): Promise<void> => {
-    if (!deps.authzPatService) {
-      return;
-    }
-    const actor = getRequestContext(req).actor;
-    if (!actor) {
-      throw new ResponseError({statusCode: 401, message: 'Unauthorized'});
-    }
-    const ok = await deps.authzPatService.actorHasPermission(
-      actor,
-      'task_plugin',
-      'bind',
-    );
-    if (!ok) {
-      throw new ResponseError({
-        statusCode: 403,
-        code: 'PERMISSION_DENIED',
-        message: 'Insufficient permission: task_plugin:bind',
-      });
-    }
-  };
-
   // Router-level Casbin RBAC & PAT intersection guard for all `/api/channel*` endpoints (`ROADMAP.md:355`)
   router.use('/channel', adminAuth, async (req, _res, next) => {
     try {
@@ -251,8 +227,6 @@ export function createChannelRouter(deps: {
       const data = await deps.channelService.searchChannels({
         keyword:
           typeof req.query.keyword === 'string' ? req.query.keyword : undefined,
-        group:
-          typeof req.query.group === 'string' ? req.query.group : undefined,
         model:
           typeof req.query.model === 'string' ? req.query.model : undefined,
         status:
@@ -284,8 +258,6 @@ export function createChannelRouter(deps: {
       const data = await deps.channelService.listChannels({
         page: parsePositiveInt(req.query.p, 1),
         pageSize: parsePositiveInt(req.query.page_size, 20),
-        group:
-          typeof req.query.group === 'string' ? req.query.group : undefined,
         status:
           typeof req.query.status === 'string' ? req.query.status : undefined,
         type: typeNum,
@@ -465,9 +437,6 @@ export function createChannelRouter(deps: {
         await assertChannelPerm(req, 'sensitive_write');
       } else {
         await assertChannelPerm(req, 'write');
-      }
-      if (classified.requiresTaskPluginBind) {
-        await assertTaskPluginBindPerm(req);
       }
 
       const body = rawBody as Parameters<
@@ -866,9 +835,6 @@ export function createChannelRouter(deps: {
       const classified = channelHasSensitiveChanges(innerChannel);
       // Channel creation always sets credentials/type (`channel:sensitive_write`)
       await assertChannelPerm(req, 'sensitive_write');
-      if (classified.requiresTaskPluginBind) {
-        await assertTaskPluginBindPerm(req);
-      }
 
       const dto: AddChannelRequestDto =
         rawBody.channel &&
@@ -913,9 +879,6 @@ export function createChannelRouter(deps: {
         await assertChannelPerm(req, 'operate');
       } else {
         await assertChannelPerm(req, 'write');
-      }
-      if (classified.requiresTaskPluginBind) {
-        await assertTaskPluginBindPerm(req);
       }
 
       const dto = classified.strippedPayload as unknown as ChannelInputDto;

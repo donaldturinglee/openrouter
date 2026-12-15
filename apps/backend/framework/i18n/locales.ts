@@ -14,8 +14,6 @@ export const BACKEND_LOCALES: Readonly<
     'auth.client_ip_unresolved': 'Unable to resolve the client IP address',
     'auth.token_ip_not_allowed':
       "Your IP address is not on this token's allowlist",
-    'auth.token_group_forbidden': 'No permission to access group {{.Group}}',
-    'auth.token_group_deprecated': 'Group {{.Group}} has been deprecated',
     'auth.channel_select_forbidden': 'Regular users cannot specify a channel',
     'rate_limit.reached':
       'You have reached the request limit: maximum {{.Max}} requests in {{.Minutes}} minutes',
@@ -32,51 +30,29 @@ export const BACKEND_LOCALES: Readonly<
       'Model name not specified, model name cannot be empty',
     'distributor.invalid_playground_request':
       'Invalid playground request: {{.Error}}',
-    'distributor.group_access_denied': 'No permission to access this group',
     'distributor.get_channel_failed':
-      'Failed to get available channel for model {{.Model}} under group {{.Group}} (distributor): {{.Error}}',
+      'Failed to get available channel for model {{.Model}} (distributor): {{.Error}}',
     'distributor.no_available_channel':
-      'No available channel for model {{.Model}} under group {{.Group}} (distributor)',
-    'distributor.no_available_channel_task_plugin':
-      'No available channel for model {{.Model}} under group {{.Group}}: the model is claimed by a task plugin, which has no enabled channel serving it (distributor)',
+      'No available channel for model {{.Model}} (distributor)',
     'distributor.invalid_request_parse_model': 'unable to parse model',
     'quota.user_insufficient':
       'Insufficient user quota, remaining quota: {{.Remaining}}',
     'quota.pre_consume_insufficient':
       'Not enough quota to pre-consume for this request: {{.Remaining}} remaining, {{.Required}} required',
-    'quota.subscription_insufficient':
-      'Subscription quota is insufficient or no subscription is configured: {{.Error}}',
     'relay.model_price_not_configured':
       'Model {{.Model}} has not been priced by the administrator yet. Please contact the site administrator to enable this model.',
     'relay.model_price_not_configured_admin':
-      'Model {{.Model}} price not configured. Please configure the model price in System Settings → Group & Model Pricing.',
-    'relay.task_usage_price_unsupported':
-      'Model {{.Model}} uses a task usage expression; configure ordinary relay pricing and separate plugin billing expressions',
-    'relay.shared_task_price_needs_override':
-      'Model {{.Model}} shares its billing expression with task plugin {{.Plugin}}; configure a separate plugin billing expression before using ordinary relay pricing',
-    'relay.task_price_not_configured':
-      'Model {{.Model}} has no task price for plugin {{.Plugin}}; set a separate price for this plugin in model pricing',
+      'Model {{.Model}} price not configured. Please configure the model price in System Settings → Model Pricing.',
     'relay.task_channel_disabled': 'The channel of this task has been disabled',
-    'relay.group_saturated':
-      'The current group is at capacity. Please try again later, or upgrade your account for better service.',
-    'relay.group_upstream_saturated':
-      'The upstream of the current group is at capacity. Please try again later',
     'relay.retry_get_channel_failed':
-      'Failed to get available channel for model {{.Model}} under group {{.Group}} (retry): {{.Error}}',
+      'Failed to get available channel for model {{.Model}} (retry): {{.Error}}',
     'relay.retry_no_available_channel':
-      'No available channel for model {{.Model}} under group {{.Group}} (retry)',
+      'No available channel for model {{.Model}} (retry)',
     'relay.access_token_unsupported': 'Access tokens are not supported here',
     'relay.request_rejected': 'Request rejected by policy',
     'relay.request_plugin_failed': 'A request plugin failed',
     'relay.response_rejected': 'Response stopped by policy',
     'user.default_token_name': "{{.Username}}'s initial token",
-    'email.verification.subject': '{{.SystemName}} email verification',
-    'email.verification.greeting':
-      'Hello, you are verifying your email address for {{.SystemName}}.',
-    'email.verification.code':
-      'Your verification code is: <strong>{{.Code}}</strong>',
-    'email.verification.validity':
-      'The verification code is valid for {{.Minutes}} minutes. If you did not request it, please ignore this email.',
     'email.password_reset.subject': '{{.SystemName}} password reset',
     'email.password_reset.greeting':
       'Hello, you are resetting your password for {{.SystemName}}.',
@@ -111,14 +87,12 @@ export const BACKEND_LOCALES: Readonly<
     'email.security_event.login_unlinked': 'Login account unlinked',
     'email.security_event.wechat_linked': 'WeChat account linked',
     'notify.quota_low_title': 'Your quota is running low',
-    'notify.subscription_quota_low_title':
-      'Your subscription quota is running low',
     'notify.quota_low_bark':
-      '{{.Prompt}}, remaining quota: {{.Quota}}. Please top up soon',
+      '{{.Prompt}}, remaining quota: {{.Quota}}. Contact your administrator for additional quota',
     'notify.quota_low_gotify':
-      '{{.Prompt}}. Your remaining quota is {{.Quota}}. Please top up soon.',
+      '{{.Prompt}}. Your remaining quota is {{.Quota}}. Contact your administrator for additional quota.',
     'notify.quota_low_email':
-      "{{.Prompt}}. Your remaining quota is {{.Quota}}. Top up soon to keep using the service.<br/>Top-up link: <a href='{{.Link}}'>{{.Link}}</a>",
+      "{{.Prompt}}. Your remaining quota is {{.Quota}}. Contact your administrator for additional quota.<br/>View balance: <a href='{{.Link}}'>{{.Link}}</a>",
     'channel.notify_disabled_subject':
       'Channel "{{.Name}}" (#{{.Id}}) has been disabled',
     'channel.notify_disabled_content':
@@ -144,8 +118,6 @@ export const BACKEND_LOCALES: Readonly<
     'channel.upstream_update_failed_channels':
       'Failed channel IDs (showing {{.Shown}}/{{.Total}}): {{.Ids}}',
     'channel.upstream_update_more_omitted': ' ({{.Count}} more omitted)',
-    'channel.notify_scheduled_subject':
-      'Channel "{{.Name}}" (#{{.Id}}) plugin notification',
   },
   'zh-CN': {
     'common.database_error': '数据库出错，请联系管理员',
@@ -156,8 +128,6 @@ export const BACKEND_LOCALES: Readonly<
     'token.status_unavailable': '该令牌状态不可用',
     'auth.client_ip_unresolved': '无法解析客户端 IP 地址',
     'auth.token_ip_not_allowed': '您的 IP 不在令牌允许访问的列表中',
-    'auth.token_group_forbidden': '无权访问 {{.Group}} 分组',
-    'auth.token_group_deprecated': '分组 {{.Group}} 已被弃用',
     'auth.channel_select_forbidden': '普通用户不支持指定渠道',
     'rate_limit.reached':
       '您已达到请求数限制：{{.Minutes}}分钟内最多请求{{.Max}}次',
@@ -171,46 +141,28 @@ export const BACKEND_LOCALES: Readonly<
     'distributor.model_name_required': '未指定模型名称，模型名称不能为空',
     'distributor.invalid_playground_request':
       '无效的playground请求，{{.Error}}',
-    'distributor.group_access_denied': '无权访问该分组',
     'distributor.get_channel_failed':
-      '获取分组 {{.Group}} 下模型 {{.Model}} 的可用渠道失败（distributor）：{{.Error}}',
+      '获取模型 {{.Model}} 的可用渠道失败（distributor）：{{.Error}}',
     'distributor.no_available_channel':
-      '分组 {{.Group}} 下模型 {{.Model}} 无可用渠道（distributor）',
-    'distributor.no_available_channel_task_plugin':
-      '分组 {{.Group}} 下模型 {{.Model}} 无可用渠道：该模型由任务插件认领，但当前没有启用的渠道可服务此模型（distributor）',
+      '模型 {{.Model}} 无可用渠道（distributor）',
     'distributor.invalid_request_parse_model': '无法解析模型',
     'quota.user_insufficient': '用户额度不足, 剩余额度: {{.Remaining}}',
     'quota.pre_consume_insufficient':
       '预扣费额度失败, 用户剩余额度: {{.Remaining}}, 需要预扣费额度: {{.Required}}',
-    'quota.subscription_insufficient': '订阅额度不足或未配置订阅: {{.Error}}',
     'relay.model_price_not_configured':
-      '模型 {{.Model}} 的价格尚未由管理员配置，暂时无法使用，请联系站点管理员开启该模型；Model {{.Model}} has not been priced by the administrator yet. Please contact the site administrator to enable this model.',
+      '模型 {{.Model}} 尚未定价，暂时无法使用，请联系站点管理员启用该模型。',
     'relay.model_price_not_configured_admin':
-      '模型 {{.Model}} 的价格未配置，请在「系统设置 → 分组与模型定价设置」中为该模型配置价格；Model {{.Model}} price not configured. Please configure the model price in System Settings → Group & Model Pricing.',
-    'relay.task_usage_price_unsupported':
-      '模型 {{.Model}} 使用了任务用量表达式；请为普通转发配置常规定价，并为插件单独配置计费表达式',
-    'relay.shared_task_price_needs_override':
-      '模型 {{.Model}} 与任务插件 {{.Plugin}} 共用了计费表达式；请先为插件配置独立的计费表达式，再使用普通转发定价',
-    'relay.task_price_not_configured':
-      '模型 {{.Model}} 没有插件 {{.Plugin}} 的任务价格，请在模型定价中为该插件单独设置价格',
+      '模型 {{.Model}} 尚未定价，请前往「系统设置 → 模型定价与阶梯计费表达式」配置价格。',
     'relay.task_channel_disabled': '该任务所属渠道已被禁用',
-    'relay.group_saturated':
-      '当前分组负载已饱和，请稍后再试，或升级账户以提升服务质量。',
-    'relay.group_upstream_saturated': '当前分组上游负载已饱和，请稍后再试',
     'relay.retry_get_channel_failed':
-      '获取分组 {{.Group}} 下模型 {{.Model}} 的可用渠道失败（retry）: {{.Error}}',
+      '获取模型 {{.Model}} 的可用渠道失败（retry）: {{.Error}}',
     'relay.retry_no_available_channel':
-      '分组 {{.Group}} 下模型 {{.Model}} 的可用渠道不存在（retry）',
+      '模型 {{.Model}} 的可用渠道不存在（retry）',
     'relay.access_token_unsupported': '暂不支持使用 access token',
     'relay.request_rejected': '请求被策略拒绝',
     'relay.request_plugin_failed': '请求处理插件执行失败',
     'relay.response_rejected': '回复被策略中止',
     'user.default_token_name': '{{.Username}}的初始令牌',
-    'email.verification.subject': '{{.SystemName}}邮箱验证邮件',
-    'email.verification.greeting': '您好，你正在进行{{.SystemName}}邮箱验证。',
-    'email.verification.code': '您的验证码为: <strong>{{.Code}}</strong>',
-    'email.verification.validity':
-      '验证码 {{.Minutes}} 分钟内有效，如果不是本人操作，请忽略。',
     'email.password_reset.subject': '{{.SystemName}}密码重置',
     'email.password_reset.greeting':
       '您好，你正在进行{{.SystemName}}密码重置。',
@@ -241,12 +193,12 @@ export const BACKEND_LOCALES: Readonly<
     'email.security_event.login_unlinked': '已解绑登录账号',
     'email.security_event.wechat_linked': '已绑定微信账号',
     'notify.quota_low_title': '您的额度即将用尽',
-    'notify.subscription_quota_low_title': '您的订阅额度即将用尽',
-    'notify.quota_low_bark': '{{.Prompt}}，剩余额度：{{.Quota}}，请及时充值',
+    'notify.quota_low_bark':
+      '{{.Prompt}}，剩余额度：{{.Quota}}，如需增加额度，请联系管理员',
     'notify.quota_low_gotify':
-      '{{.Prompt}}，当前剩余额度为 {{.Quota}}，请及时充值。',
+      '{{.Prompt}}，当前剩余额度为 {{.Quota}}，如需增加额度，请联系管理员。',
     'notify.quota_low_email':
-      "{{.Prompt}}，当前剩余额度为 {{.Quota}}，为了不影响您的使用，请及时充值。<br/>充值链接：<a href='{{.Link}}'>{{.Link}}</a>",
+      "{{.Prompt}}，当前剩余额度为 {{.Quota}}，如需增加额度，请联系管理员。<br/>查看余额：<a href='{{.Link}}'>{{.Link}}</a>",
     'channel.notify_disabled_subject': '通道「{{.Name}}」（#{{.Id}}）已被禁用',
     'channel.notify_disabled_content':
       '通道「{{.Name}}」（#{{.Id}}）已被禁用，原因：{{.Reason}}',
@@ -269,6 +221,5 @@ export const BACKEND_LOCALES: Readonly<
     'channel.upstream_update_failed_channels':
       '失败渠道 ID（展示 {{.Shown}}/{{.Total}}）：{{.Ids}}',
     'channel.upstream_update_more_omitted': '（其余 {{.Count}} 个已省略）',
-    'channel.notify_scheduled_subject': '渠道“{{.Name}}” (#{{.Id}}) 插件通知',
   },
 };

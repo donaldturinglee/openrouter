@@ -41,7 +41,6 @@ export interface ChannelItem {
   base_url: string;
   other: string;
   models: string;
-  group: string;
   used_quota: number;
   response_time: number;
   test_time: number;
@@ -468,12 +467,12 @@ export function ChannelsPage() {
   const {t, language} = useTranslation();
   const currency = useSystemConfigStore((state) => state.currency);
 
-  const tableState = useUrlTableState<
-    'group' | 'status' | 'type' | 'model' | 'tag_mode'
-  >({
-    defaultPageSize: 20,
-    filterKeys: ['group', 'status', 'type', 'model', 'tag_mode'],
-  });
+  const tableState = useUrlTableState<'status' | 'type' | 'model' | 'tag_mode'>(
+    {
+      defaultPageSize: 20,
+      filterKeys: ['status', 'type', 'model', 'tag_mode'],
+    },
+  );
   const [keywordDraft, setKeywordDraft] = useState<string | null>(null);
   const [modelDraft, setModelDraft] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string | number>>(
@@ -503,7 +502,6 @@ export function ChannelsPage() {
   const [formName, setFormName] = useState('');
   const [formBaseUrl, setFormBaseUrl] = useState('');
   const [formKey, setFormKey] = useState('');
-  const [formGroup, setFormGroup] = useState('default');
   const [formModels, setFormModels] = useState('gpt-4o,gpt-4o-mini');
   const [formTestModel, setFormTestModel] = useState('');
   const [formPriority, setFormPriority] = useState('0');
@@ -603,7 +601,6 @@ export function ChannelsPage() {
       tableState.page,
       tableState.pageSize,
       tableState.keyword,
-      tableState.filters.group,
       tableState.filters.status,
       tableState.filters.type,
       tableState.filters.model,
@@ -621,9 +618,6 @@ export function ChannelsPage() {
       };
       if (tableState.keyword) {
         params.keyword = tableState.keyword;
-      }
-      if (tableState.filters.group) {
-        params.group = tableState.filters.group;
       }
       if (tableState.filters.status) {
         params.status = tableState.filters.status;
@@ -727,7 +721,6 @@ export function ChannelsPage() {
     setFormName('');
     setFormBaseUrl('');
     setFormKey('');
-    setFormGroup('default');
     setFormModels('gpt-4o,gpt-4o-mini');
     setFormTestModel('');
     setFormPriority('0');
@@ -752,7 +745,6 @@ export function ChannelsPage() {
     setFormName(ch.name);
     setFormBaseUrl(ch.base_url);
     setFormKey('');
-    setFormGroup(ch.group || 'default');
     setFormModels(ch.models);
     setFormTestModel(ch.test_model);
     setFormPriority(String(ch.priority ?? 0));
@@ -929,7 +921,6 @@ export function ChannelsPage() {
         : drawerMode === 'create' && allowEmptyCreateKey
           ? {key: ''}
           : {}),
-      group: formGroup.trim() || 'default',
       models: formModels.trim(),
       test_model: formTestModel.trim(),
       priority: Math.trunc(Number(formPriority) || 0),
@@ -1477,13 +1468,13 @@ export function ChannelsPage() {
             )}
             {row.channel_info?.is_multi_key && (
               <Badge variant="primary" size="small">
-                {row.channel_info.multi_key_size} Keys (
-                {row.channel_info.multi_key_mode || 'random'})
+                {row.channel_info.multi_key_size} {t('Keys')} (
+                {t(row.channel_info.multi_key_mode || 'random')})
               </Badge>
             )}
           </div>
           <div className="text-xs text-ink-muted">
-            {t('Group')}: {row.group} · {t('Models')}:{' '}
+            {t('Models')}:{' '}
             {formatNumber(
               row.models ? row.models.split(',').filter(Boolean).length : 0,
               language,
@@ -1905,13 +1896,15 @@ export function ChannelsPage() {
                 <FormControl>
                   <FormControl.Label>{t('Provider Type')}</FormControl.Label>
                   <div className="space-y-1.5">
-                    <TextInput
-                      aria-label={t('Search provider types...')}
-                      value={providerSearchQuery}
-                      onChange={(e) => setProviderSearchQuery(e.target.value)}
-                      placeholder={t('Search provider types...')}
-                      block
-                    />
+                    {drawerMode === 'edit' && (
+                      <TextInput
+                        aria-label={t('Search provider types...')}
+                        value={providerSearchQuery}
+                        onChange={(e) => setProviderSearchQuery(e.target.value)}
+                        placeholder={t('Search provider types...')}
+                        block
+                      />
+                    )}
                     <NativeSelect
                       aria-label="ChannelProviderTypeSelect"
                       value={String(formType)}
@@ -1946,7 +1939,7 @@ export function ChannelsPage() {
                     aria-label="ChannelNameInput"
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder="OpenAI Primary"
+                    placeholder={t('OpenAI Primary')}
                     block
                   />
                 </FormControl>
@@ -2009,18 +2002,7 @@ export function ChannelsPage() {
                 />
               </FormControl>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <FormControl>
-                  <FormControl.Label>
-                    {t('Groups (comma-separated)')}
-                  </FormControl.Label>
-                  <TextInput
-                    value={formGroup}
-                    onChange={(e) => setFormGroup(e.target.value)}
-                    placeholder="default,vip"
-                    block
-                  />
-                </FormControl>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <FormControl>
                   <FormControl.Label>{t('Priority')}</FormControl.Label>
                   <TextInput
@@ -2137,7 +2119,9 @@ export function ChannelsPage() {
               {formType === 33 && (
                 <div className="grid grid-cols-1 gap-3 rounded border border-line p-3 sm:grid-cols-2">
                   <FormControl>
-                    <FormControl.Label>AWS Bedrock Mode</FormControl.Label>
+                    <FormControl.Label>
+                      {t('AWS Bedrock Mode')}
+                    </FormControl.Label>
                     <NativeSelect
                       value={formAwsBedrockMode}
                       onChange={(e) =>
@@ -2148,15 +2132,15 @@ export function ChannelsPage() {
                       block
                     >
                       <NativeSelect.Option value="invoke_model">
-                        InvokeModel (Claude & Amazon Nova)
+                        {t('InvokeModel (Claude & Amazon Nova)')}
                       </NativeSelect.Option>
                       <NativeSelect.Option value="mantle">
-                        Mantle (OpenAI-Compatible)
+                        {t('Mantle (OpenAI-Compatible)')}
                       </NativeSelect.Option>
                     </NativeSelect>
                   </FormControl>
                   <FormControl>
-                    <FormControl.Label>AWS Key Type</FormControl.Label>
+                    <FormControl.Label>{t('AWS Key Type')}</FormControl.Label>
                     <NativeSelect
                       value={formAwsKeyType}
                       onChange={(e) =>
@@ -2165,10 +2149,10 @@ export function ChannelsPage() {
                       block
                     >
                       <NativeSelect.Option value="ak_sk">
-                        AK|SK|Region (SigV4)
+                        {t('AK|SK|Region (SigV4)')}
                       </NativeSelect.Option>
                       <NativeSelect.Option value="api_key">
-                        APIKey|Region
+                        {t('APIKey|Region')}
                       </NativeSelect.Option>
                     </NativeSelect>
                   </FormControl>
@@ -2178,7 +2162,9 @@ export function ChannelsPage() {
               {formType === 41 && (
                 <div className="grid grid-cols-1 gap-3 rounded border border-line p-3 sm:grid-cols-2">
                   <FormControl>
-                    <FormControl.Label>Vertex Auth Mode</FormControl.Label>
+                    <FormControl.Label>
+                      {t('Vertex Auth Mode')}
+                    </FormControl.Label>
                     <NativeSelect
                       value={formVertexKeyType}
                       onChange={(e) =>
@@ -2189,15 +2175,17 @@ export function ChannelsPage() {
                       block
                     >
                       <NativeSelect.Option value="json">
-                        GCP Service Account JSON
+                        {t('GCP Service Account JSON')}
                       </NativeSelect.Option>
                       <NativeSelect.Option value="api_key">
-                        Express API Key
+                        {t('Express API Key')}
                       </NativeSelect.Option>
                     </NativeSelect>
                   </FormControl>
                   <FormControl>
-                    <FormControl.Label>Vertex API Version</FormControl.Label>
+                    <FormControl.Label>
+                      {t('Vertex API Version')}
+                    </FormControl.Label>
                     <NativeSelect
                       value={formVertexApiVersion}
                       onChange={(e) =>
@@ -2218,7 +2206,9 @@ export function ChannelsPage() {
 
               {formType === 14 && (
                 <div className="flex items-center justify-between rounded border border-line px-3 py-2">
-                  <Text size="small">Append ?beta=true on Claude Upstream</Text>
+                  <Text size="small">
+                    {t('Append ?beta=true on Claude Upstream')}
+                  </Text>
                   <ToggleSwitch
                     checked={formClaudeBetaQuery}
                     onCheckedChange={setFormClaudeBetaQuery}
@@ -2229,7 +2219,7 @@ export function ChannelsPage() {
               {formType === 4 && (
                 <div className="flex items-center justify-between rounded border border-line px-3 py-2">
                   <Text size="small">
-                    Use Ollama OpenAI-Compatible /v1/chat/completions
+                    {t('Use Ollama OpenAI-Compatible /v1/chat/completions')}
                   </Text>
                   <ToggleSwitch
                     checked={formOllamaOpenAiChat}
@@ -2380,16 +2370,16 @@ export function ChannelsPage() {
                       block
                     >
                       <NativeSelect.Option value="">
-                        Default (allow)
+                        {t('Default (allow)')}
                       </NativeSelect.Option>
                       <NativeSelect.Option value="allow">
-                        allow
+                        {t('allow')}
                       </NativeSelect.Option>
                       <NativeSelect.Option value="safe">
-                        safe (reject semantic loss)
+                        {t('safe (reject semantic loss)')}
                       </NativeSelect.Option>
                       <NativeSelect.Option value="strict">
-                        strict (reject any loss)
+                        {t('strict (reject any loss)')}
                       </NativeSelect.Option>
                     </NativeSelect>
                   </FormControl>
@@ -2436,10 +2426,10 @@ export function ChannelsPage() {
                       block
                     >
                       <NativeSelect.Option value="auto">
-                        auto (HTTP/2 + HTTP/1.1)
+                        {t('auto (HTTP/2 + HTTP/1.1)')}
                       </NativeSelect.Option>
                       <NativeSelect.Option value="http1">
-                        http1 (Force HTTP/1.1)
+                        {t('http1 (Force HTTP/1.1)')}
                       </NativeSelect.Option>
                     </NativeSelect>
                   </FormControl>

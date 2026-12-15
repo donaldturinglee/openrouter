@@ -7,7 +7,6 @@ import {
   Heading,
   NativeSelect,
   Separator,
-  Text,
   TextInput,
   Textarea,
   toast,
@@ -42,8 +41,7 @@ interface SimulationOutputDto {
   billing_unit: 'token' | 'request';
   fixed_price?: number;
   request_rules: Array<{condition: string; factor: number; matched: boolean}>;
-  quota_before_group: number;
-  quota_after_group: number;
+  quota: number;
 }
 
 interface SyncChannelDto {
@@ -99,18 +97,15 @@ function buildRuleConditionText(rule: RuleDraftItem): string {
 }
 
 /**
- * Phase 7 Advanced Pricing & Monetization Compliance Workbench (`ROADMAP.md:324`):
- * - Root browser-session Payment Compliance Gate (`POST /api/option/payment_compliance`)
+ * Advanced Pricing Workbench (`ROADMAP.md:324`):
  * - Visual request-rule condition composer (`(${base}) * ${rules}`)
  * - Live AST billing simulator (`POST /api/option/model_pricing/simulate`)
  * - Concurrent 4-format Upstream Price Sync diff panel (`GET /api/ratio_sync/channels`, `POST /api/ratio_sync/fetch`)
  */
 export function AdvancedPricingWorkbench(props: {
-  optionMap: Record<string, string>;
   selectedModelName: string;
   currentExpr: string;
   onApplyComposedExpression: (expr: string) => void;
-  onMutateOptions: () => Promise<unknown>;
   onMutateSnapshot: () => Promise<unknown>;
   entryVersionByModel: Map<string, string>;
   emptyVersion: string;
@@ -118,31 +113,7 @@ export function AdvancedPricingWorkbench(props: {
   const {t, language} = useTranslation();
   const currency = useSystemConfigStore((state) => state.currency);
 
-  // 1. Payment Compliance Gate
-  const isComplianceConfirmed =
-    props.optionMap['payment_setting.compliance_confirmed'] === 'true' &&
-    props.optionMap['payment_setting.compliance_terms_version'] === 'v1';
-  const [confirmingCompliance, setConfirmingCompliance] = useState(false);
-
-  const handleConfirmCompliance = async () => {
-    setConfirmingCompliance(true);
-    try {
-      const res = await api.post<ApiEnvelope<unknown>>(
-        '/api/option/payment_compliance',
-        {confirmed: true, terms_version: 'v1'},
-        {skipErrorHandler: true},
-      );
-      requireServerSuccess(res.data);
-      await props.onMutateOptions();
-      toast.success(t('Payment compliance terms v1 confirmed'));
-    } catch (err) {
-      handleServerError(err, t('Failed to confirm payment compliance'));
-    } finally {
-      setConfirmingCompliance(false);
-    }
-  };
-
-  // 2. Visual Request Rule Condition Tree Composer (`(${base}) * ${rules}`)
+  // Visual Request Rule Condition Tree Composer (`(${base}) * ${rules}`)
   const [baseExpr, setBaseExpr] = useState(
     () => props.currentExpr || 'tier("standard", p * 2.5 + cr * 0.25 + c * 10)',
   );
@@ -167,7 +138,7 @@ export function AdvancedPricingWorkbench(props: {
       ? baseExpr.trim()
       : `(${baseExpr.trim()}) * ${rules.map(buildRuleConditionText).join(' * ')}`;
 
-  // 3. Live Billing Simulator
+  // Live Billing Simulator
   const [simClaudeSemantic, setSimClaudeSemantic] = useState(false);
   const [simPromptTokens, setSimPromptTokens] = useState('2000');
   const [simCompletionTokens, setSimCompletionTokens] = useState('500');
@@ -220,7 +191,7 @@ export function AdvancedPricingWorkbench(props: {
     }
   };
 
-  // 4. Upstream Price Sync Diff Panel
+  // Upstream Price Sync Diff Panel
   const {data: syncChannels = []} = useSWR<SyncChannelDto[]>(
     'ratio-sync-channels',
     async () => {
@@ -293,42 +264,6 @@ export function AdvancedPricingWorkbench(props: {
 
   return (
     <div className="space-y-6">
-      {/* Payment Compliance Confirmation Card */}
-      <Card padding="normal" data-testid="payment-compliance-card">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <Heading as="h2" size="medium">
-                {t('Monetization & Payment Compliance Gate')}
-              </Heading>
-              <Badge
-                variant={isComplianceConfirmed ? 'primary' : 'outline'}
-                size="small"
-              >
-                {isComplianceConfirmed ? t('Confirmed (v1)') : t('Unconfirmed')}
-              </Badge>
-            </div>
-            <Text size="small" className="mt-1 block text-ink-muted">
-              {t(
-                'Top-ups, subscriptions, redemption codes, and referral rewards remain disabled until a root administrator confirms compliance terms v1 from a browser session.',
-              )}
-            </Text>
-          </div>
-          {!isComplianceConfirmed && (
-            <Button
-              type="button"
-              variant="primary"
-              disabled={confirmingCompliance}
-              onClick={() => void handleConfirmCompliance()}
-            >
-              {confirmingCompliance
-                ? t('Confirming...')
-                : t('Confirm Compliance Terms (v1)')}
-            </Button>
-          )}
-        </div>
-      </Card>
-
       {/* Visual Condition Tree / Request-Rule Composer */}
       <Card padding="normal" data-testid="visual-expr-composer-card">
         <div className="space-y-4">
@@ -394,7 +329,7 @@ export function AdvancedPricingWorkbench(props: {
 
               <TextInput
                 aria-label={`Rule ${index + 1} key`}
-                placeholder="path / header / tz"
+                placeholder={t('path / header / tz')}
                 value={rule.probeKey}
                 onChange={(e) =>
                   setRules((prev) =>
@@ -432,7 +367,7 @@ export function AdvancedPricingWorkbench(props: {
 
               <TextInput
                 aria-label={`Rule ${index + 1} value`}
-                placeholder="value"
+                placeholder={t('value')}
                 value={rule.compareValue}
                 onChange={(e) =>
                   setRules((prev) =>
@@ -451,7 +386,7 @@ export function AdvancedPricingWorkbench(props: {
                 type="number"
                 step="0.01"
                 min={0}
-                placeholder="multiplier"
+                placeholder={t('multiplier')}
                 value={rule.multiplier}
                 onChange={(e) =>
                   setRules((prev) =>
@@ -600,12 +535,8 @@ export function AdvancedPricingWorkbench(props: {
                 <strong>{t('Matched Tier')}:</strong> {simResult.matched_tier} ·{' '}
                 <strong>{t('Unit')}:</strong> {simResult.billing_unit} ·{' '}
                 <strong>{t('Final Quota')}:</strong>{' '}
-                {formatQuotaWithCurrency(
-                  simResult.quota_after_group,
-                  currency,
-                  language,
-                )}{' '}
-                ({formatNumber(simResult.quota_after_group, language)} raw)
+                {formatQuotaWithCurrency(simResult.quota, currency, language)} (
+                {formatNumber(simResult.quota, language)} {t('raw')})
               </div>
               <div>
                 <strong>{t('Auto-Excluded Tokens')}:</strong>{' '}

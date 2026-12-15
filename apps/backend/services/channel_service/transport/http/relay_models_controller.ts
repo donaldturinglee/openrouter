@@ -7,12 +7,8 @@ import {
 } from '../../../../framework/security/token_auth_middleware.js';
 import {sendRelayNotFound} from '../../../../framework/web/envelopes.js';
 import {getRequestContext} from '../../../../framework/web/request_context.js';
-import type {OptionCenter} from '../../../system_service/service/option_service.js';
 import {listDistinctEnabledModels} from '../../repository/ability_repository.js';
-import {
-  getRequestAutoGroups,
-  tokenModelLimitAllows,
-} from '../../service/channel_select_service.js';
+import {tokenModelLimitAllows} from '../../service/channel_select_service.js';
 
 function sendGeminiModelsResponse(
   res: Response,
@@ -47,7 +43,6 @@ function sendGeminiModelsResponse(
  */
 export function createRelayModelsRouter(deps: {
   db: DatabaseClient;
-  optionCenter: OptionCenter;
   tokenAuthDeps: TokenAuthMiddlewareDeps;
   predictLongRunningHook?: (
     req: Request,
@@ -58,7 +53,7 @@ export function createRelayModelsRouter(deps: {
   const tokenAuth = createTokenAuthMiddleware(deps.tokenAuthDeps);
 
   // Pre-auth `/v1beta/*` interceptors (`relay-router.go:197-210`):
-  // `:countTokens` returns 404 immediately; `:predictLongRunning` delegates to Phase 9 plugin dispatcher (404 until registered).
+  // `:countTokens` returns 404 immediately; `:predictLongRunning` is handled by the native task router.
   router.use(async (req, res, next) => {
     try {
       const pathname = (req.originalUrl || req.url).split('?')[0] || req.path;
@@ -88,16 +83,7 @@ export function createRelayModelsRouter(deps: {
     req: Parameters<typeof getRequestContext>[0],
   ): Promise<string[]> => {
     const relayAuth = getRequestContext(req).relayAuth!;
-    const ownerGroups =
-      relayAuth.usingGroup === 'auto'
-        ? getRequestAutoGroups(
-            deps.optionCenter,
-            relayAuth.user.group || 'default',
-            relayAuth.tokenAutoGroups,
-          )
-        : [relayAuth.usingGroup];
-
-    const enabledModels = await listDistinctEnabledModels(deps.db, ownerGroups);
+    const enabledModels = await listDistinctEnabledModels(deps.db);
     if (!relayAuth.tokenModelLimitsEnabled) {
       return enabledModels;
     }

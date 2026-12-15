@@ -14,7 +14,7 @@ services:
       io.gamecrafters.env-file-digest: ${ENV_FILE_DIGEST:-}
     environment:
       NODE_ENV: production
-      PORT: '3000'
+      PORT: '8000'
     depends_on:
       postgres:
         condition: service_healthy
@@ -27,13 +27,13 @@ services:
         - --fail
         - --silent
         - --show-error
-        - http://127.0.0.1:3000/api/status
+        - http://127.0.0.1:8000/api/status
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 15s
     ports:
-      - '127.0.0.1:${API_PORT:-3000}:3000'
+      - '127.0.0.1:${API_PORT:-8000}:8000'
     restart: unless-stopped
   postgres:
     env_file:

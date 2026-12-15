@@ -71,7 +71,6 @@ import type {DnsLookupAllFn} from './framework/security/ssrf_protection.js';
 import {
   parseCliArgs,
   runCreateRootCommand,
-  runPluginSubcommand,
   setupFileLogger,
 } from './infrastructure/cli/main.js';
 import {
@@ -127,25 +126,22 @@ import {
 import {setQuotaSysErrorLogger} from './services/billing_service/domain/quota_math.js';
 import {QuotaAccountingStore} from './services/billing_service/repository/quota_reserve_repository.js';
 import {BatchUpdateManager} from './services/billing_service/service/batch_update_service.js';
-import type {SubscriptionProviderHooks} from './services/billing_service/service/billing_session.js';
 import {UserNotificationService} from './services/billing_service/service/notification_service.js';
-import {MonetizationService} from './services/billing_service/service/monetization_service.js';
+import {CheckinService} from './services/billing_service/service/checkin_service.js';
 import {PricingCatalogService} from './services/billing_service/service/pricing_catalog_service.js';
 import {RatioSyncService} from './services/billing_service/service/ratio_sync_service.js';
-import {createMonetizationRouter} from './services/billing_service/transport/http/monetization_controller.js';
+import {createCheckinRouter} from './services/billing_service/transport/http/checkin_controller.js';
 import {createPricingRouter} from './services/billing_service/transport/http/pricing_controller.js';
-import {SubscriptionService} from './services/subscription_service/service/subscription_service.js';
-import {createSubscriptionRouter} from './services/subscription_service/transport/http/subscription_controller.js';
-import {AsyncTaskAndPluginService} from './services/plugin_service/service/async_task_and_plugin_service.js';
-import {JsPluginSandboxPool} from './services/plugin_service/service/js_plugin_sandbox.js';
-import {MidjourneyService} from './services/plugin_service/service/midjourney_service.js';
-import {buildRequestPluginHooks} from './services/plugin_service/service/relay_plugin_hooks_bridge.js';
-import {RequestPluginPipelineService} from './services/plugin_service/service/request_plugin_pipeline.js';
+import {TASK_ROUTES} from './services/task_service/service/task_drivers.js';
+import {AsyncTaskService} from './services/task_service/service/async_task_service.js';
+import {MidjourneyService} from './services/task_service/service/midjourney_service.js';
+import {buildRequestPluginHooks} from './services/task_service/service/relay_plugin_hooks_bridge.js';
+import {RequestPluginPipelineService} from './services/task_service/service/request_plugin_pipeline.js';
 import {
   createMidjourneyRouter,
-  createPluginAndTaskConsoleRouter,
+  createTaskConsoleRouter,
   createRelayTaskRouter,
-} from './services/plugin_service/transport/http/plugin_and_task_controller.js';
+} from './services/task_service/transport/http/task_controller.js';
 import {ChannelAffinityService} from './services/channel_service/service/channel_affinity_service.js';
 import {
   PerfMetricsService,
@@ -190,7 +186,6 @@ export interface AppDependencies {
   silentAccessLogs?: boolean;
   writeLogLine?: (line: string) => void;
   extraRelayRouter?: Router;
-  subscriptionHooks?: SubscriptionProviderHooks;
   requestPluginHooks?: RequestPluginHooks;
   wsManager?: WsManager;
   wsPubSubBus?: WsChannelPubSubBus;
@@ -226,16 +221,14 @@ export interface CreatedApp {
   readonly notificationService: UserNotificationService;
   readonly pricingService: PricingCatalogService;
   readonly ratioSyncService: RatioSyncService;
-  readonly subscriptionService: SubscriptionService;
-  readonly monetizationService: MonetizationService;
+  readonly checkinService: CheckinService;
   readonly auditLogService: AuditLogService;
   readonly authzPatService: AuthzAndPatService;
   readonly mfaPasskeyService: MfaPasskeyVerifyService;
   readonly oauthService: OauthFederationService;
   readonly modelRateLimiter: ModelRequestRateLimiter;
-  readonly jsPluginSandboxPool: JsPluginSandboxPool;
   readonly requestPluginPipeline: RequestPluginPipelineService;
-  readonly taskPluginService: AsyncTaskAndPluginService;
+  readonly taskService: AsyncTaskService;
   readonly midjourneyService: MidjourneyService;
   readonly affinityService: ChannelAffinityService;
   readonly quotaAnalytics: QuotaDataAnalyticsService;
@@ -479,31 +472,13 @@ export function createApp(deps: AppDependencies): CreatedApp {
     fetchFn: deps.fetchFn,
   });
 
-  const subscriptionService = new SubscriptionService({
+  const checkinService = new CheckinService({
     db,
     logDb,
     optionCenter,
     authCache,
-    valkey: deps.valkeyClient,
     nowSeconds,
-    onLog: deps.writeLogLine,
   });
-  subscriptionService.startBackgroundWorkers();
-
-  const monetizationService = new MonetizationService({
-    db,
-    logDb,
-    optionCenter,
-    authCache,
-    subscriptionService,
-    fetchFn: deps.fetchFn,
-    nowSeconds,
-    jitterSleepFn: deps.nowMs ? async () => undefined : undefined,
-    onLog: deps.writeLogLine,
-  });
-
-  const effectiveSubscriptionHooks =
-    deps.subscriptionHooks ?? subscriptionService;
 
   const logService = new LogService({
     primaryDb: db,
@@ -518,30 +493,19 @@ export function createApp(deps: AppDependencies): CreatedApp {
   const tokenAuthDeps: TokenAuthMiddlewareDeps = {
     tokenCache,
     authCache,
-    optionCenter,
     resolveActor,
     onLogError: deps.writeLogLine,
   };
   const tokenAuthMiddleware = createTokenAuthMiddleware(tokenAuthDeps);
 
-  const jsPluginSandboxPool = new JsPluginSandboxPool({
-    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
-  });
-
-  // Late-bound custom request plugin resolver so pipeline & taskPluginService share one instance cleanly
-  let lateTaskPluginService: AsyncTaskAndPluginService | null = null;
   const requestPluginPipeline = new RequestPluginPipelineService({
     optionCenter,
-    sandboxPool: jsPluginSandboxPool,
-    resolveCustomPluginSource: (key) =>
-      lateTaskPluginService?.resolveCustomRequestPlugin(key) ?? null,
     ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
   });
 
-  const taskPluginService = new AsyncTaskAndPluginService({
+  const taskService = new AsyncTaskService({
     db,
     optionCenter,
-    sandboxPool: jsPluginSandboxPool,
     requestPipeline: requestPluginPipeline,
     quotaStore,
     logService,
@@ -549,7 +513,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
     nowSeconds,
   });
-  lateTaskPluginService = taskPluginService;
 
   const midjourneyService = new MidjourneyService({
     db,
@@ -562,7 +525,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   const effectiveRequestPluginHooks = buildRequestPluginHooks({
     requestPipeline: requestPluginPipeline,
-    taskPluginService,
+    taskService,
     optionCenter,
     tokenAuthMiddleware,
     ...(deps.requestPluginHooks ? {userHooks: deps.requestPluginHooks} : {}),
@@ -604,7 +567,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   const backgroundWorkers = new BackgroundWorkersManager({
     db,
-    syncFrequencySeconds: config.syncFrequencySeconds,
     sessionHourlyAlertThreshold: config.userSessionHourlyAlertThreshold,
     refreshCodexSingleKeyChannel: async (chId) => {
       await channelService.refreshCodexChannelOAuth(chId);
@@ -620,7 +582,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     ...(deps.writeLogLine ? {onLog: deps.writeLogLine} : {}),
   });
   taskScheduler.registerBuiltinHandlers({
-    pollAsyncTasks: () => taskPluginService.pollAllActiveTasks(),
+    pollAsyncTasks: () => taskService.pollAllActiveTasks(),
     pollMidjourneyTasks: () => midjourneyService.pollActiveMjTasks(),
     detectUpstreamModelUpdates: async () => {
       const res = await channelService.detectAllUpstreamModelUpdates();
@@ -651,15 +613,11 @@ export function createApp(deps: AppDependencies): CreatedApp {
     logService,
     quotaStore,
     notificationService,
-    subscriptionHooks: effectiveSubscriptionHooks,
     requestPluginHooks: effectiveRequestPluginHooks,
     affinityResolver: deps.affinityResolver ?? affinityService,
     affinityService,
     quotaAnalytics,
     perfMetricsService,
-    onChannelAutoDisabled: (chId) => {
-      backgroundWorkers.pluginScheduler.notifyChannelAutoDisabled(chId);
-    },
     fetchFn: deps.fetchFn,
     onLog: deps.writeLogLine,
   });
@@ -730,7 +688,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     wsManager,
     rateLimiters,
     notificationService,
-    subscriptionHooks: effectiveSubscriptionHooks,
     requestPluginHooks: effectiveRequestPluginHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
@@ -774,13 +731,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     config.anonymousRequestBodyLimitKb,
   );
   const maxBodyLimit = `${config.maxRequestBodyMb}mb`;
-  const standardJsonParser = express.json({
-    limit: maxBodyLimit,
-    verify: (req, _res, buf) => {
-      (req as express.Request & {rawBody?: string}).rawBody =
-        buf.toString('utf8');
-    },
-  });
+  const standardJsonParser = express.json({limit: maxBodyLimit});
   const anonymousJsonParser = express.json({
     limit:
       config.anonymousRequestBodyLimitKb > 0
@@ -843,14 +794,12 @@ export function createApp(deps: AppDependencies): CreatedApp {
     }),
   );
   apiRouter.use(
-    createPluginAndTaskConsoleRouter({
-      taskPluginService,
+    createTaskConsoleRouter({
+      taskService,
       requestPipeline: requestPluginPipeline,
       midjourneyService,
-      sandboxPool: jsPluginSandboxPool,
       optionCenter,
       db,
-      authzPatService,
       resolveActor,
     }),
   );
@@ -877,29 +826,20 @@ export function createApp(deps: AppDependencies): CreatedApp {
       db,
       optionCenter,
       resolveActor,
-      nowSeconds,
     }),
   );
   apiRouter.use(
     createPricingRouter({
       pricingService,
       ratioSyncService,
-      authCache,
       resolveActor,
       optionCenter,
       perfMetricsService,
     }),
   );
   apiRouter.use(
-    createSubscriptionRouter({
-      subscriptionService,
-      resolveActor,
-      verifyEpayCallback: (p) => monetizationService.verifyEpayCallback(p),
-    }),
-  );
-  apiRouter.use(
-    createMonetizationRouter({
-      monetizationService,
+    createCheckinRouter({
+      checkinService,
       resolveActor,
       rateLimiters,
       turnstileMiddleware,
@@ -920,6 +860,17 @@ export function createApp(deps: AppDependencies): CreatedApp {
     }
     next();
   });
+  // Match GET /user/models before the admin-only GET /user/:id route.
+  apiRouter.use(
+    createTokenRouter({
+      tokenService,
+      logService,
+      resolveActor,
+      rateLimiters,
+      tokenAuthDeps,
+      tokenOperationAuditMiddleware,
+    }),
+  );
   apiRouter.use(
     createUserAndSessionRouter({
       userService,
@@ -931,16 +882,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
       originGuardMiddleware,
       sessionCookieSecure: config.sessionCookieSecure,
       onLogError: deps.writeLogLine,
-    }),
-  );
-  apiRouter.use(
-    createTokenRouter({
-      tokenService,
-      logService,
-      resolveActor,
-      rateLimiters,
-      tokenAuthDeps,
-      tokenOperationAuditMiddleware,
     }),
   );
   apiRouter.use(
@@ -1003,7 +944,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
   relayGroupRouter.use(
     createRelayModelsRouter({
       db,
-      optionCenter,
       tokenAuthDeps,
       predictLongRunningHook: effectiveRequestPluginHooks.predictLongRunning,
     }),
@@ -1026,7 +966,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     sendRelayNotFound(req, res);
   });
 
-  // Midjourney (`/mj/*`, `/:mode/mj/*`), `/v1/tasks/*`, `/v1/videos*`, `GET /v1/responses/:id`, and dynamic native plugin routes.
+  // Midjourney (`/mj/*`, `/:mode/mj/*`), `/v1/tasks/*`, `/v1/videos*`, `GET /v1/responses/:id`, and built-in task routes.
   // Pre-match before running `decompressRequest` / `statsTracker` so unmatched `/v1/*` and SPA `web` routes are never double-read or double-counted!
   const taskRootRelayRouter = Router();
   taskRootRelayRouter.use(
@@ -1039,7 +979,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
   );
   taskRootRelayRouter.use(
     createRelayTaskRouter({
-      taskPluginService,
+      taskService,
       tokenAuthMiddleware,
     }),
   );
@@ -1063,7 +1003,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
       pathname.startsWith('/v1/videos/') ||
       pathname.startsWith('/v1/video/generations') ||
       (upperMethod === 'GET' && /^\/v1\/responses\/[^/]+\/?$/.test(pathname)) ||
-      taskPluginService.currentRoutingGeneration.dynamicRoutes.some(
+      TASK_ROUTES.some(
         (rt) => rt.method === upperMethod && rt.regex.test(pathname),
       );
     if (!matchesTaskRelay) {
@@ -1134,16 +1074,14 @@ export function createApp(deps: AppDependencies): CreatedApp {
     notificationService,
     pricingService,
     ratioSyncService,
-    subscriptionService,
-    monetizationService,
+    checkinService,
     auditLogService,
     authzPatService,
     mfaPasskeyService,
     oauthService,
     modelRateLimiter,
-    jsPluginSandboxPool,
     requestPluginPipeline,
-    taskPluginService,
+    taskService,
     midjourneyService,
     affinityService,
     quotaAnalytics,
@@ -1167,11 +1105,9 @@ export function createApp(deps: AppDependencies): CreatedApp {
       quotaAnalytics.stopTimer();
       perfMetricsService.stopTimer();
       batchUpdateManager.stopTimer();
-      subscriptionService.dispose();
       rateLimiters.dispose();
       channelCache.dispose();
       ownedCodeCache?.dispose();
-      void jsPluginSandboxPool.dispose();
       void wsManager.drainAndClose();
     },
   };
@@ -1252,9 +1188,6 @@ export async function runMain(argv: readonly string[]): Promise<number> {
   if (action.kind === 'version') {
     process.stdout.write(`${action.version}\n`);
     return 0;
-  }
-  if (action.kind === 'subcommand') {
-    return runPluginSubcommand(action.args);
   }
   if (action.kind === 'create-root') {
     const config = loadAppConfig(process.env);

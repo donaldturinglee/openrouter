@@ -1,5 +1,8 @@
 import type {PublicStatusVo} from '../../../api/vo/status_response.js';
-import type {AppConfig} from '../../../infrastructure/configuration/application.js';
+import {
+  DEFAULT_SERVER_ADDRESS,
+  type AppConfig,
+} from '../../../infrastructure/configuration/application.js';
 import type {OptionCenter} from './option_service.js';
 
 function parseJsonArraySafe<T>(raw: string): T[] {
@@ -14,7 +17,10 @@ function parseJsonArraySafe<T>(raw: string): T[] {
   }
 }
 
-function resolvePasskeyRpIds(optionCenter: OptionCenter): {
+function resolvePasskeyRpIds(
+  optionCenter: OptionCenter,
+  serverAddress: string,
+): {
   rpId: string;
   rpIds: string[];
 } {
@@ -29,10 +35,8 @@ function resolvePasskeyRpIds(optionCenter: OptionCenter): {
 
   let effectiveRpId = configuredRpId;
   if (!effectiveRpId) {
-    const rawServerAddress =
-      optionCenter.get('ServerAddress').trim() || 'http://localhost:3000';
     try {
-      effectiveRpId = new URL(rawServerAddress).hostname.toLowerCase();
+      effectiveRpId = new URL(serverAddress).hostname.toLowerCase();
     } catch {
       effectiveRpId = 'localhost';
     }
@@ -53,7 +57,7 @@ export function buildPublicStatus(deps: {
   const {config, startTimeSeconds, optionCenter} = deps;
 
   const serverAddress =
-    optionCenter.get('ServerAddress').trim() || 'http://localhost:3000';
+    optionCenter.get('ServerAddress').trim() || DEFAULT_SERVER_ADDRESS;
   const quotaDisplayType =
     optionCenter.get('general_setting.quota_display_type') || 'USD';
   const telegramClientId = optionCenter.get('telegram.client_id').trim();
@@ -62,7 +66,7 @@ export function buildPublicStatus(deps: {
     .trim();
   const oidcDisplayName =
     optionCenter.get('oidc.display_name').trim() || 'OIDC';
-  const passkeyRp = resolvePasskeyRpIds(optionCenter);
+  const passkeyRp = resolvePasskeyRpIds(optionCenter, serverAddress);
 
   const apiInfoEnabled = optionCenter.getBool(
     'console_setting.api_info_enabled',
@@ -78,7 +82,6 @@ export function buildPublicStatus(deps: {
   const status: PublicStatusVo = {
     version: config.version,
     start_time: startTimeSeconds,
-    email_verification: optionCenter.getBool('EmailVerificationEnabled'),
     github_oauth: optionCenter.getBool('GitHubOAuthEnabled'),
     github_client_id: optionCenter.get('GitHubClientId'),
     discord_oauth: optionCenter.getBool('discord.enabled'),
@@ -125,14 +128,9 @@ export function buildPublicStatus(deps: {
     chats: parseJsonArraySafe<Record<string, string>>(
       optionCenter.get('Chats'),
     ),
-    register_enabled: optionCenter.getBool('RegisterEnabled'),
     password_login_enabled: optionCenter.getBool('PasswordLoginEnabled'),
-    password_register_enabled: optionCenter.getBool('PasswordRegisterEnabled'),
-    default_use_auto_group: optionCenter.getBool('DefaultUseAutoGroup'),
     password_login_encryption_enabled: config.passwordLoginEncryptionEnabled,
     usd_exchange_rate: optionCenter.getNumber('USDExchangeRate', 7.3),
-    price: optionCenter.getNumber('Price', 7.3),
-    stripe_unit_price: optionCenter.getNumber('StripeUnitPrice', 8),
     api_info_enabled: apiInfoEnabled,
     uptime_kuma_enabled: uptimeKumaEnabled,
     announcements_enabled: announcementsEnabled,

@@ -15,7 +15,7 @@ export const MAX_QUOTA = 2_147_483_647;
 /** Single-request quota lower bound (`math.MinInt32`). */
 export const MIN_QUOTA = -2_147_483_648;
 
-/** Symmetric 53-bit JavaScript-safe integer bound for wallets, top-ups, and token limits (`2^53 - 1`). */
+/** Symmetric 53-bit JavaScript-safe integer bound for wallets and token limits (`2^53 - 1`). */
 export const MAX_WALLET_QUOTA = 9_007_199_254_740_991;
 
 /** Symmetric negative wallet quota bound (`-(2^53 - 1)`). */
@@ -363,7 +363,7 @@ export function quotaFromDecimalStrict(
 }
 
 /**
- * Policy 4 (Checked): Rounds a wallet/top-up `Decimal` half away from zero and saturates within `[-MAX_WALLET_QUOTA, +MAX_WALLET_QUOTA]`.
+ * Policy 4 (Checked): Rounds a wallet `Decimal` half away from zero and saturates within `[-MAX_WALLET_QUOTA, +MAX_WALLET_QUOTA]`.
  */
 export function walletQuotaFromDecimalChecked(
   value: Decimal,
@@ -379,26 +379,11 @@ export function walletQuotaFromDecimalChecked(
 }
 
 /**
- * Policy 4 (Strict): Rounds a wallet/top-up `Decimal` half away from zero and throws `QuotaClamp` outside `±MAX_WALLET_QUOTA`.
+ * Policy 4 (Strict): Rounds a wallet `Decimal` half away from zero and throws `QuotaClamp` outside `±MAX_WALLET_QUOTA`.
  */
 export function walletQuotaFromDecimalStrict(
   value: Decimal,
   onSysError?: QuotaSysErrorLogger,
 ): number {
   return strictQuotaResult(walletQuotaFromDecimalChecked(value, onSysError));
-}
-
-/**
- * Policy 4 Ceiling Helper: Applies `ceil()` (`Decimal.ROUND_CEIL`) before strict `±MAX_WALLET_QUOTA` validation
- * for subscription balance purchases (`ROADMAP.md:217`).
- */
-export function walletSubscriptionPurchaseQuotaStrict(
-  value: Decimal,
-  onSysError?: QuotaSysErrorLogger,
-): number {
-  if (value.isNaN() || !value.isFinite()) {
-    return walletQuotaFromDecimalStrict(value, onSysError);
-  }
-  const ceiled = value.toDecimalPlaces(0, Decimal.ROUND_CEIL);
-  return walletQuotaFromDecimalStrict(ceiled, onSysError);
 }

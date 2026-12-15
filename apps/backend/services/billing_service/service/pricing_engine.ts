@@ -22,7 +22,7 @@ import {
 } from '../../system_service/service/default_ratios.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import type {UserSettingJson} from '../../user_service/domain/user.js';
-import {PriceData, type GroupRatioInfo} from '../domain/price_data.js';
+import {PriceData} from '../domain/price_data.js';
 import {
   CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
   DEFAULT_QUOTA_PER_UNIT,
@@ -139,74 +139,6 @@ export function getInputPreConsumeMultiplier(
     );
   }
   return multiplier;
-}
-
-/** Resolves `GroupGroupRatio[userGroup][usingGroup]` when configured (`group_ratio.go:88`). */
-export function getGroupGroupRatio(
-  optionCenter: OptionCenter,
-  userGroup: string,
-  usingGroup: string,
-): {found: boolean; ratio: number} {
-  if (!userGroup || !usingGroup) {
-    return {found: false, ratio: -1};
-  }
-  const raw =
-    optionCenter.get('GroupGroupRatio') ||
-    optionCenter.get('group_ratio_setting.group_group_ratio');
-  if (!raw || raw.trim() === '') {
-    return {found: false, ratio: -1};
-  }
-  try {
-    const outer = JSON.parse(raw) as unknown;
-    if (!outer || typeof outer !== 'object' || Array.isArray(outer)) {
-      return {found: false, ratio: -1};
-    }
-    const inner = (outer as Record<string, unknown>)[userGroup];
-    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) {
-      return {found: false, ratio: -1};
-    }
-    const ratio = (inner as Record<string, unknown>)[usingGroup];
-    if (typeof ratio === 'number' && Number.isFinite(ratio) && ratio >= 0) {
-      return {found: true, ratio};
-    }
-  } catch {
-    // Ignore malformed JSON
-  }
-  return {found: false, ratio: -1};
-}
-
-/** Resolves `GroupRatio[groupName]` (default `1.0` when unconfigured). */
-export function getGroupRatio(
-  optionCenter: OptionCenter,
-  groupName: string,
-): number {
-  const map = parseNumericMap(
-    optionCenter.get('GroupRatio') ||
-      optionCenter.get('group_ratio_setting.group_ratio'),
-  );
-  const val = map[groupName];
-  return val !== undefined && val >= 0 ? val : 1;
-}
-
-/** Resolves effective `GroupRatioInfo` for `(userGroup, usingGroup)` (`price.go:HandleGroupRatio`). */
-export function resolveGroupRatioInfo(
-  optionCenter: OptionCenter,
-  userGroup: string,
-  usingGroup: string,
-): GroupRatioInfo {
-  const special = getGroupGroupRatio(optionCenter, userGroup, usingGroup);
-  if (special.found) {
-    return {
-      groupRatio: special.ratio,
-      groupSpecialRatio: special.ratio,
-      hasSpecialRatio: true,
-    };
-  }
-  return {
-    groupRatio: getGroupRatio(optionCenter, usingGroup),
-    groupSpecialRatio: -1,
-    hasSpecialRatio: false,
-  };
 }
 
 /** Parses `@key:value` modifiers attached to a model identifier (`model@effort:high@thinking:on`). */
@@ -697,8 +629,6 @@ export function getDefaultPricingMaps(): Record<
 /** Input to `prepareModelPricing` (`ModelPriceHelper`). */
 export interface PrepareModelPricingInput {
   readonly originModelName: string;
-  readonly userGroup: string;
-  readonly usingGroup: string;
   readonly promptTokens: number;
   readonly relayFormat: RelayFormat;
   readonly userSetting?: UserSettingJson;
@@ -716,7 +646,6 @@ export interface PreparedModelPricing {
   readonly billingModelName: string;
   readonly priceData: PriceData;
   readonly tieredSnapshot: TieredBillingSnapshot | null;
-  readonly imageQuotaBeforeGroup: number;
 }
 
 function toModelPriceError(err: unknown): NewApiError {
@@ -746,12 +675,6 @@ export function prepareModelPricing(
     optionCenter,
   );
   const billingModelName = resolvedBillingModel || input.originModelName;
-  const groupRatioInfo = resolveGroupRatioInfo(
-    optionCenter,
-    input.userGroup,
-    input.usingGroup,
-  );
-
   const acceptUnset = Boolean(
     input.userSetting?.accept_unset_model_ratio_model,
   );
@@ -822,21 +745,12 @@ export function prepareModelPricing(
         input.requestContext,
       );
 
-      let quotaBeforeGroup = (evalOut.rawCost / 1_000_000) * quotaPerUnit;
+      let rawQuota = (evalOut.rawCost / 1_000_000) * quotaPerUnit;
       if (evalOut.billingUnit !== 'request') {
-        quotaBeforeGroup *= preConsumeMultiplier;
+        rawQuota *= preConsumeMultiplier;
       }
 
-      let preConsumedQuota = quotaRoundStrict(
-        quotaBeforeGroup * groupRatioInfo.groupRatio,
-        input.onSysError,
-      );
-
-      let freeModel = false;
-      if (!enableFreeModelPreConsume && groupRatioInfo.groupRatio === 0) {
-        preConsumedQuota = 0;
-        freeModel = true;
-      }
+      const preConsumedQuota = quotaRoundStrict(rawQuota, input.onSysError);
 
       const snapshot: TieredBillingSnapshot = {
         billingMode: 'tiered_expr',
@@ -844,11 +758,8 @@ export function prepareModelPricing(
         exprString: exprStr,
         exprHash: computeExprHash(exprStr),
         quotaPerUnit,
-        groupRatio: groupRatioInfo.groupRatio,
         preConsumeMultiplier,
         estimatedPromptTokens: input.promptTokens,
-        estimatedQuotaBeforeGroup: quotaBeforeGroup,
-        estimatedQuotaAfterGroup: preConsumedQuota,
         estimatedTier: evalOut.matchedTier,
         estimatedBillingUnit: evalOut.billingUnit,
         estimatedFixedPrice: evalOut.fixedPrice,
@@ -857,8 +768,7 @@ export function prepareModelPricing(
       };
 
       const priceData = new PriceData({
-        freeModel,
-        groupRatioInfo,
+        freeModel: false,
         quotaToPreConsume: preConsumedQuota,
       });
 
@@ -866,7 +776,6 @@ export function prepareModelPricing(
         billingModelName,
         priceData,
         tieredSnapshot: snapshot,
-        imageQuotaBeforeGroup: 0,
       };
     } catch (err) {
       if (err instanceof QuotaClamp) {
@@ -888,18 +797,17 @@ export function prepareModelPricing(
   );
 
   let preConsumedQuota = 0;
-  let imageQuotaBeforeGroup = 0;
+  let baseImageQuota = 0;
 
   try {
     if (!usePrice) {
       const preConsumedTokens = input.promptTokens * preConsumeMultiplier;
-      const ratio = modelRatio * groupRatioInfo.groupRatio;
       preConsumedQuota = quotaFromFloatStrict(
-        preConsumedTokens * ratio,
+        preConsumedTokens * modelRatio,
         input.onSysError,
       );
       if (input.isImageRequest) {
-        imageQuotaBeforeGroup = preConsumedTokens * modelRatio;
+        baseImageQuota = preConsumedTokens * modelRatio;
       }
     } else {
       if (
@@ -909,16 +817,13 @@ export function prepareModelPricing(
         modelPrice = modelPrice * input.tokenCountMeta.imagePriceRatio;
       }
       if (input.isImageRequest) {
-        imageQuotaBeforeGroup = modelPrice * quotaPerUnit;
+        baseImageQuota = modelPrice * quotaPerUnit;
       }
     }
 
     let freeModel = false;
     if (!enableFreeModelPreConsume) {
-      if (groupRatioInfo.groupRatio === 0) {
-        preConsumedQuota = 0;
-        freeModel = true;
-      } else if (usePrice && modelPrice === 0) {
+      if (usePrice && modelPrice === 0) {
         preConsumedQuota = 0;
         freeModel = true;
       } else if (!usePrice && modelRatio === 0) {
@@ -932,7 +837,6 @@ export function prepareModelPricing(
       modelPrice,
       modelRatio,
       completionRatio: formattedSec.completionRatio,
-      groupRatioInfo,
       usePrice,
       cacheRatio: exactSec.cacheRatio,
       imageRatio: exactSec.imageRatio,
@@ -961,9 +865,7 @@ export function prepareModelPricing(
         priceData.addOtherRatio('n', count);
       } else {
         priceData.quotaToPreConsume = quotaFromFloatStrict(
-          priceData.applyOtherRatiosToFloat(
-            imageQuotaBeforeGroup * groupRatioInfo.groupRatio,
-          ),
+          priceData.applyOtherRatiosToFloat(baseImageQuota),
           input.onSysError,
         );
       }
@@ -971,7 +873,7 @@ export function prepareModelPricing(
 
     if (usePrice && !freeModel) {
       const rawPreConsume = priceData.applyOtherRatiosToFloat(
-        modelPrice * quotaPerUnit * groupRatioInfo.groupRatio,
+        modelPrice * quotaPerUnit,
       );
       priceData.quotaToPreConsume = quotaFromFloatStrict(
         rawPreConsume,
@@ -983,33 +885,8 @@ export function prepareModelPricing(
       billingModelName,
       priceData,
       tieredSnapshot: null,
-      imageQuotaBeforeGroup,
     };
   } catch (err) {
     throw toModelPriceError(err);
   }
-}
-
-/**
- * Re-evaluates `tiered_expr` pre-consumption when auto-group selection or retry switches `usingGroup`
- * (`PrepareTieredBillingForSelectedGroup`), calling `session.reserve()` when the new group raises the reservation.
- */
-export function recalculateTieredQuotaForGroup(
-  snapshot: TieredBillingSnapshot,
-  groupRatioInfo: GroupRatioInfo,
-  enableFreeModelPreConsume: boolean,
-  onSysError?: QuotaSysErrorLogger,
-): {preConsumedQuota: number; freeModel: boolean} {
-  snapshot.groupRatio = groupRatioInfo.groupRatio;
-  let preConsumedQuota = quotaRoundStrict(
-    snapshot.estimatedQuotaBeforeGroup * groupRatioInfo.groupRatio,
-    onSysError,
-  );
-  let freeModel = false;
-  if (!enableFreeModelPreConsume && groupRatioInfo.groupRatio === 0) {
-    preConsumedQuota = 0;
-    freeModel = true;
-  }
-  snapshot.estimatedQuotaAfterGroup = preConsumedQuota;
-  return {preConsumedQuota, freeModel};
 }

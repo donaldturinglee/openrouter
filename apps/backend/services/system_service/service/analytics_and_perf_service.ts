@@ -5,7 +5,6 @@ import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {ValkeyClientLike} from '../../../framework/database/valkey.js';
 import type {AuthenticatedActor} from '../../../framework/security/auth_middleware.js';
 import {channels} from '../../channel_service/domain/channel.js';
-import {getGroupRatioMap} from '../../channel_service/service/channel_select_service.js';
 import {perfMetrics, type PerfMetricRow} from '../domain/perf_metrics.js';
 import {quotaData, type QuotaDataRow} from '../domain/quota_data.js';
 import type {OptionCenter} from './option_service.js';
@@ -20,7 +19,6 @@ export interface QuotaSampleInput {
   readonly tokenId?: number;
   readonly tokenName?: string;
   readonly modelName: string;
-  readonly group?: string;
   readonly channelId?: number;
   readonly timestampSeconds?: number;
   readonly count?: number;
@@ -35,7 +33,6 @@ interface BufferedQuotaCell {
   readonly tokenId: number;
   readonly tokenName: string;
   readonly modelName: string;
-  readonly group: string;
   readonly channelId: number;
   count: number;
   quota: number;
@@ -45,7 +42,7 @@ interface BufferedQuotaCell {
 export interface SankeyNodeVo {
   readonly id: string;
   readonly label: string;
-  readonly layer: 'user' | 'token' | 'group' | 'model' | 'channel';
+  readonly layer: 'user' | 'token' | 'model' | 'channel';
 }
 
 export interface SankeyLinkVo {
@@ -148,10 +145,9 @@ export class QuotaDataAnalyticsService {
     userId: number;
     tokenId: number;
     modelName: string;
-    group: string;
     channelId: number;
   }): string {
-    return `${c.createdAt}|${c.userId}|${c.tokenId}|${c.modelName}|${c.group}|${c.channelId}`;
+    return `${c.createdAt}|${c.userId}|${c.tokenId}|${c.modelName}|${c.channelId}`;
   }
 
   recordQuotaSample(sample: QuotaSampleInput): void {
@@ -163,7 +159,6 @@ export class QuotaDataAnalyticsService {
     );
     const tokenId = Math.max(0, Math.trunc(sample.tokenId ?? 0));
     const channelId = Math.max(0, Math.trunc(sample.channelId ?? 0));
-    const group = (sample.group ?? 'default').trim() || 'default';
     const countDelta = Math.max(1, Math.trunc(sample.count ?? 1));
     const quotaDelta = Math.max(0, Math.trunc(sample.quota));
     const tokenDelta = Math.max(0, Math.trunc(sample.tokenUsed));
@@ -173,7 +168,6 @@ export class QuotaDataAnalyticsService {
       userId: sample.userId,
       tokenId,
       modelName: sample.modelName,
-      group,
       channelId,
     });
 
@@ -192,7 +186,6 @@ export class QuotaDataAnalyticsService {
       tokenId,
       tokenName: sample.tokenName ?? '',
       modelName: sample.modelName,
-      group,
       channelId,
       count: countDelta,
       quota: quotaDelta,
@@ -248,7 +241,6 @@ export class QuotaDataAnalyticsService {
             tokenId: cell.tokenId,
             tokenName: cell.tokenName,
             modelName: cell.modelName,
-            group: cell.group,
             channelId: cell.channelId,
             createdAt: cell.createdAt,
             count: cell.count,
@@ -261,7 +253,6 @@ export class QuotaDataAnalyticsService {
               quotaData.userId,
               quotaData.tokenId,
               quotaData.modelName,
-              quotaData.group,
               quotaData.channelId,
             ],
             set: {
@@ -345,7 +336,6 @@ export class QuotaDataAnalyticsService {
           tokenId: cell.tokenId,
           tokenName: cell.tokenName,
           modelName: cell.modelName,
-          group: cell.group,
           channelId: cell.channelId,
           createdAt: cell.createdAt,
           count: cell.count,
@@ -452,9 +442,9 @@ export class QuotaDataAnalyticsService {
 
   /**
    * Role-Isolated Traffic Sankey Diagram:
-   * - Common user (`role < 10`): `token -> group -> model` (scoped to `actor.userId`)
-   * - Admin (`10 <= role < 100`): `user -> group -> model -> channel` (**WITHOUT tokens!**)
-   * - Root (`role >= 100`): `user -> token -> group -> model -> channel`
+   * - Common user (`role < 10`): `token -> model` (scoped to `actor.userId`)
+   * - Admin (`10 <= role < 100`): `user -> model -> channel` (**WITHOUT tokens!**)
+   * - Root (`role >= 100`): `user -> token -> model -> channel`
    */
   async buildTrafficSankey(params: {
     actor: AuthenticatedActor;
@@ -486,10 +476,10 @@ export class QuotaDataAnalyticsService {
 
     const layers: Array<SankeyNodeVo['layer']> =
       role >= USER_ROLE.ROOT
-        ? ['user', 'token', 'group', 'model', 'channel']
+        ? ['user', 'token', 'model', 'channel']
         : role >= USER_ROLE.ADMIN
-          ? ['user', 'group', 'model', 'channel']
-          : ['token', 'group', 'model'];
+          ? ['user', 'model', 'channel']
+          : ['token', 'model'];
 
     const nodeMap = new Map<string, SankeyNodeVo>();
     const linkMap = new Map<string, SankeyLinkVo>();
@@ -531,7 +521,6 @@ export class QuotaDataAnalyticsService {
     for (const r of rows) {
       const tokenLabel =
         r.tokenName || (r.tokenId > 0 ? `#${r.tokenId}` : 'playground');
-      const groupLabel = r.group || 'default';
       const modelLabel = r.modelName || 'unknown';
       const userLabel = r.username || `user_${r.userId}`;
       const chLabel =
@@ -547,7 +536,6 @@ export class QuotaDataAnalyticsService {
             `${r.userId}:${r.tokenId}:${tokenLabel}`,
             tokenLabel,
           ),
-          ensureNode('group', groupLabel, groupLabel),
           ensureNode('model', modelLabel, modelLabel),
           ensureNode('channel', String(r.channelId), chLabel),
         ];
@@ -555,15 +543,13 @@ export class QuotaDataAnalyticsService {
         // Admin strictly omits `token`!
         chain = [
           ensureNode('user', String(r.userId), userLabel),
-          ensureNode('group', groupLabel, groupLabel),
           ensureNode('model', modelLabel, modelLabel),
           ensureNode('channel', String(r.channelId), chLabel),
         ];
       } else {
-        // Common user sees ONLY `token -> group -> model` (`ROADMAP.md:411`)!
+        // Common user sees ONLY `token -> model` (`ROADMAP.md:411`)!
         chain = [
           ensureNode('token', `${r.tokenId}:${tokenLabel}`, tokenLabel),
-          ensureNode('group', groupLabel, groupLabel),
           ensureNode('model', modelLabel, modelLabel),
         ];
       }
@@ -724,7 +710,6 @@ export function alignPerfBucketSeconds(
 
 export interface PerfSampleInput {
   readonly modelName: string;
-  readonly group?: string;
   readonly channelId?: number;
   readonly statusCode: number;
   readonly errorCode?: string;
@@ -741,7 +726,6 @@ interface HotPerfBucket {
   readonly bucketTime: number;
   readonly granularity: PerfBucketGranularity;
   readonly modelName: string;
-  readonly group: string;
   readonly channelId: number;
   totalCount: number;
   successCount: number;
@@ -760,7 +744,6 @@ interface HotPerfBucket {
 
 export interface ComputedPerfSummaryVo {
   readonly model_name: string;
-  readonly group: string;
   readonly total_requests: number;
   readonly success_count: number;
   readonly avg_ttft_ms: number;
@@ -782,7 +765,6 @@ export interface PricingModelSparklineVo {
 
 function summarizeBucketRows(
   modelName: string,
-  group: string,
   rows: ReadonlyArray<
     Pick<
       PerfMetricRow,
@@ -833,7 +815,6 @@ function summarizeBucketRows(
 
   return {
     model_name: modelName,
-    group,
     total_requests: total,
     success_count: success,
     avg_ttft_ms: ttftCnt > 0 ? Math.round(ttftSum / ttftCnt) : 0,
@@ -849,7 +830,7 @@ function summarizeBucketRows(
  * Real-Time Performance Metrics Engine (`perf_metrics`, `ROADMAP.md:412, 439`).
  * - Lock-free local `hotBuckets` flushed via `ON CONFLICT DO UPDATE` every `flush_interval` minutes.
  * - Failed counters are re-added back into `hotBuckets` so zero samples are lost!
- * - Asynchronously writes each sample to Valkey hash `perf:<model>:<group>:<bucketTs>` (`1h` TTL).
+ * - Asynchronously writes each sample to Valkey hash `perf:<model>:<bucketTs>` (`1h` TTL).
  * - Cleans up rows past `retention_days` when `> 0` (`0` turns off cleanup).
  */
 export class PerfMetricsService {
@@ -919,10 +900,9 @@ export class PerfMetricsService {
     bucketTime: number;
     granularity: PerfBucketGranularity;
     modelName: string;
-    group: string;
     channelId: number;
   }): string {
-    return `${b.granularity}|${b.bucketTime}|${b.modelName}|${b.group}|${b.channelId}`;
+    return `${b.granularity}|${b.bucketTime}|${b.modelName}|${b.channelId}`;
   }
 
   recordRelaySample(sample: PerfSampleInput): void {
@@ -935,7 +915,6 @@ export class PerfMetricsService {
     const granularity = this.getConfiguredGranularity();
     const ts = sample.timestampSeconds ?? this.nowSeconds();
     const bucketTime = alignPerfBucketSeconds(ts, granularity);
-    const group = (sample.group ?? 'default').trim() || 'default';
     const channelId = Math.max(0, Math.trunc(sample.channelId ?? 0));
     const outcome = classifyRelayOutcome({
       statusCode: sample.statusCode,
@@ -950,7 +929,6 @@ export class PerfMetricsService {
       bucketTime,
       granularity,
       modelName: sample.modelName,
-      group,
       channelId,
     });
     let bucket = this.hotBuckets.get(key);
@@ -959,7 +937,6 @@ export class PerfMetricsService {
         bucketTime,
         granularity,
         modelName: sample.modelName,
-        group,
         channelId,
         totalCount: 0,
         successCount: 0,
@@ -1014,9 +991,9 @@ export class PerfMetricsService {
       bucket.tpsDurationSumMs += genDur;
     }
 
-    // Asynchronous Valkey hash write (`perf:<model>:<group>:<bucketTs>`, 1h TTL, `ROADMAP.md:412`)
+    // Asynchronous Valkey hash write (`perf:<model>:<bucketTs>`, 1h TTL, `ROADMAP.md:412`)
     if (this.deps.valkey) {
-      const valkeyKey = `perf:${sample.modelName}:${group}:${bucketTime}`;
+      const valkeyKey = `perf:${sample.modelName}:${bucketTime}`;
       void this.writeSampleToValkeyAsync(valkeyKey, {
         outcome,
         ...(ttft !== undefined ? {ttftMs: ttft} : {}),
@@ -1166,7 +1143,6 @@ export class PerfMetricsService {
             bucketTime: b.bucketTime,
             granularity: b.granularity,
             modelName: b.modelName,
-            group: b.group,
             channelId: b.channelId,
             totalCount: b.totalCount,
             successCount: b.successCount,
@@ -1188,7 +1164,6 @@ export class PerfMetricsService {
               perfMetrics.bucketTime,
               perfMetrics.granularity,
               perfMetrics.modelName,
-              perfMetrics.group,
               perfMetrics.channelId,
             ],
             set: {
@@ -1237,7 +1212,6 @@ export class PerfMetricsService {
   /** Merges persisted `perf_metrics` DB rows with local `hotBuckets` (`ROADMAP.md:412`). */
   async queryMergedBuckets(params: {
     modelName?: string;
-    group?: string;
     startTimestamp?: number;
     endTimestamp?: number;
   }): Promise<PerfMetricRow[]> {
@@ -1252,9 +1226,6 @@ export class PerfMetricsService {
     if (params.modelName) {
       conds.push(eq(perfMetrics.modelName, params.modelName));
     }
-    if (params.group && params.group !== 'auto') {
-      conds.push(eq(perfMetrics.group, params.group));
-    }
 
     const dbRows = await this.deps.db
       .select()
@@ -1268,7 +1239,6 @@ export class PerfMetricsService {
         bucketTime: r.bucketTime,
         granularity: (r.granularity as PerfBucketGranularity) || 'hour',
         modelName: r.modelName,
-        group: r.group,
         channelId: r.channelId,
       });
       merged.set(k, {...r});
@@ -1277,9 +1247,6 @@ export class PerfMetricsService {
     for (const b of this.hotBuckets.values()) {
       if (b.bucketTime < startTs || b.bucketTime > endTs) continue;
       if (params.modelName && b.modelName !== params.modelName) continue;
-      if (params.group && params.group !== 'auto' && b.group !== params.group) {
-        continue;
-      }
       const k = this.buildHotKey(b);
       const existing = merged.get(k);
       if (existing) {
@@ -1302,7 +1269,6 @@ export class PerfMetricsService {
           bucketTime: b.bucketTime,
           granularity: b.granularity,
           modelName: b.modelName,
-          group: b.group,
           channelId: b.channelId,
           totalCount: b.totalCount,
           successCount: b.successCount,
@@ -1328,7 +1294,6 @@ export class PerfMetricsService {
   /** `GET /api/perf-metrics/summary` */
   async querySummary(params: {
     modelName?: string;
-    group?: string;
     startTimestamp?: number;
     endTimestamp?: number;
   }): Promise<ComputedPerfSummaryVo[]> {
@@ -1339,53 +1304,9 @@ export class PerfMetricsService {
       list.push(r);
       byModel.set(r.modelName, list);
     }
-    const targetGroup = params.group ?? 'default';
     return [...byModel.entries()].map(([m, mRows]) =>
-      summarizeBucketRows(m, targetGroup, mRows),
+      summarizeBucketRows(m, mRows),
     );
-  }
-
-  /**
-   * Admin-only `GET /api/data/perf-metrics/summary` (`ROADMAP.md:412`):
-   * Aggregates across all configured groups in `GroupRatio` PLUS `"auto"`.
-   */
-  async queryAdminMultiGroupSummary(params?: {
-    modelName?: string;
-    startTimestamp?: number;
-    endTimestamp?: number;
-  }): Promise<{
-    groups: string[];
-    by_group: Record<string, ComputedPerfSummaryVo[]>;
-  }> {
-    const configuredGroups = Object.keys(
-      getGroupRatioMap(this.deps.optionCenter),
-    );
-    const allGroups = [...new Set([...configuredGroups, 'auto'])];
-    const rows = await this.queryMergedBuckets({
-      ...(params?.modelName ? {modelName: params.modelName} : {}),
-      ...(params?.startTimestamp !== undefined
-        ? {startTimestamp: params.startTimestamp}
-        : {}),
-      ...(params?.endTimestamp !== undefined
-        ? {endTimestamp: params.endTimestamp}
-        : {}),
-    });
-
-    const byGroup: Record<string, ComputedPerfSummaryVo[]> = {};
-    for (const g of allGroups) {
-      const filtered = g === 'auto' ? rows : rows.filter((r) => r.group === g);
-      const byModel = new Map<string, PerfMetricRow[]>();
-      for (const r of filtered) {
-        const list = byModel.get(r.modelName) ?? [];
-        list.push(r);
-        byModel.set(r.modelName, list);
-      }
-      byGroup[g] = [...byModel.entries()].map(([m, mRows]) =>
-        summarizeBucketRows(m, g, mRows),
-      );
-    }
-
-    return {groups: allGroups, by_group: byGroup};
   }
 
   /**
@@ -1432,7 +1353,7 @@ export class PerfMetricsService {
         success_rate_pct: [],
       };
       for (const h of recent24Hours) {
-        const summary = summarizeBucketRows(m, 'auto', hourMap.get(h) ?? []);
+        const summary = summarizeBucketRows(m, hourMap.get(h) ?? []);
         spark.bucket_timestamps.push(h);
         spark.ttft_ms.push(summary.avg_ttft_ms);
         spark.tps.push(summary.avg_tps);

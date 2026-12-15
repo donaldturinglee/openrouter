@@ -119,12 +119,23 @@ describe('Phase 8 unit: dial-time SSRF protection, 4-bucket channel classifier, 
     ).toThrow(SsrfBlockedError);
   });
 
-  it('verifies the 4-bucket channelHasSensitiveChanges classifier (10 sensitive, 15 non-sensitive, 1 operational, 7 stripped read-only, unknown fails closed)', () => {
+  it('verifies the 4-bucket channelHasSensitiveChanges classifier (10 sensitive, 13 non-sensitive, 1 operational, 7 stripped read-only, unknown fails closed)', () => {
     expect(CHANNEL_READONLY_FIELDS).toHaveLength(7);
     expect(CHANNEL_OPERATIONAL_FIELDS).toHaveLength(1);
     expect(CHANNEL_SENSITIVE_FIELDS).toHaveLength(10);
-    expect(CHANNEL_NON_SENSITIVE_FIELDS).toHaveLength(15);
-    expect(STATIC_PAT_RESOURCES).toHaveLength(15);
+    expect(CHANNEL_NON_SENSITIVE_FIELDS).toHaveLength(13);
+    expect(STATIC_PAT_RESOURCES).toHaveLength(11);
+    expect(
+      STATIC_PAT_RESOURCES.some(({resource}) =>
+        resource.startsWith('subscription'),
+      ),
+    ).toBe(false);
+    expect(STATIC_PAT_RESOURCES.map(({resource}) => resource)).not.toContain(
+      'topup_admin',
+    );
+    expect(STATIC_PAT_RESOURCES.map(({resource}) => resource)).not.toContain(
+      'redemption',
+    );
     expect(ALL_SECURITY_VERIFICATION_SCOPES).toHaveLength(22);
 
     const existingRow = {
@@ -144,7 +155,6 @@ describe('Phase 8 unit: dial-time SSRF protection, 4-bucket channel classifier, 
       balance: 99,
       balanceUpdatedTime: 100,
       models: 'gpt-4o',
-      group: 'default',
       usedQuota: 500,
       modelMapping: '',
       statusCodeMapping: '',

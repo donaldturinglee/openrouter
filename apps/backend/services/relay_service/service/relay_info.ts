@@ -19,7 +19,6 @@ import type {QuotaClamp} from '../../billing_service/domain/quota_math.js';
 import type {
   BillingRelayContext,
   BillingSession,
-  BillingSourceKind,
 } from '../../billing_service/service/billing_session.js';
 import type {TieredBillingSnapshot} from '../../billing_service/service/tiered_expr_runtime.js';
 import {
@@ -180,14 +179,11 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
   userEmail = '';
   userSetting: UserSettingJson = {};
   userQuota = 0;
-  userGroup = 'default';
-  usingGroup = 'default';
   recordIpLog = false;
   clientIp = '';
   tokenId = 0;
   tokenKey = '';
   tokenName = '';
-  tokenGroup = '';
   tokenUnlimited = false;
   tokenRemainQuota = 0;
   isPlayground = false;
@@ -213,14 +209,6 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
 
   // Phase 4 two-phase billing, pricing, and saturation state
   finalPreConsumedQuota = 0;
-  billingSource: BillingSourceKind | '' = '';
-  subscriptionId = 0;
-  subscriptionPreConsumed = 0;
-  subscriptionPostDelta = 0;
-  subscriptionAmountTotal = 0;
-  subscriptionAmountUsedAfterPreConsume = 0;
-  subscriptionPlanId = 0;
-  subscriptionPlanTitle = '';
   priceData: PriceData = new PriceData();
   tieredSnapshot: TieredBillingSnapshot | null = null;
   quotaClamp: QuotaClamp | null = null;
@@ -267,14 +255,11 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
     requestId: string;
     userId: number;
     username: string;
-    userGroup: string;
-    usingGroup: string;
     recordIpLog?: boolean;
     clientIp?: string;
     tokenId: number;
     tokenKey: string;
     tokenName: string;
-    tokenGroup: string;
     tokenUnlimited: boolean;
     isPlayground?: boolean;
     isChannelTest?: boolean;
@@ -287,14 +272,11 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
     this.requestId = init.requestId;
     this.userId = init.userId;
     this.username = init.username;
-    this.userGroup = init.userGroup;
-    this.usingGroup = init.usingGroup;
     this.recordIpLog = init.recordIpLog ?? false;
     this.clientIp = init.clientIp ?? '';
     this.tokenId = init.tokenId;
     this.tokenKey = init.tokenKey;
     this.tokenName = init.tokenName;
-    this.tokenGroup = init.tokenGroup;
     this.tokenUnlimited = init.tokenUnlimited;
     this.isPlayground = init.isPlayground ?? false;
     this.isChannelTest = init.isChannelTest ?? false;
@@ -323,7 +305,6 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
 
   /** Resets per-attempt state and attaches a freshly built `ChannelMeta` (`info.InitChannelMeta`). */
   initChannelMeta(selected: SelectedChannelState): ChannelMeta {
-    this.usingGroup = selected.selectedGroup || this.usingGroup;
     this.attemptAbortController = new AbortController();
     this.responseModel = null;
     this.streamStatus = null;

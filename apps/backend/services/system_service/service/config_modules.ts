@@ -2,9 +2,11 @@ import {z} from 'zod';
 
 import {isValidHttpUrl} from '../../../framework/validation/http_status_ranges.js';
 
+import {TASK_DRIVERS} from '../../task_service/service/task_drivers.js';
+
 export const DEFAULT_SYSTEM_NAME = 'OpenRouter';
 
-/** Names of all 27 registered configuration modules in `new-api`'s `setting/config.GlobalConfig`. */
+/** Names of all registered configuration modules in `new-api`'s `setting/config.GlobalConfig`. */
 export const REGISTERED_CONFIG_MODULES = [
   'billing_setting',
   'console_setting',
@@ -17,14 +19,12 @@ export const REGISTERED_CONFIG_MODULES = [
   'general_setting',
   'log_setting',
   'monitor_setting',
-  'payment_setting',
   'quota_setting',
   'system_task_setting',
   'token_setting',
   'tool_price_setting',
   'performance_setting',
   'perf_metrics_setting',
-  'group_ratio_setting',
   'request_plugin_setting',
   'discord',
   'fetch_setting',
@@ -224,7 +224,6 @@ const DEFAULT_AFFINITY_RULES_JSON = JSON.stringify([
     key_source: 'gjson',
     key_path: 'prompt_cache_key',
     skip_retry_on_failure: true,
-    include_using_group: true,
     include_rule_name: true,
   },
   {
@@ -234,7 +233,6 @@ const DEFAULT_AFFINITY_RULES_JSON = JSON.stringify([
     key_source: 'gjson',
     key_path: 'metadata.user_id',
     skip_retry_on_failure: true,
-    include_using_group: true,
     include_rule_name: true,
   },
 ]);
@@ -257,7 +255,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
   },
   {
     module: 'billing_setting',
-    field: 'plugin_billing_expr',
+    field: 'task_billing_expr',
     defaultValue: '{}',
     validate: jsonValidator(
       z.record(z.string(), z.string()).refine(
@@ -266,11 +264,11 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
             const parts = key.split('::');
             return (
               parts.length === 2 &&
-              /^[a-z0-9][a-z0-9_-]*$/.test(parts[0] ?? '') &&
+              TASK_DRIVERS.has(parts[0] ?? '') &&
               (parts[1] ?? '').length > 0
             );
           }),
-        'plugin_billing_expr keys must use "<pluginKey>::<model>" format',
+        'task_billing_expr keys must use "<driverKey>::<model>" format',
       ),
     ),
   },
@@ -637,72 +635,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     }),
   },
 
-  // 12. payment_setting
-  {
-    module: 'payment_setting',
-    field: 'amount_options',
-    defaultValue: '[10,20,50,100,200,500]',
-    validate: jsonValidator(z.array(z.number().int().positive())),
-  },
-  {
-    module: 'payment_setting',
-    field: 'amount_discount',
-    defaultValue: '{}',
-    validate: jsonValidator(z.record(z.string(), z.number().positive())),
-  },
-  {
-    module: 'payment_setting',
-    field: 'compliance_confirmed',
-    defaultValue: 'false',
-    validate: boolStringValidator,
-  },
-  {
-    module: 'payment_setting',
-    field: 'compliance_terms_version',
-    defaultValue: '',
-    validate: anyStringValidator,
-  },
-  {
-    module: 'payment_setting',
-    field: 'compliance_confirmed_at',
-    defaultValue: '0',
-    validate: intValidator({min: 0}),
-  },
-  {
-    module: 'payment_setting',
-    field: 'compliance_confirmed_by',
-    defaultValue: '0',
-    validate: intValidator({min: 0}),
-  },
-  {
-    module: 'payment_setting',
-    field: 'compliance_confirmed_ip',
-    defaultValue: '',
-    validate: anyStringValidator,
-  },
-  {
-    module: 'payment_setting',
-    field: 'epay_sign_type',
-    defaultValue: 'MD5',
-    validate: (raw) =>
-      raw === 'MD5' || raw === 'RSA'
-        ? undefined
-        : 'epay_sign_type must be MD5 or RSA',
-  },
-  {
-    module: 'payment_setting',
-    field: 'epay_merchant_private_key',
-    defaultValue: '',
-    validate: anyStringValidator,
-  },
-  {
-    module: 'payment_setting',
-    field: 'epay_platform_public_key',
-    defaultValue: '',
-    validate: anyStringValidator,
-  },
-
-  // 13. quota_setting
+  // 12. quota_setting
   {
     module: 'quota_setting',
     field: 'enable_free_model_pre_consume',
@@ -722,7 +655,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: floatValidator({positiveOnly: true}),
   },
 
-  // 14. system_task_setting
+  // 13. system_task_setting
   {
     module: 'system_task_setting',
     field: 'retention_days',
@@ -733,7 +666,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     }),
   },
 
-  // 15. token_setting
+  // 14. token_setting
   {
     module: 'token_setting',
     field: 'max_user_tokens',
@@ -741,7 +674,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: intValidator({min: 1}),
   },
 
-  // 16. tool_price_setting
+  // 15. tool_price_setting
   {
     module: 'tool_price_setting',
     field: 'prices',
@@ -749,7 +682,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: jsonValidator(z.record(z.string(), z.number().finite().min(0))),
   },
 
-  // 17. performance_setting
+  // 16. performance_setting
   {
     module: 'performance_setting',
     field: 'disk_cache_enabled',
@@ -799,7 +732,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: intValidator({min: 1, max: 100}),
   },
 
-  // 18. perf_metrics_setting
+  // 17. perf_metrics_setting
   {
     module: 'perf_metrics_setting',
     field: 'enabled',
@@ -828,31 +761,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: intValidator({min: 0}),
   },
 
-  // 19. group_ratio_setting
-  {
-    module: 'group_ratio_setting',
-    field: 'group_ratio',
-    defaultValue: '{"default":1,"svip":1,"vip":1}',
-    validate: jsonValidator(z.record(z.string(), z.number().finite().min(0))),
-  },
-  {
-    module: 'group_ratio_setting',
-    field: 'group_group_ratio',
-    defaultValue: '{"vip":{"edit_this":0.9}}',
-    validate: jsonValidator(
-      z.record(z.string(), z.record(z.string(), z.number().finite().min(0))),
-    ),
-  },
-  {
-    module: 'group_ratio_setting',
-    field: 'group_special_usable_group',
-    defaultValue: '{}',
-    validate: jsonValidator(
-      z.record(z.string(), z.record(z.string(), z.string())),
-    ),
-  },
-
-  // 20. request_plugin_setting
+  // 18. request_plugin_setting
   {
     module: 'request_plugin_setting',
     field: 'instances',
@@ -860,7 +769,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: jsonValidator(z.array(z.record(z.string(), z.unknown()))),
   },
 
-  // 21. discord
+  // 19. discord
   {
     module: 'discord',
     field: 'enabled',
@@ -880,7 +789,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: anyStringValidator,
   },
 
-  // 22. fetch_setting
+  // 20. fetch_setting
   {
     module: 'fetch_setting',
     field: 'enable_ssrf_protection',
@@ -930,7 +839,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: boolStringValidator,
   },
 
-  // 23. legal
+  // 21. legal
   {
     module: 'legal',
     field: 'user_agreement',
@@ -944,7 +853,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: anyStringValidator,
   },
 
-  // 24. oidc
+  // 22. oidc
   {
     module: 'oidc',
     field: 'enabled',
@@ -994,7 +903,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: anyStringValidator,
   },
 
-  // 25. passkey
+  // 23. passkey
   {
     module: 'passkey',
     field: 'enabled',
@@ -1050,7 +959,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
         : 'attachment_preference must be empty, platform, or cross-platform',
   },
 
-  // 26. telegram
+  // 24. telegram
   {
     module: 'telegram',
     field: 'client_id',
@@ -1064,7 +973,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     validate: anyStringValidator,
   },
 
-  // 27. task_pricing_setting
+  // 25. task_pricing_setting
   {
     module: 'task_pricing_setting',
     field: 'sora_size_ratio',
@@ -1084,7 +993,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
   },
 ];
 
-/** Map of `<module>.<field>` keys to their metadata and Zod validators across all 27 modules. */
+/** Map of `<module>.<field>` keys to their metadata and Zod validators across all modules. */
 export const CONFIG_FIELD_REGISTRY: ReadonlyMap<string, ConfigFieldSpec> =
   new Map(
     ALL_FIELD_SPECS.map((spec) => [`${spec.module}.${spec.field}`, spec]),

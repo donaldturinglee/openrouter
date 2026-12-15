@@ -71,8 +71,6 @@ export function buildDefaultUserSetting(role: number): UserSettingJson {
           models: true,
           token: true,
           user: true,
-          redemption: true,
-          topup: true,
           setting: false,
         },
       }),
@@ -121,8 +119,6 @@ export async function createRootUser(
       role: USER_ROLE.ROOT,
       status: USER_STATUS.ENABLED,
       quota: params.quota ?? INITIAL_ROOT_USER_QUOTA,
-      group: 'default',
-      affCode: generateRandomAlphanumeric(4),
       createdAt: nowSeconds,
       authVersion: 1,
     })
@@ -274,42 +270,7 @@ export async function checkUserExistsOrDeleted(
   return rows.length > 0;
 }
 
-/** Resolves a non-deleted inviter user ID from a referral `aff_code` (`0` when not found). */
-export async function findInviterIdByAffCode(
-  db: QueryExecutor,
-  affCode: string,
-): Promise<number> {
-  const trimmed = affCode.trim();
-  if (!trimmed) {
-    return 0;
-  }
-  const rows = await db
-    .select({id: users.id})
-    .from(users)
-    .where(and(eq(users.affCode, trimmed), isNull(users.deletedAt)))
-    .limit(1);
-  return rows[0]?.id ?? 0;
-}
-
-/** Generates a unique 4-character alphanumeric `aff_code` with collision retries. */
-export async function generateUniqueAffCode(
-  db: QueryExecutor,
-): Promise<string> {
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const candidate = generateRandomAlphanumeric(4);
-    const existing = await db
-      .select({id: users.id})
-      .from(users)
-      .where(eq(users.affCode, candidate))
-      .limit(1);
-    if (existing.length === 0) {
-      return candidate;
-    }
-  }
-  return generateRandomAlphanumeric(8);
-}
-
-/** Inserts a new user row with role-appropriate default settings and a unique `aff_code`. */
+/** Inserts a new user row with role-appropriate default settings. */
 export async function insertUser(
   db: QueryExecutor,
   values: {
@@ -320,15 +281,12 @@ export async function insertUser(
     role?: number;
     status?: number;
     quota?: number;
-    group?: string;
-    inviterId?: number;
     remark?: string;
     createdAtSeconds?: number;
   },
 ): Promise<UserRow> {
   const role = values.role ?? USER_ROLE.COMMON;
   const nowSeconds = values.createdAtSeconds ?? Math.floor(Date.now() / 1000);
-  const affCode = await generateUniqueAffCode(db);
   const insertValues: NewUserRow = {
     username: values.username,
     password: values.passwordHash,
@@ -337,9 +295,6 @@ export async function insertUser(
     role,
     status: values.status ?? USER_STATUS.ENABLED,
     quota: values.quota ?? 0,
-    group: values.group ?? 'default',
-    affCode,
-    inviterId: values.inviterId ?? 0,
     setting: buildDefaultUserSetting(role),
     remark: values.remark ?? '',
     createdAt: nowSeconds,
@@ -347,19 +302,6 @@ export async function insertUser(
   };
   const [created] = await db.insert(users).values(insertValues).returning();
   return created;
-}
-
-/** Ensures a user has a non-empty `aff_code`, generating and persisting one if absent. */
-export async function ensureUserAffCode(
-  db: QueryExecutor,
-  user: UserRow,
-): Promise<string> {
-  if (user.affCode && user.affCode.trim() !== '') {
-    return user.affCode;
-  }
-  const code = await generateUniqueAffCode(db);
-  await db.update(users).set({affCode: code}).where(eq(users.id, user.id));
-  return code;
 }
 
 /** Atomically increments `users.auth_version` inside a transaction and returns the new version. */
@@ -394,7 +336,6 @@ const ALLOWED_USER_SORT_FIELDS = new Set([
   'id',
   'username',
   'quota',
-  'group',
   'created_at',
   'last_login_at',
 ]);
@@ -414,8 +355,6 @@ function buildUserOrderBy(sortByRaw?: string, sortOrderRaw?: string): SQL[] {
         return dir(users.username);
       case 'quota':
         return dir(users.quota);
-      case 'group':
-        return dir(users.group);
       case 'created_at':
         return dir(users.createdAt);
       case 'last_login_at':
@@ -459,7 +398,6 @@ export async function searchUsersPage(
   db: QueryExecutor,
   params: {
     keyword?: string;
-    group?: string;
     role?: number;
     status?: number;
     page: number;
@@ -489,9 +427,6 @@ export async function searchUsersPage(
     }
   }
 
-  if (params.group && params.group.trim() !== '') {
-    filters.push(eq(users.group, params.group.trim()));
-  }
   if (params.role !== undefined && !Number.isNaN(params.role)) {
     filters.push(eq(users.role, params.role));
   }

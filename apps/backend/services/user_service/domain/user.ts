@@ -29,7 +29,6 @@ export interface UserSettingJson {
   record_ip_log?: boolean;
   sidebar_modules?: string;
   language?: string;
-  billing_preference?: string;
   [key: string]: unknown;
 }
 
@@ -80,7 +79,7 @@ export function serializeUserSetting(
 
 /**
  * Users table (`users`).
- * All four quota accounting columns (`quota`, `used_quota`, `aff_quota`, `aff_history`)
+ * Both quota accounting columns (`quota`, `used_quota`)
  * are strictly 64-bit PostgreSQL `BIGINT` (`int8`), verified at startup.
  */
 export const users = pgTable(
@@ -101,18 +100,9 @@ export const users = pgTable(
     linuxDoId: varchar('linux_do_id', {length: 255}).notNull().default(''),
     quota: bigint('quota', {mode: 'number'}).notNull().default(0),
     usedQuota: bigint('used_quota', {mode: 'number'}).notNull().default(0),
-    affQuota: bigint('aff_quota', {mode: 'number'}).notNull().default(0),
-    affHistory: bigint('aff_history', {mode: 'number'}).notNull().default(0),
     requestCount: integer('request_count').notNull().default(0),
-    group: varchar('group', {length: 64}).notNull().default('default'),
-    affCode: varchar('aff_code', {length: 32}),
-    affCount: integer('aff_count').notNull().default(0),
-    inviterId: integer('inviter_id').notNull().default(0),
     setting: jsonb('setting').$type<UserSettingJson>().notNull().default({}),
     remark: varchar('remark', {length: 255}).notNull().default(''),
-    stripeCustomer: varchar('stripe_customer', {length: 64})
-      .notNull()
-      .default(''),
     createdAt: bigint('created_at', {mode: 'number'}).notNull().default(0),
     lastLoginAt: bigint('last_login_at', {mode: 'number'}).notNull().default(0),
     authVersion: bigint('auth_version', {mode: 'number'}).notNull().default(1),
@@ -120,7 +110,6 @@ export const users = pgTable(
   },
   (table) => [
     uniqueIndex('unique_users_username').on(table.username),
-    uniqueIndex('unique_users_aff_code').on(table.affCode),
     index('index_users_on_display_name').on(table.displayName),
     index('index_users_on_email').on(table.email),
     index('index_users_on_github_id').on(table.githubId),
@@ -129,9 +118,7 @@ export const users = pgTable(
     index('index_users_on_wechat_id').on(table.wechatId),
     index('index_users_on_telegram_id').on(table.telegramId),
     index('index_users_on_linux_do_id').on(table.linuxDoId),
-    index('index_users_on_stripe_customer').on(table.stripeCustomer),
     index('index_users_on_role').on(table.role),
-    index('index_users_on_inviter_id').on(table.inviterId),
     index('index_users_on_deleted_at').on(table.deletedAt),
   ],
 );

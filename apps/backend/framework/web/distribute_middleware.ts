@@ -14,7 +14,6 @@ import type {ChannelAffinityService} from '../../services/channel_service/servic
 import {
   ChannelConstraints,
   RetryParam,
-  getUserUsableGroups,
   resolveChainedModelMapping,
   selectChannelForRequest,
   tokenModelLimitAllows,
@@ -39,7 +38,6 @@ export interface SelectedChannelState {
   readonly channelName: string;
   readonly channelType: number;
   readonly channelCreatedTime: number;
-  readonly selectedGroup: string;
   readonly originModelName: string;
   readonly upstreamModelName: string;
   readonly isModelMapped: boolean;
@@ -79,10 +77,10 @@ export function extractModelNameFromGeminiPath(pathname: string): string {
   return colonIdx === -1 ? rest : rest.slice(0, colonIdx);
 }
 
-async function parseModelAndGroupFromBody(
+async function parseModelFromBody(
   req: Request,
   optionCenter: OptionCenter,
-): Promise<{model: string; group: string}> {
+): Promise<{model: string}> {
   const contentType = (req.header('Content-Type') ?? '').toLowerCase();
   const storage = await getOrLoadRequestBodyStorage(req, {
     diskCacheEnabled: optionCenter.getBool(
@@ -105,7 +103,7 @@ async function parseModelAndGroupFromBody(
     contentType === '' ||
     contentType.includes('+json')
   ) {
-    const fields = await readBodyJsonFields(storage, ['model', 'group'], {
+    const fields = await readBodyJsonFields(storage, ['model'], {
       checkDuplicateModelKey: true,
     });
     if (
@@ -115,16 +113,8 @@ async function parseModelAndGroupFromBody(
     ) {
       throw new Error('field model must be a string');
     }
-    if (
-      fields.group !== undefined &&
-      fields.group !== null &&
-      typeof fields.group !== 'string'
-    ) {
-      throw new Error('field group must be a string');
-    }
     return {
       model: typeof fields.model === 'string' ? fields.model : '',
-      group: typeof fields.group === 'string' ? fields.group : '',
     };
   }
 
@@ -133,7 +123,6 @@ async function parseModelAndGroupFromBody(
     const params = new URLSearchParams(raw);
     return {
       model: params.get('model') ?? '',
-      group: params.get('group') ?? '',
     };
   }
 
@@ -145,20 +134,18 @@ async function parseModelAndGroupFromBody(
     );
     return {
       model: (getFirstMultipartField(form, 'model') ?? '').trim(),
-      group: (getFirstMultipartField(form, 'group') ?? '').trim(),
     };
   }
 
-  return {model: '', group: ''};
+  return {model: ''};
 }
 
 async function resolveModelRequest(
   req: Request,
   optionCenter: OptionCenter,
-): Promise<{model: string; group: string; shouldSelectChannel: boolean}> {
+): Promise<{model: string; shouldSelectChannel: boolean}> {
   const pathname = req.originalUrl.split('?')[0] || req.path;
   let model = '';
-  let group = '';
   let shouldSelectChannel = true;
 
   if (pathname.includes('/mj/')) {
@@ -186,9 +173,8 @@ async function resolveModelRequest(
   ) {
     model = extractModelNameFromGeminiPath(pathname);
   } else if (req.method !== 'GET') {
-    const parsed = await parseModelAndGroupFromBody(req, optionCenter);
+    const parsed = await parseModelFromBody(req, optionCenter);
     model = parsed.model;
-    group = parsed.group;
   }
 
   if (pathname.startsWith('/v1/realtime')) {
@@ -225,12 +211,11 @@ async function resolveModelRequest(
     model = 'whisper-1';
   }
   if (pathname.startsWith('/pg/chat/completions') && model === '') {
-    const parsed = await parseModelAndGroupFromBody(req, optionCenter);
+    const parsed = await parseModelFromBody(req, optionCenter);
     model = parsed.model;
-    group = parsed.group;
   }
 
-  return {model, group, shouldSelectChannel};
+  return {model, shouldSelectChannel};
 }
 
 /**
@@ -241,11 +226,9 @@ export async function setupContextForSelectedChannel(params: {
   channelCache: ChannelCacheManager;
   channel: CachedChannelEntry;
   originModelName: string;
-  selectedGroup: string;
   retryParam: RetryParam;
 }): Promise<SelectedChannelState> {
-  const {channelCache, channel, originModelName, selectedGroup, retryParam} =
-    params;
+  const {channelCache, channel, originModelName, retryParam} = params;
 
   const keySelection = await channelCache.selectNextEnabledKey(channel);
   const mapped = resolveChainedModelMapping(
@@ -284,7 +267,6 @@ export async function setupContextForSelectedChannel(params: {
     channelName: channel.row.name,
     channelType: channel.row.type,
     channelCreatedTime: channel.row.createdTime,
-    selectedGroup,
     originModelName,
     upstreamModelName: mapped.upstreamModelName,
     isModelMapped: mapped.isModelMapped,
@@ -345,15 +327,9 @@ export function createDistributeMiddleware(
         kind: 'request_path',
         requestPath: fullPath,
       });
-      constraints.addFilter({
-        kind: 'task_plugin_identity',
-        taskPluginKey: ctx.expectedTaskPluginKey ?? '',
-        requestPath: fullPath,
-      });
 
       let modelRequest: {
         model: string;
-        group: string;
         shouldSelectChannel: boolean;
       };
       try {
@@ -388,37 +364,13 @@ export function createDistributeMiddleware(
             sendOpenAiError(res, 400, 'Model name is required');
             return;
           }
-          if (
-            fullPath.startsWith('/pg/chat/completions') &&
-            modelRequest.group !== ''
-          ) {
-            const usable = getUserUsableGroups(
-              deps.optionCenter,
-              relayAuth.usingGroup,
-            );
-            if (
-              !Object.prototype.hasOwnProperty.call(
-                usable,
-                modelRequest.group,
-              ) &&
-              modelRequest.group !== relayAuth.usingGroup
-            ) {
-              sendOpenAiError(res, 403, 'No permission to use this group');
-              return;
-            }
-            relayAuth.usingGroup = modelRequest.group;
-          }
         }
       }
 
       const retryParam = new RetryParam({
-        tokenGroup: relayAuth.usingGroup,
-        userGroup: relayAuth.user.group || 'default',
         modelName: modelRequest.model,
         requestPath: fullPath,
         retry: 0,
-        tokenAutoGroups: relayAuth.tokenAutoGroups,
-        tokenCrossGroupRetry: relayAuth.tokenCrossGroupRetry,
       });
 
       if (pinned || modelRequest.shouldSelectChannel) {
@@ -450,7 +402,6 @@ export function createDistributeMiddleware(
           affinitySession = await deps.affinityService.evaluateRequestAffinity({
             modelName: modelRequest.model,
             requestPath: fullPath,
-            usingGroup: relayAuth.usingGroup,
             headers: flatHeaders,
             parsedBody: parsedJsonBody,
             contextInts: {
@@ -458,8 +409,6 @@ export function createDistributeMiddleware(
               token_id: relayAuth.token.id,
             },
             contextStrings: {
-              using_group: relayAuth.usingGroup,
-              user_group: relayAuth.user.group,
               username: relayAuth.user.username,
               client_ip: ctx.clientIp,
               request_id: ctx.requestId,
@@ -472,7 +421,6 @@ export function createDistributeMiddleware(
         const runSelect = () =>
           selectChannelForRequest({
             channelCache: deps.channelCache,
-            optionCenter: deps.optionCenter,
             constraints,
             modelName: modelRequest.model,
             retryParam,
@@ -501,7 +449,6 @@ export function createDistributeMiddleware(
             channelCache: deps.channelCache,
             channel: selection.channel,
             originModelName: modelRequest.model,
-            selectedGroup: selection.selectedGroup || relayAuth.usingGroup,
             retryParam,
           });
           updateRequestContext(req, {selectedChannel: selectedState});

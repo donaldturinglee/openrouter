@@ -84,18 +84,16 @@ export function normalizeViolationFeeError(
   return err;
 }
 
-/** Computes the violation fee in quota units (`amount * QuotaPerUnit * groupRatio`, rounded half away from zero). */
+/** Computes the violation fee in quota units (`amount * QuotaPerUnit`, rounded half away from zero). */
 export function calculateViolationFeeQuota(
   amountUsd: number,
-  groupRatio: number,
   quotaPerUnit: number,
 ): number {
-  if (amountUsd <= 0 || groupRatio <= 0 || quotaPerUnit <= 0) {
+  if (amountUsd <= 0 || quotaPerUnit <= 0) {
     return 0;
   }
   const dec = new Decimal(amountUsd)
     .mul(new Decimal(quotaPerUnit))
-    .mul(new Decimal(groupRatio))
     .toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
   const quota = quotaFromDecimal(dec);
   return quota > 0 ? quota : 0;
@@ -140,13 +138,8 @@ export async function chargeViolationFeeIfNeeded(params: {
     'grok.violation_deduction_amount',
     0.05,
   );
-  const groupRatio = info.priceData.groupRatioInfo.groupRatio;
   const quotaPerUnit = getQuotaPerUnit(optionCenter);
-  const feeQuota = calculateViolationFeeQuota(
-    amountUsd,
-    groupRatio,
-    quotaPerUnit,
-  );
+  const feeQuota = calculateViolationFeeQuota(amountUsd, quotaPerUnit);
   if (feeQuota <= 0) {
     return false;
   }
@@ -187,7 +180,6 @@ export async function chargeViolationFeeIfNeeded(params: {
     channelId: params.channelId,
     feeQuota,
     baseAmount: amountUsd,
-    groupRatio,
     statusCode: apiErr.statusCode,
     upstreamErrorType: oai.type,
     upstreamErrorCode: String(oai.code ?? ''),

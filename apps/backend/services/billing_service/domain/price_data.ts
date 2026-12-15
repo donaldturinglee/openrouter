@@ -5,13 +5,6 @@ import {
   OPENAI_CACHE_CREATION_12H_MULTIPLIER,
 } from './quota_math.js';
 
-/** Resolved group ratio and optional `GroupGroupRatio` override (`new-api/types/price_data.go:GroupRatioInfo`). */
-export interface GroupRatioInfo {
-  groupRatio: number;
-  groupSpecialRatio: number;
-  hasSpecialRatio: boolean;
-}
-
 /** Returns true only when a multiplier ratio is a finite strictly-positive number (`> 0`). */
 export function isValidOtherRatio(ratio: number): boolean {
   return typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0;
@@ -34,7 +27,6 @@ export interface PriceDataInit {
   usePrice?: boolean;
   quota?: number;
   quotaToPreConsume?: number;
-  groupRatioInfo?: GroupRatioInfo;
 }
 
 /**
@@ -57,7 +49,6 @@ export class PriceData {
   usePrice: boolean;
   quota: number;
   quotaToPreConsume: number;
-  groupRatioInfo: GroupRatioInfo;
   private otherRatiosInternal: Map<string, number> | null = null;
 
   constructor(init: PriceDataInit = {}) {
@@ -81,11 +72,6 @@ export class PriceData {
     this.usePrice = init.usePrice ?? false;
     this.quota = init.quota ?? 0;
     this.quotaToPreConsume = init.quotaToPreConsume ?? 0;
-    this.groupRatioInfo = init.groupRatioInfo ?? {
-      groupRatio: 1,
-      groupSpecialRatio: -1,
-      hasSpecialRatio: false,
-    };
   }
 
   /** Records a multiplier entry if and only if `ratio` is finite and `> 0`. */
@@ -191,6 +177,6 @@ export class PriceData {
 
   /** Renders a human-readable diagnostic summary matching `PriceData.ToSetting()`. */
   toSetting(): string {
-    return `ModelPrice: ${this.modelPrice}, ModelRatio: ${this.modelRatio}, CompletionRatio: ${this.completionRatio}, CacheRatio: ${this.cacheRatio}, GroupRatio: ${this.groupRatioInfo.groupRatio}, UsePrice: ${this.usePrice}, CacheCreationRatio: ${this.cacheCreationRatio}, CacheCreation5mRatio: ${this.cacheCreation5mRatio}, CacheCreation1hRatio: ${this.cacheCreation1hRatio}, CacheCreation12hRatio: ${this.cacheCreation12hRatio}, QuotaToPreConsume: ${this.quotaToPreConsume}, ImageRatio: ${this.imageRatio}, AudioRatio: ${this.audioRatio}, AudioCompletionRatio: ${this.audioCompletionRatio}`;
+    return `ModelPrice: ${this.modelPrice}, ModelRatio: ${this.modelRatio}, CompletionRatio: ${this.completionRatio}, CacheRatio: ${this.cacheRatio}, UsePrice: ${this.usePrice}, CacheCreationRatio: ${this.cacheCreationRatio}, CacheCreation5mRatio: ${this.cacheCreation5mRatio}, CacheCreation1hRatio: ${this.cacheCreation1hRatio}, CacheCreation12hRatio: ${this.cacheCreation12hRatio}, QuotaToPreConsume: ${this.quotaToPreConsume}, ImageRatio: ${this.imageRatio}, AudioRatio: ${this.audioRatio}, AudioCompletionRatio: ${this.audioCompletionRatio}`;
   }
 }

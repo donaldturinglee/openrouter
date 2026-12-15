@@ -47,7 +47,7 @@ interface RequestPluginInstanceDto {
   name?: string;
   enabled: boolean;
   optional?: boolean;
-  scope?: 'global' | 'group' | 'channel';
+  scope?: 'global' | 'channel';
   config?: Record<string, unknown>;
 }
 
@@ -58,7 +58,7 @@ interface RequestPluginBootstrapDto {
 
 /**
  * Phase 9 `/request-processing` Console (`ROADMAP.md:394-395`):
- * - Ordered pipeline instance editor across the 6 built-in + custom request-processing plugins
+ * - Ordered pipeline instance editor across the built-in request processing rules
  * - `configSchema`-driven dynamic configuration fields
  * - Interactive `DryRun` debugger (`POST /api/request_plugin/dry_run`)
  */
@@ -66,9 +66,7 @@ export function RequestProcessingPage() {
   const {t} = useTranslation();
 
   const [selectedPluginKey, setSelectedPluginKey] = useState('request-filter');
-  const [newScope, setNewScope] = useState<'global' | 'group' | 'channel'>(
-    'global',
-  );
+  const [newScope, setNewScope] = useState<'global' | 'channel'>('global');
   const [newOptional, setNewOptional] = useState(false);
   const [draftConfigValues, setDraftConfigValues] = useState<
     Record<string, string>
@@ -207,12 +205,10 @@ export function RequestProcessingPage() {
     <div className="space-y-6" data-testid="request-processing-page">
       <div>
         <Heading as="h1" size="large">
-          {t('6-Stage Request-Processing Pipeline')}
+          {t('Request Processing Pipeline')}
         </Heading>
         <Text size="small" className="mt-1 block text-ink-muted">
-          {t(
-            'Order and configure transactional requestpatch plugins across ingress, request, outbound, egress, reply, and async report stages',
-          )}
+          {t('Configure and order built-in rules for requests and responses')}
         </Text>
       </div>
 
@@ -228,7 +224,7 @@ export function RequestProcessingPage() {
             </Heading>
             {instances.length === 0 ? (
               <Alert variant="default">
-                {t('No request-processing plugin instances configured yet.')}
+                {t('No request processing rules configured yet.')}
               </Alert>
             ) : (
               <div className="space-y-2">
@@ -287,11 +283,11 @@ export function RequestProcessingPage() {
             <Separator />
 
             <Heading as="h3" size="small">
-              {t('Add Plugin Instance (configSchema-Driven)')}
+              {t('Add a built-in rule')}
             </Heading>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <FormControl id="rp-plugin-select">
-                <FormControl.Label>{t('Plugin')}</FormControl.Label>
+                <FormControl.Label>{t('Built-in rule')}</FormControl.Label>
                 <NativeSelect
                   id="rp-plugin-select"
                   value={selectedPluginKey}
@@ -310,14 +306,11 @@ export function RequestProcessingPage() {
                   id="rp-scope-select"
                   value={newScope}
                   onChange={(e) =>
-                    setNewScope(
-                      e.target.value as 'global' | 'group' | 'channel',
-                    )
+                    setNewScope(e.target.value as 'global' | 'channel')
                   }
                 >
-                  <option value="global">global</option>
-                  <option value="group">group</option>
-                  <option value="channel">channel</option>
+                  <option value="global">{t('global')}</option>
+                  <option value="channel">{t('channel')}</option>
                 </NativeSelect>
               </FormControl>
               <div className="flex items-end pb-2">
@@ -382,9 +375,9 @@ export function RequestProcessingPage() {
               value={dryRunStage}
               onChange={(e) => setDryRunStage(e.target.value)}
             >
-              <option value="ingress">ingress</option>
-              <option value="outbound">outbound</option>
-              <option value="egress">egress</option>
+              <option value="ingress">{t('ingress')}</option>
+              <option value="outbound">{t('outbound')}</option>
+              <option value="egress">{t('egress')}</option>
             </NativeSelect>
           </FormControl>
           <FormControl id="dryrun-sample-body">

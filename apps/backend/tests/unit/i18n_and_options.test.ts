@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 
+import {BACKEND_LOCALES} from '../../framework/i18n/locales.js';
 import {
   resolveBackendLanguage,
   translateBackend,
@@ -13,6 +14,19 @@ import {
 } from '../../services/system_service/service/option_service.js';
 
 describe('Split i18n contract', () => {
+  it('keeps backend translations and placeholder counts in sync', () => {
+    const en = BACKEND_LOCALES['en-US'];
+    const zh = BACKEND_LOCALES['zh-CN'];
+    const placeholders = (text: string) =>
+      (text.match(/\{\{\.\w+\}\}/g) ?? []).sort();
+    expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
+    for (const [key, original] of Object.entries(en)) {
+      const translated = zh[key];
+      expect(translated?.trim(), key).toBeTruthy();
+      expect(placeholders(translated), key).toEqual(placeholders(original));
+    }
+  });
+
   it('resolves backend languages in exact 4-step precedence order', async () => {
     // 1. Loaded user setting wins
     expect(
@@ -93,8 +107,9 @@ describe('Split i18n contract', () => {
 });
 
 describe('Dynamic configuration center modules and sensitive suffix filter', () => {
-  it('registers all 27 GlobalConfig modules and filters all 6 sensitive suffixes', () => {
-    expect(REGISTERED_CONFIG_MODULES).toHaveLength(27);
+  it('registers all 25 GlobalConfig modules and filters all 6 sensitive suffixes', () => {
+    expect(REGISTERED_CONFIG_MODULES).toHaveLength(25);
+    expect(REGISTERED_CONFIG_MODULES).not.toContain('payment_setting');
 
     for (const key of [
       'SMTPToken',
@@ -102,17 +117,20 @@ describe('Dynamic configuration center modules and sensitive suffix filter', () 
       'TurnstileSiteKey',
       'oidc.client_secret',
       'provider.api_key',
-      'payment_setting.epay_merchant_private_key',
+      'provider.private_key',
     ]) {
       expect(isSensitiveOptionKey(key)).toBe(true);
     }
-
-    expect(isSensitiveOptionKey('TaskPluginDisabledFactoryKeys')).toBe(false);
 
     const center = new OptionCenter();
     const visible = center.listVisibleOptions();
     const visibleMap = new Map(visible.map((item) => [item.key, item.value]));
 
+    expect(visibleMap.has('TaskPluginEnabled')).toBe(false);
+    expect(visibleMap.has('TaskPluginMarketplaceSources')).toBe(false);
+    expect(visibleMap.has('TaskPluginDisabledFactoryKeys')).toBe(false);
+    expect(visibleMap.has('billing_setting.plugin_billing_expr')).toBe(false);
+    expect(visibleMap.has('billing_setting.task_billing_expr')).toBe(true);
     expect(visibleMap.has('theme.frontend')).toBe(false);
     expect(visibleMap.get('ResendKeyConfigured')).toBe('false');
     expect(visibleMap.has('CompletionRatioMeta')).toBe(true);

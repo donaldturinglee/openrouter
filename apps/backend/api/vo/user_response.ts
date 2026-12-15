@@ -27,17 +27,10 @@ export interface SelfUserVo {
   readonly wechat_id: string;
   readonly telegram_id: string;
   readonly linux_do_id: string;
-  readonly group: string;
   readonly quota: number;
   readonly used_quota: number;
   readonly request_count: number;
-  readonly aff_code: string;
-  readonly aff_count: number;
-  readonly aff_quota: number;
-  readonly aff_history_quota: number;
-  readonly inviter_id: number;
   readonly setting: string;
-  readonly stripe_customer: string;
   readonly sidebar_modules: string;
   readonly permissions: SelfUserPermissionsVo;
 }
@@ -56,18 +49,11 @@ export interface AdminUserVo {
   readonly wechat_id: string;
   readonly telegram_id: string;
   readonly linux_do_id: string;
-  readonly group: string;
   readonly quota: number;
   readonly used_quota: number;
   readonly request_count: number;
-  readonly aff_code: string;
-  readonly aff_count: number;
-  readonly aff_quota: number;
-  readonly aff_history_quota: number;
-  readonly inviter_id: number;
   readonly setting: string;
   readonly remark: string;
-  readonly stripe_customer: string;
   readonly created_at: number;
   readonly last_login_at: number;
   readonly deleted_at: string | null;
@@ -116,17 +102,10 @@ export function buildSelfUserVo(user: UserRow): SelfUserVo {
     wechat_id: user.wechatId,
     telegram_id: user.telegramId,
     linux_do_id: user.linuxDoId,
-    group: user.group,
     quota: user.quota,
     used_quota: user.usedQuota,
     request_count: user.requestCount,
-    aff_code: user.affCode ?? '',
-    aff_count: user.affCount,
-    aff_quota: user.affQuota,
-    aff_history_quota: user.affHistory,
-    inviter_id: user.inviterId,
     setting: settingStr,
-    stripe_customer: user.stripeCustomer,
     sidebar_modules: sidebarModules,
     permissions: buildRolePermissions(user.role),
   };
@@ -147,18 +126,11 @@ export function buildAdminUserVo(user: UserRow): AdminUserVo {
     wechat_id: user.wechatId,
     telegram_id: user.telegramId,
     linux_do_id: user.linuxDoId,
-    group: user.group,
     quota: user.quota,
     used_quota: user.usedQuota,
     request_count: user.requestCount,
-    aff_code: user.affCode ?? '',
-    aff_count: user.affCount,
-    aff_quota: user.affQuota,
-    aff_history_quota: user.affHistory,
-    inviter_id: user.inviterId,
     setting: serializeUserSetting(user.setting),
     remark: user.remark,
-    stripe_customer: user.stripeCustomer,
     created_at: user.createdAt,
     last_login_at: user.lastLoginAt,
     deleted_at: user.deletedAt ? user.deletedAt.toISOString() : null,

@@ -2,7 +2,7 @@ import axios, {type AxiosRequestConfig, type AxiosResponse} from 'axios';
 import type {SWRConfiguration} from 'swr';
 
 import {useAuthStore, type AuthSessionMeta} from '@/stores/auth';
-import {t} from '@/stores/locale';
+import {t, useLocaleStore} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {
   clearAuthentication,
@@ -50,7 +50,8 @@ api.get = (<T = unknown, R = AxiosResponse<T>, D = unknown>(
   const serializedParams = config?.params
     ? JSON.stringify(config.params)
     : '{}';
-  const dedupeKey = `${sid}:${url}?${serializedParams}`;
+  const language = useLocaleStore.getState().language;
+  const dedupeKey = `${sid}:${language}:${url}?${serializedParams}`;
   const existing = inFlightGetMap.get(dedupeKey);
   if (existing) {
     return existing as Promise<R>;
@@ -68,6 +69,11 @@ api.get = (<T = unknown, R = AxiosResponse<T>, D = unknown>(
 }) as typeof api.get;
 
 api.interceptors.request.use((config) => {
+  config.headers.set(
+    'Accept-Language',
+    useLocaleStore.getState().language,
+    false,
+  );
   const accessToken = useAuthStore.getState().accessToken;
   if (accessToken && !config.headers.has('Authorization')) {
     config.headers.set('Authorization', `Bearer ${accessToken}`);

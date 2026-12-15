@@ -49,11 +49,8 @@ export interface TieredBillingSnapshot {
   readonly exprString: string;
   readonly exprHash: string;
   readonly quotaPerUnit: number;
-  groupRatio: number;
   readonly preConsumeMultiplier: number;
   readonly estimatedPromptTokens: number;
-  readonly estimatedQuotaBeforeGroup: number;
-  estimatedQuotaAfterGroup: number;
   readonly estimatedTier: string;
   readonly estimatedBillingUnit: 'token' | 'request';
   readonly estimatedFixedPrice?: number;
@@ -1256,7 +1253,7 @@ export function validateTieredExprSyntax(exprStr: string): void {
   const compiled = compileCached(exprStr);
   if (compiled.usedUsageKeys.size > 0) {
     throw new Error(
-      `expression references usage keys [${Array.from(compiled.usedUsageKeys).sort().join(', ')}] without a task plugin schema`,
+      `expression references usage keys [${Array.from(compiled.usedUsageKeys).sort().join(', ')}] without a task usage schema`,
     );
   }
   for (const sampleTokens of SMOKE_TEST_TOKEN_VECTORS) {
@@ -1468,27 +1465,22 @@ export function resolveAutoExcludedTokenParams(
 
 /**
  * Two unit conversions (`quotaConversion`, `ROADMAP.md:306`):
- * - `'token'` (`$/1M tokens`): `(exprOutput / 1_000_000) * quotaPerUnit * groupRatio`
- * - `'task_usd'` (direct USD for Phase 9 `u()` expressions): `exprOutput * quotaPerUnit * groupRatio`
+ * - `'token'` (`$/1M tokens`): `(exprOutput / 1_000_000) * quotaPerUnit`
+ * - `'task_usd'` (direct USD for Phase 9 `u()` expressions): `exprOutput * quotaPerUnit`
  */
 export function convertExprCostToQuotaChecked(params: {
   rawCost: number;
   quotaPerUnit: number;
-  groupRatio: number;
   mode?: 'token' | 'task_usd';
   onSysError?: QuotaSysErrorLogger;
-}): {quota: number; quotaBeforeGroup: number; clamp: QuotaClamp | null} {
-  const quotaBeforeGroup =
+}): {quota: number; clamp: QuotaClamp | null} {
+  const rawQuota =
     params.mode === 'task_usd'
       ? params.rawCost * params.quotaPerUnit
       : (params.rawCost / 1_000_000) * params.quotaPerUnit;
-  const rounded = quotaRoundChecked(
-    quotaBeforeGroup * params.groupRatio,
-    params.onSysError,
-  );
+  const rounded = quotaRoundChecked(rawQuota, params.onSysError);
   return {
     quota: rounded.quota,
-    quotaBeforeGroup,
     clamp: rounded.clamp,
   };
 }
@@ -1497,13 +1489,12 @@ export function convertExprCostToQuotaChecked(params: {
 export function convertExprCostToQuotaStrict(params: {
   rawCost: number;
   quotaPerUnit: number;
-  groupRatio: number;
   preConsumeMultiplier?: number;
   billingUnit?: 'token' | 'request';
   mode?: 'token' | 'task_usd';
   onSysError?: QuotaSysErrorLogger;
-}): {quota: number; quotaBeforeGroup: number} {
-  let quotaBeforeGroup =
+}): {quota: number} {
+  let rawQuota =
     params.mode === 'task_usd'
       ? params.rawCost * params.quotaPerUnit
       : (params.rawCost / 1_000_000) * params.quotaPerUnit;
@@ -1512,13 +1503,10 @@ export function convertExprCostToQuotaStrict(params: {
     params.billingUnit !== 'request' &&
     params.preConsumeMultiplier !== undefined
   ) {
-    quotaBeforeGroup *= params.preConsumeMultiplier;
+    rawQuota *= params.preConsumeMultiplier;
   }
-  const quota = quotaRoundStrict(
-    quotaBeforeGroup * params.groupRatio,
-    params.onSysError,
-  );
-  return {quota, quotaBeforeGroup};
+  const quota = quotaRoundStrict(rawQuota, params.onSysError);
+  return {quota};
 }
 
 /** Evaluates a `tiered_expr` safely against `tokens` and optional `requestContext` with zero dynamic code generation. */

@@ -20,7 +20,6 @@ export const perfMetrics = pgTable(
     bucketTime: bigint('bucket_time', {mode: 'number'}).notNull(),
     granularity: varchar('granularity', {length: 16}).notNull().default('hour'),
     modelName: varchar('model_name', {length: 191}).notNull().default(''),
-    group: varchar('group', {length: 64}).notNull().default('default'),
     channelId: integer('channel_id').notNull().default(0),
     totalCount: integer('total_count').notNull().default(0),
     successCount: integer('success_count').notNull().default(0),
@@ -48,7 +47,6 @@ export const perfMetrics = pgTable(
       table.bucketTime,
       table.granularity,
       table.modelName,
-      table.group,
       table.channelId,
     ),
     index('idx_perf_metrics_model_bucket').on(

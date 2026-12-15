@@ -228,9 +228,6 @@ export async function updateTokenByIdAndUser(
       | 'modelLimitsEnabled'
       | 'modelLimits'
       | 'allowIps'
-      | 'group'
-      | 'crossGroupRetry'
-      | 'autoGroups'
       | 'allowUserQuotaQuery'
       | 'accessedTime'
     >

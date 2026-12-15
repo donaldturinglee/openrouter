@@ -96,7 +96,7 @@ export function PublicLayout(props: {
       title: t('Model Square'),
       category: t('Catalog'),
       summary: t(
-        'Explore available models, supported endpoints, and effective billing rates across groups.',
+        'Explore available models, supported endpoints, and billing rates.',
       ),
       href: '/pricing',
     },
@@ -121,7 +121,7 @@ export function PublicLayout(props: {
       title: t('Traffic Sankey Flow'),
       category: t('Analytics'),
       summary: t(
-        'Inspect end-to-end token routing across groups, models, and upstream channels.',
+        'Track requests from API keys to models and upstream channels.',
       ),
       href: '/dashboard/flow',
     },
@@ -143,7 +143,7 @@ export function PublicLayout(props: {
     {
       title: t('Platform'),
       links: [
-        {label: t('Console'), href: '/dashboard', external: false},
+        {label: t('Console'), href: '/overview', external: false},
         {label: t('Model Square'), href: '/pricing', external: false},
         {label: t('Model Rankings'), href: '/rankings', external: false},
         {label: t('API Keys'), href: '/keys', external: false},
@@ -239,7 +239,7 @@ export function PublicLayout(props: {
         </a>
 
         <nav
-          aria-label="Main"
+          aria-label={t('Main')}
           className="gc-container flex h-[72px] items-center justify-between gap-4 sm:h-[78px]"
         >
           {/* Left editorial wordmark */}
@@ -373,7 +373,7 @@ export function PublicLayout(props: {
             )}
 
             <AppLink
-              to={isAuthenticated ? '/dashboard' : '/signin'}
+              to={isAuthenticated ? '/overview' : '/signin'}
               className="gc-btn-primary ml-1 min-h-[2.125rem] px-3.5 py-1.5 text-[13.5px]"
             >
               {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}

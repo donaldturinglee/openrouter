@@ -257,7 +257,6 @@ export function calculateToolCallSurcharge(params: {
   builtInToolCounts: Readonly<Record<string, number>>;
   isResponsesMode: boolean;
   billingModelName: string;
-  groupRatio: number;
   quotaPerUnit: number;
   onWarn?: (msg: string) => void;
 }): {items: ToolSurchargeItem[]; surchargeQuota: Decimal} {
@@ -295,7 +294,6 @@ export function calculateToolCallSurcharge(params: {
   }
 
   const items = mergeToolSurchargeItems(rawItems);
-  const dGroupRatio = new Decimal(params.groupRatio);
   const dQuotaPerUnit = new Decimal(params.quotaPerUnit);
 
   let surchargeQuota = new Decimal(0);
@@ -304,7 +302,6 @@ export function calculateToolCallSurcharge(params: {
       new Decimal(item.price)
         .mul(new Decimal(item.count))
         .div(new Decimal(1000))
-        .mul(dGroupRatio)
         .mul(dQuotaPerUnit),
     );
   }

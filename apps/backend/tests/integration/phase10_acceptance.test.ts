@@ -154,30 +154,27 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
       const rootBearer = `Bearer ${rootLogin.body.data.access_token as string}`;
 
       await request(created.app)
-        .post('/api/user/register')
+        .post('/api/user/')
+        .set('Authorization', rootBearer)
         .send({
           username: 'adminp10',
           email: 'adminp10@openrouter.test',
           password: 'AdminPassword123!',
-          password2: 'AdminPassword123!',
+          role: 10,
         })
         .expect(200);
       const [adminUserRow] = await db
         .select()
         .from(users)
         .where(eq(users.username, 'adminp10'));
-      await db
-        .update(users)
-        .set({role: 10})
-        .where(eq(users.id, adminUserRow!.id));
 
       await request(created.app)
-        .post('/api/user/register')
+        .post('/api/user/')
+        .set('Authorization', rootBearer)
         .send({
           username: 'alicep10',
           email: 'alicep10@openrouter.test',
           password: 'AlicePassword123!',
-          password2: 'AlicePassword123!',
         })
         .expect(200);
 
@@ -210,7 +207,6 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
             key: 'sk-p10-1',
             base_url: 'https://api.openai.test',
             models: 'gpt-4o',
-            group: 'default',
           },
         })
         .expect(200);
@@ -272,7 +268,6 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
               tokenId: 10,
               tokenName: 'prod-key',
               modelName: idx % 2 === 0 ? 'gpt-4o' : 'claude-sonnet-4-5',
-              group: 'default',
               channelId: 1,
               quota: 1000,
               tokenUsed: 250,
@@ -280,7 +275,6 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
             });
             created.perfMetricsService.recordRelaySample({
               modelName: 'gpt-4o',
-              group: 'default',
               channelId: 1,
               statusCode: 200,
               ttftMs: 120,
@@ -328,7 +322,6 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
         tokenId: 99,
         tokenName: 'alice-secret-tok',
         modelName: 'gpt-4o',
-        group: 'default',
         channelId: 1,
         quota: 500,
         tokenUsed: 100,
@@ -338,7 +331,7 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
         .get('/api/data/self/sankey')
         .set('Authorization', aliceBearer)
         .expect(200);
-      expect(userSankey.body.data.layers).toEqual(['token', 'group', 'model']);
+      expect(userSankey.body.data.layers).toEqual(['token', 'model']);
 
       const adminSankey = await request(created.app)
         .get('/api/data/sankey')
@@ -346,7 +339,6 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
         .expect(200);
       expect(adminSankey.body.data.layers).toEqual([
         'user',
-        'group',
         'model',
         'channel',
       ]);
@@ -358,7 +350,6 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
       expect(rootSankey.body.data.layers).toEqual([
         'user',
         'token',
-        'group',
         'model',
         'channel',
       ]);

@@ -1,11 +1,10 @@
-import {and, eq, isNull, lte, sql} from 'drizzle-orm';
+import {eq} from 'drizzle-orm';
 
 import type {
   AdminCreateUserRequestDto,
   AdminManageUserRequestDto,
   AdminUpdateUserRequestDto,
   LoginUserRequestDto,
-  RegisterUserRequestDto,
   UpdateSelfRequestDto,
   UpdateUserSettingRequestDto,
 } from '../../../api/dto/user_request.js';
@@ -47,15 +46,12 @@ import {
   MAX_WALLET_QUOTA,
   checkUserExistsOrDeleted,
   ensureEmailAvailableInTx,
-  ensureUserAffCode,
-  findInviterIdByAffCode,
   findUniqueUserByEmail,
   findUserById,
   findUserByIdForUpdate,
   findUserByIdUnscoped,
   hardDeleteUserAndAuthArtifactsInTx,
   insertUser,
-  isEmailAlreadyTaken,
   listUsersPage,
   normalizeEmail,
   searchUsersPage,
@@ -101,7 +97,7 @@ function validateHttpUrl(raw: string, requireHttpScheme: boolean): boolean {
 }
 
 /**
- * Domain service implementing Phase 1 registration, login, email verification & password reset,
+ * Domain service implementing login and password reset,
  * self profile / password / settings / deletion, and role-dominant admin user CRUD.
  */
 export class UserService {
@@ -167,33 +163,6 @@ export class UserService {
     );
   }
 
-  /** `GET /api/verification?email=` — validates policy, checks uniqueness, and sends a 6-char code. */
-  async sendRegistrationVerificationCode(
-    rawEmail: string,
-    acceptLanguageHeader: string,
-  ): Promise<void> {
-    const normalizedEmail = validateAccountEmailPolicy(
-      rawEmail,
-      this.optionCenter,
-    );
-    const taken = await isEmailAlreadyTaken(this.db, normalizedEmail);
-    if (taken) {
-      throw new ResponseError({
-        message: createMessage('Email address is already in use'),
-      });
-    }
-
-    const code = await this.emailService.registerCode('v', normalizedEmail);
-    const language = await resolveBackendLanguage({
-      acceptLanguage: acceptLanguageHeader,
-    });
-    await this.emailService.sendRegistrationVerificationEmail(
-      normalizedEmail,
-      code,
-      language,
-    );
-  }
-
   /** `GET /api/reset_password?email=` — anti-enumeration password reset link sender. */
   async sendPasswordResetLink(
     rawEmail: string,
@@ -211,7 +180,8 @@ export class UserService {
     }
 
     try {
-      const token = await this.emailService.registerCode('r', normalizedEmail);
+      const token =
+        await this.emailService.issuePasswordResetToken(normalizedEmail);
       const userLang = parseUserSetting(lookup.user.setting).language;
       const language = await resolveBackendLanguage({
         userSettingLoaded: Boolean(userLang),
@@ -242,8 +212,7 @@ export class UserService {
       throw new ResponseError({message: createMessage('Invalid parameters')});
     }
 
-    const valid = await this.emailService.verifyCode(
-      'r',
+    const valid = await this.emailService.verifyPasswordResetToken(
       normalizedEmail,
       trimmedToken,
     );
@@ -276,190 +245,9 @@ export class UserService {
 
     await this.authCache.publishUserAuthCache(lookup.user.id, false);
     await this.authSession.revokeAllSessions(lookup.user.id, 'password_reset');
-    await this.emailService.deleteCode('r', normalizedEmail);
+    await this.emailService.deletePasswordResetToken(normalizedEmail);
 
     return generatedPassword;
-  }
-
-  /** `POST /api/user/register` — registers a new common user account. */
-  async registerUser(dto: RegisterUserRequestDto): Promise<void> {
-    if (!this.optionCenter.getBool('RegisterEnabled')) {
-      throw new ResponseError({
-        message: createMessage(
-          'New user registration has been disabled by administrator',
-        ),
-      });
-    }
-    if (!this.optionCenter.getBool('PasswordRegisterEnabled')) {
-      throw new ResponseError({
-        message: createMessage(
-          'Password registration has been disabled by administrator, please use third-party account verification',
-        ),
-      });
-    }
-
-    const username = dto.username.trim();
-    if (!username || Array.from(username).length > 20) {
-      throw new ResponseError({
-        message: createMessage('Username must be 1 to 20 characters'),
-      });
-    }
-
-    // Never trim passwords!
-    const passwordPolicyErr = validateNewAccountPassword(dto.password);
-    if (passwordPolicyErr) {
-      throw new ResponseError({
-        message: createMessage(passwordPolicyErr),
-        code: 'PASSWORD_POLICY_REJECTED',
-      });
-    }
-
-    const emailVerificationEnabled = this.optionCenter.getBool(
-      'EmailVerificationEnabled',
-    );
-    const email = validateAccountEmailPolicy(dto.email, this.optionCenter);
-
-    if (emailVerificationEnabled) {
-      const rawCode = dto.verification_code?.trim() ?? '';
-      if (!rawCode) {
-        throw new ResponseError({
-          message: createMessage(
-            'Email verification is enabled, please enter email address and verification code',
-          ),
-        });
-      }
-      const codeValid = await this.emailService.verifyCode('v', email, rawCode);
-      if (!codeValid) {
-        throw new ResponseError({
-          message: createMessage(
-            'Verification code is incorrect or has expired',
-          ),
-        });
-      }
-    }
-
-    const existingUser = await checkUserExistsOrDeleted(this.db, username);
-    if (existingUser) {
-      throw new ResponseError({
-        message: createMessage('Username already exists or has been deleted'),
-      });
-    }
-
-    const inviterId = dto.aff_code
-      ? await findInviterIdByAffCode(this.db, dto.aff_code)
-      : 0;
-    const complianceConfirmed =
-      this.optionCenter.isPaymentComplianceConfirmed();
-    const quotaForNewUser = Math.max(
-      0,
-      this.optionCenter.getInt('QuotaForNewUser', 0),
-    );
-    const quotaForInvitee =
-      inviterId > 0 && complianceConfirmed
-        ? Math.max(0, this.optionCenter.getInt('QuotaForInvitee', 0))
-        : 0;
-    const quotaForInviter =
-      inviterId > 0 && complianceConfirmed
-        ? Math.max(0, this.optionCenter.getInt('QuotaForInviter', 0))
-        : 0;
-    const initialQuota = Math.min(
-      MAX_WALLET_QUOTA,
-      quotaForNewUser + quotaForInvitee,
-    );
-    const passwordHash = await this.hashPassword(dto.password);
-
-    let createdNewUserId = 0;
-    let inviterUsername = '';
-    await this.db.transaction(async (tx) => {
-      if (!(await ensureEmailAvailableInTx(tx, email))) {
-        throw new ResponseError({
-          message: createMessage('Email address is already in use'),
-        });
-      }
-      const duplicateCheck = await checkUserExistsOrDeleted(tx, username);
-      if (duplicateCheck) {
-        throw new ResponseError({
-          message: createMessage('Username already exists or has been deleted'),
-        });
-      }
-
-      const createdUser = await insertUser(tx, {
-        username,
-        passwordHash,
-        displayName: username,
-        email,
-        role: USER_ROLE.COMMON,
-        status: USER_STATUS.ENABLED,
-        quota: initialQuota,
-        inviterId,
-      });
-      createdNewUserId = createdUser.id;
-
-      if (inviterId > 0) {
-        const updatedInviter = await tx
-          .update(users)
-          .set({
-            affCount: sql`${users.affCount} + 1`,
-            ...(quotaForInviter > 0
-              ? {
-                  affQuota: sql`${users.affQuota} + ${quotaForInviter}`,
-                  affHistory: sql`${users.affHistory} + ${quotaForInviter}`,
-                }
-              : {}),
-          })
-          .where(
-            and(
-              eq(users.id, inviterId),
-              isNull(users.deletedAt),
-              ...(quotaForInviter > 0
-                ? [
-                    lte(users.affQuota, MAX_WALLET_QUOTA - quotaForInviter),
-                    lte(users.affHistory, MAX_WALLET_QUOTA - quotaForInviter),
-                  ]
-                : []),
-            ),
-          )
-          .returning({username: users.username});
-        inviterUsername = updatedInviter[0]?.username ?? '';
-      }
-    });
-
-    const nowSec = this.nowSeconds();
-    if (createdNewUserId > 0 && quotaForInvitee > 0) {
-      const other = new LogOther();
-      const content = other.setContent([{key: 'Invitation signup reward'}]);
-      await insertLogRow(this.logDb, {
-        userId: createdNewUserId,
-        createdAt: nowSec,
-        type: LogType.Topup,
-        content,
-        username,
-        quota: quotaForInvitee,
-        other: other.jsonString(),
-      });
-    }
-    if (inviterId > 0 && quotaForInviter > 0) {
-      const other = new LogOther();
-      const content = other.setContent([
-        {
-          key: 'Referral reward for inviting {{invitee}}',
-          params: {invitee: username},
-        },
-      ]);
-      await insertLogRow(this.logDb, {
-        userId: inviterId,
-        createdAt: nowSec,
-        type: LogType.Topup,
-        content,
-        username: inviterUsername,
-        quota: quotaForInviter,
-        other: other.jsonString(),
-      });
-    }
-
-    if (emailVerificationEnabled) {
-      await this.emailService.deleteCode('v', email);
-    }
   }
 
   /** `POST /api/user/login` — authenticates password (plain or transport-encrypted) and issues session or MFA challenge. */
@@ -592,17 +380,7 @@ export class UserService {
         code: 'AUTH_SESSION_REVOKED',
       });
     }
-    const affCode = await ensureUserAffCode(this.db, user);
-    return buildSelfUserVo({...user, affCode});
-  }
-
-  /** `GET /api/user/aff` — returns the user's referral code, generating one if empty. */
-  async getSelfAffCode(userId: number): Promise<string> {
-    const user = await findUserById(this.db, userId);
-    if (!user) {
-      throw new ResponseError({message: createMessage('User does not exist')});
-    }
-    return ensureUserAffCode(this.db, user);
+    return buildSelfUserVo(user);
   }
 
   /**
@@ -1148,7 +926,6 @@ export class UserService {
   /** `GET /api/user/search` — paginated filtered admin search. */
   async adminSearchUsers(params: {
     keyword?: string;
-    group?: string;
     role?: number;
     status?: number;
     page: number;
@@ -1251,7 +1028,6 @@ export class UserService {
         passwordHash,
         displayName,
         role: newRole,
-        group: dto.group?.trim() || 'default',
         remark: dto.remark?.trim() ?? '',
       });
     });
@@ -1259,7 +1035,7 @@ export class UserService {
 
   /**
    * `POST /api/user/:id` — updates user fields (`myRole === ROOT || myRole > targetRole`);
-   * increments `auth_version` and revokes sessions when `password` or `group` changes.
+   * increments `auth_version` and revokes sessions when `password` changes.
    */
   async adminUpdateUser(
     myRole: number,
@@ -1334,12 +1110,7 @@ export class UserService {
         }
       }
 
-      const nextGroup =
-        dto.group !== undefined && dto.group.trim() !== ''
-          ? dto.group.trim()
-          : origin.group;
-      securityChanged =
-        newPasswordHash !== undefined || nextGroup !== origin.group;
+      securityChanged = newPasswordHash !== undefined;
 
       if (securityChanged) {
         await this.authCache.incrementUserAuthVersionWithFenceInTx(
@@ -1354,7 +1125,6 @@ export class UserService {
           username,
           displayName:
             dto.display_name !== undefined ? displayName : origin.displayName,
-          group: nextGroup,
           remark: dto.remark !== undefined ? remark : origin.remark,
           ...(newPasswordHash ? {password: newPasswordHash} : {}),
         })
@@ -1487,7 +1257,7 @@ export class UserService {
    * - `override` is bounded to `[-MAX_WALLET_QUOTA, +MAX_WALLET_QUOTA]`.
    * - Root may adjust peers and itself (`canManageTargetRole`).
    * - Syncs ONLY the committed delta to `authCache`.
-   * - Writes BOTH a top-up log entry (`LogType.Topup`) and an audit/manage log entry (`LogType.Manage`).
+   * - Writes BOTH a quota adjustment log entry (`LogType.QuotaAdjustment`) and an audit/manage log entry (`LogType.Manage`).
    */
   async adminAdjustUserQuota(params: {
     myRole: number;
@@ -1570,17 +1340,17 @@ export class UserService {
     const operatorId = params.operator?.userId ?? 0;
     const remark = (params.remark ?? '').trim();
 
-    // 1. Top-up log entry (`LogType.Topup`)
-    const topupOther = new LogOther();
-    topupOther.setPublic('adjustment_mode', mode);
-    topupOther.setPublic('previous_quota', previousQuota);
-    topupOther.setPublic('new_quota', finalQuota);
+    // 1. Quota adjustment log entry (`LogType.QuotaAdjustment`)
+    const adjustmentOther = new LogOther();
+    adjustmentOther.setPublic('adjustment_mode', mode);
+    adjustmentOther.setPublic('previous_quota', previousQuota);
+    adjustmentOther.setPublic('new_quota', finalQuota);
     if (remark) {
-      topupOther.setPublic('remark', remark);
+      adjustmentOther.setPublic('remark', remark);
     }
-    topupOther.setAudit('operator_id', operatorId);
-    topupOther.setAudit('operator_username', operatorName);
-    const topupContent = topupOther.setContent([
+    adjustmentOther.setAudit('operator_id', operatorId);
+    adjustmentOther.setAudit('operator_username', operatorName);
+    const adjustmentContent = adjustmentOther.setContent([
       {
         key: 'Administrator {{operator}} adjusted wallet quota ({{mode}})',
         params: {operator: operatorName, mode},
@@ -1589,12 +1359,12 @@ export class UserService {
     await insertLogRow(this.logDb, {
       userId: params.targetId,
       createdAt: nowSec,
-      type: LogType.Topup,
-      content: topupContent,
+      type: LogType.QuotaAdjustment,
+      content: adjustmentContent,
       username: targetUsername,
       quota: delta,
       ip: params.operator?.ip ?? '',
-      other: topupOther.jsonString(),
+      other: adjustmentOther.jsonString(),
     });
 
     // 2. Audit/manage log entry (`LogType.Manage`)
@@ -1676,88 +1446,5 @@ export class UserService {
       deletedAuthVersion,
     );
     await this.authCache.invalidateUserCache(targetId);
-  }
-
-  /** Resolves configured user groups (`GroupRatio` + `UserUsableGroups`) for `/api/user/groups` and `/api/group/`. */
-  resolveConfiguredGroups(): Record<string, {ratio: number; desc: string}> {
-    const groupRatiosRaw = this.optionCenter.get('GroupRatio');
-    const usableGroupsRaw = this.optionCenter.get('UserUsableGroups');
-
-    let ratios: Record<string, number> = {default: 1, vip: 1, svip: 1};
-    try {
-      const parsed = JSON.parse(groupRatiosRaw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        ratios = parsed as Record<string, number>;
-      }
-    } catch {
-      // Keep defaults on malformed JSON.
-    }
-
-    let descriptions: Record<string, string> = {
-      default: 'Default group',
-      vip: 'VIP group',
-      svip: 'SVIP group',
-    };
-    if (usableGroupsRaw.trim() !== '') {
-      try {
-        const parsed = JSON.parse(usableGroupsRaw) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          descriptions = parsed as Record<string, string>;
-        }
-      } catch {
-        // Keep defaults on malformed JSON.
-      }
-    }
-
-    const result: Record<string, {ratio: number; desc: string}> = {};
-    const names = new Set([
-      ...Object.keys(ratios),
-      ...Object.keys(descriptions),
-    ]);
-    names.add('default');
-    for (const name of names) {
-      const ratioVal = Number(ratios[name]);
-      result[name] = {
-        ratio: Number.isFinite(ratioVal) ? ratioVal : 1,
-        desc: descriptions[name] ?? name,
-      };
-    }
-    return result;
-  }
-
-  /** Resolves groups usable by `actor` (`GET /api/user/self/groups`), including `"auto"` when configured. */
-  async resolveUserSelfGroups(
-    userId: number,
-  ): Promise<Record<string, {ratio: number | 'auto'; desc: string}>> {
-    const allConfigured = this.resolveConfiguredGroups();
-    const userRow = await findUserById(this.db, userId);
-    const userGroup = userRow?.group || 'default';
-
-    let autoGroups: string[] = ['default'];
-    try {
-      const parsed = JSON.parse(this.optionCenter.get('AutoGroups')) as unknown;
-      if (Array.isArray(parsed)) {
-        autoGroups = parsed.filter(
-          (g): g is string => typeof g === 'string' && g.trim() !== '',
-        );
-      }
-    } catch {
-      // Keep default
-    }
-
-    const out: Record<string, {ratio: number | 'auto'; desc: string}> = {};
-    for (const [name, info] of Object.entries(allConfigured)) {
-      out[name] = info;
-    }
-    if (!Object.prototype.hasOwnProperty.call(out, userGroup)) {
-      out[userGroup] = {ratio: 1, desc: userGroup};
-    }
-    if (autoGroups.length > 0) {
-      out.auto = {
-        ratio: 'auto',
-        desc: 'Automatic cascading group fallback',
-      };
-    }
-    return out;
   }
 }

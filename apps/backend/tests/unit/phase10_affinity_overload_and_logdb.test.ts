@@ -77,7 +77,6 @@ describe('Phase 10 unit: session channel affinity, SystemPerformanceCheck 503 ov
     const s1 = await affinity.evaluateRequestAffinity({
       modelName: 'claude-sonnet-4-5',
       requestPath: '/v1/messages',
-      usingGroup: 'default',
       headers: {'User-Agent': 'Anthropic/Claude-CLI 1.2'},
       parsedBody: {metadata: {user_id: 'acct_alpha99'}},
     });
@@ -92,7 +91,6 @@ describe('Phase 10 unit: session channel affinity, SystemPerformanceCheck 503 ov
       session: s1,
       succeededChannelId: 101,
       modelName: 'claude-sonnet-4-5',
-      usingGroup: 'default',
       promptCacheTokens: 2048,
     });
 
@@ -100,7 +98,6 @@ describe('Phase 10 unit: session channel affinity, SystemPerformanceCheck 503 ov
     const s2 = await affinity.evaluateRequestAffinity({
       modelName: 'claude-sonnet-4-5',
       requestPath: '/v1/messages',
-      usingGroup: 'default',
       headers: {'user-agent': 'claude-cli/1.2'},
       parsedBody: {metadata: {user_id: 'acct_alpha99'}},
     });
@@ -109,11 +106,9 @@ describe('Phase 10 unit: session channel affinity, SystemPerformanceCheck 503 ov
       expect(
         affinity.getPreferredChannel({
           modelName: 'claude-sonnet-4-5',
-          usingGroup: 'default',
         }),
       ).toBe(101);
       return affinity.onPreferredChannelUsed({
-        selectedGroup: 'default',
         channelId: 101,
       });
     });
@@ -124,12 +119,10 @@ describe('Phase 10 unit: session channel affinity, SystemPerformanceCheck 503 ov
       session: s2,
       succeededChannelId: 102,
       modelName: 'claude-sonnet-4-5',
-      usingGroup: 'default',
     });
     const s3 = await affinity.evaluateRequestAffinity({
       modelName: 'claude-sonnet-4-5',
       requestPath: '/v1/messages',
-      usingGroup: 'default',
       headers: {'user-agent': 'claude-cli/1.2'},
       parsedBody: {metadata: {user_id: 'acct_alpha99'}},
     });
@@ -143,12 +136,10 @@ describe('Phase 10 unit: session channel affinity, SystemPerformanceCheck 503 ov
       session: s3,
       succeededChannelId: 102,
       modelName: 'claude-sonnet-4-5',
-      usingGroup: 'default',
     });
     const s4 = await affinity.evaluateRequestAffinity({
       modelName: 'claude-sonnet-4-5',
       requestPath: '/v1/messages',
-      usingGroup: 'default',
       headers: {'user-agent': 'claude-cli/1.2'},
       parsedBody: {metadata: {user_id: 'acct_alpha99'}},
     });

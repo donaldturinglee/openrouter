@@ -11,7 +11,6 @@ import {
   adminManageUserRequestSchema,
   adminUpdateUserRequestSchema,
   loginUserRequestSchema,
-  registerUserRequestSchema,
   resetPasswordRequestSchema,
   updateSelfRequestSchema,
   updateUserSettingRequestSchema,
@@ -109,7 +108,7 @@ function writeAuthControlPlaneError(
 }
 
 /**
- * Mounts unauthenticated POST user routes (`register`, `login`, `reset`) BEFORE `standardJsonParser`
+ * Mounts unauthenticated POST user routes (`login`, `reset`) BEFORE `standardJsonParser`
  * so `AnonymousRequestBodyLimit` (`512 KB` -> `413`) runs prior to JSON buffering.
  */
 export function createAnonymousUserPostRouter(deps: {
@@ -138,23 +137,6 @@ export function createAnonymousUserPostRouter(deps: {
         parsed.data,
       );
       sendApiSuccess(res, generatedPassword);
-    },
-  );
-
-  router.post(
-    '/user/register',
-    deps.rateLimiters.critical,
-    deps.anonymousBodyLimitMiddleware,
-    deps.jsonBodyParser,
-    deps.turnstileMiddleware,
-    async (req, res) => {
-      const parsed = registerUserRequestSchema.safeParse(req.body);
-      if (!parsed.success) {
-        sendApiBusinessError(res, createMessage('Invalid parameters'));
-        return;
-      }
-      await deps.userService.registerUser(parsed.data);
-      sendApiSuccess(res);
     },
   );
 
@@ -218,7 +200,7 @@ export function createAnonymousUserPostRouter(deps: {
 
 /**
  * Mounts all remaining Phase 1 verification, session control-plane, self-profile,
- * session management, group catalog, and admin `/api/user/*` endpoints.
+ * session management, and admin `/api/user/*` endpoints.
  */
 export function createUserAndSessionRouter(deps: {
   userService: UserService;
@@ -253,21 +235,6 @@ export function createUserAndSessionRouter(deps: {
     }
     next();
   };
-
-  // --- Email verification & password reset request ---
-  router.get(
-    '/verification',
-    deps.rateLimiters.emailVerification,
-    deps.turnstileMiddleware,
-    async (req, res) => {
-      const email = typeof req.query.email === 'string' ? req.query.email : '';
-      await deps.userService.sendRegistrationVerificationCode(
-        email,
-        getRequestContext(req).acceptLanguage,
-      );
-      sendApiSuccess(res);
-    },
-  );
 
   router.get(
     '/reset_password',
@@ -386,37 +353,6 @@ export function createUserAndSessionRouter(deps: {
     },
   );
 
-  // --- Group catalogs ---
-  router.get('/user/groups', (_req, res) => {
-    sendApiSuccess(res, deps.userService.resolveConfiguredGroups());
-  });
-
-  router.get(
-    '/user/self/groups',
-    disableCacheMiddleware,
-    userAuth,
-    async (req, res, next) => {
-      try {
-        const actor = getRequestContext(req).actor!;
-        const groups = await deps.userService.resolveUserSelfGroups(
-          actor.userId,
-        );
-        sendApiSuccess(res, groups);
-      } catch (error) {
-        next(error);
-      }
-    },
-  );
-
-  const handleAdminGroups: RequestHandler = (_req, res) => {
-    sendApiSuccess(
-      res,
-      Object.keys(deps.userService.resolveConfiguredGroups()),
-    );
-  };
-  router.get('/group', adminAuth, handleAdminGroups);
-  router.get('/group/', adminAuth, handleAdminGroups);
-
   // --- Active browser session management ---
   router.get(
     '/user/sessions',
@@ -496,7 +432,7 @@ export function createUserAndSessionRouter(deps: {
     },
   );
 
-  // --- Self profile, password change, settings, aff code, and self-deletion ---
+  // --- Self profile, password change, settings, and self-deletion ---
   router.get(
     '/user/self',
     disableCacheMiddleware,
@@ -587,17 +523,6 @@ export function createUserAndSessionRouter(deps: {
     },
   );
 
-  router.get(
-    '/user/aff',
-    disableCacheMiddleware,
-    userAuth,
-    async (req, res) => {
-      const actor = getRequestContext(req).actor!;
-      const code = await deps.userService.getSelfAffCode(actor.userId);
-      sendApiSuccess(res, code);
-    },
-  );
-
   // --- Admin `/api/user/*` CRUD ---
   const handleAdminListUsers: RequestHandler = async (req, res) => {
     const pageInfo = parsePageParams(req.query);
@@ -615,8 +540,6 @@ export function createUserAndSessionRouter(deps: {
       const pageInfo = parsePageParams(req.query);
       const keyword =
         typeof req.query.keyword === 'string' ? req.query.keyword : undefined;
-      const group =
-        typeof req.query.group === 'string' ? req.query.group : undefined;
       const role =
         typeof req.query.role === 'string' && req.query.role.trim() !== ''
           ? Number(req.query.role)
@@ -629,7 +552,6 @@ export function createUserAndSessionRouter(deps: {
       const data = await deps.userService.adminSearchUsers({
         ...pageInfo,
         keyword,
-        group,
         role,
         status,
       });
@@ -714,7 +636,12 @@ export function createUserAndSessionRouter(deps: {
   router.post('/user', adminAuth, handleAdminCreateUser);
   router.post('/user/', adminAuth, handleAdminCreateUser);
 
-  router.get('/user/:id', adminAuth, async (req, res) => {
+  // Let unknown paths fall through to the API 404 handler before authentication.
+  const numericUserId: RequestHandler = (req, _res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) return next('route');
+    next();
+  };
+  router.get('/user/:id', numericUserId, adminAuth, async (req, res) => {
     const targetId = Number(req.params.id);
     if (!Number.isSafeInteger(targetId) || targetId <= 0) {
       sendApiBusinessError(res, createMessage('Invalid parameters'));
@@ -725,7 +652,7 @@ export function createUserAndSessionRouter(deps: {
     sendApiSuccess(res, userVo);
   });
 
-  router.post('/user/:id', adminAuth, async (req, res) => {
+  router.post('/user/:id', numericUserId, adminAuth, async (req, res) => {
     const targetId = Number(req.params.id);
     if (!Number.isSafeInteger(targetId) || targetId <= 0) {
       sendApiBusinessError(res, createMessage('Invalid parameters'));
@@ -741,7 +668,7 @@ export function createUserAndSessionRouter(deps: {
     sendApiSuccess(res);
   });
 
-  router.delete('/user/:id', adminAuth, async (req, res) => {
+  router.delete('/user/:id', numericUserId, adminAuth, async (req, res) => {
     const targetId = Number(req.params.id);
     if (!Number.isSafeInteger(targetId) || targetId <= 0) {
       sendApiBusinessError(res, createMessage('Invalid parameters'));

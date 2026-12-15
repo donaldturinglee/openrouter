@@ -128,27 +128,19 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       argon2Overrides: FAST_ARGON2,
     });
 
-    // Enable Resend + EmailVerification for user registration
     await optionCenter.updateOptionsBatch(db, [
       {key: 'ResendApiKey', value: 're_live_test'},
       {key: 'ResendFrom', value: 'noreply@openrouter.test'},
       {key: 'EmailProvider', value: 'resend'},
-      {key: 'EmailVerificationEnabled', value: 'true'},
-      {key: 'RegisterEnabled', value: 'true'},
-      {key: 'PasswordRegisterEnabled', value: 'true'},
     ]);
 
-    // 1. Criterion 6: Anonymous POST body > 512 KB returns 413 on login, register, and reset
+    // 1. Criterion 6: Anonymous POST body > 512 KB returns 413 on login and reset
     const hugeBody = JSON.stringify({
       username: 'alice',
       password: 'Password123!',
       pad: 'x'.repeat(530 * 1024),
     });
-    for (const anonPath of [
-      '/api/user/login',
-      '/api/user/register',
-      '/api/user/reset',
-    ]) {
+    for (const anonPath of ['/api/user/login', '/api/user/reset']) {
       await request(app)
         .post(anonPath)
         .set('Content-Type', 'application/json')
@@ -156,28 +148,63 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
         .expect(413);
     }
 
-    // 2. Register user 'alice' with verified email
+    // Public registration cannot create an account or send email.
+    const alice = {
+      username: 'alice',
+      password: 'AlicePassword123!',
+      email: 'alice@openrouter.test',
+    };
+    await request(app).post('/api/user/register').send(alice).expect(404);
     await request(app)
       .get('/api/verification')
-      .query({email: 'alice@openrouter.test'})
+      .query({email: alice.email})
+      .expect(404);
+    expect(sentEmails).toHaveLength(0);
+    const status = await request(app).get('/api/status').expect(200);
+    for (const key of [
+      'register_enabled',
+      'password_register_enabled',
+      'email_verification',
+    ]) {
+      expect(status.body.data).not.toHaveProperty(key);
+    }
+    const owner = await request(app)
+      .post('/api/user/login')
+      .send({email: 'rootp1@openrouter.test', password: 'RootPassword123!'})
+      .expect(200);
+    const auth = `Bearer ${owner.body.data.access_token as string}`;
+    for (const key of [
+      'RegisterEnabled',
+      'PasswordRegisterEnabled',
+      'EmailVerificationEnabled',
+    ]) {
+      const attempt = await request(app)
+        .post('/api/option/')
+        .set('Authorization', auth)
+        .send({key, value: 'true'});
+      expect(attempt.body.success).toBe(false);
+    }
+    await request(app)
+      .post('/api/user/register')
+      .set('Authorization', auth)
+      .send(alice)
+      .expect(404);
+    await request(app)
+      .get('/api/user/aff')
+      .set('Authorization', auth)
+      .expect(404);
+    const added = await request(app)
+      .post('/api/user/')
+      .set('Authorization', auth)
+      .send(alice)
+      .expect(200);
+    expect(added.body.success).toBe(true);
+    await request(app)
+      .get('/api/reset_password')
+      .query({email: alice.email})
       .expect(200);
     expect(sentEmails).toHaveLength(1);
-    expect(sentEmails[0]!.html).toContain('OpenRouter');
-    const codeMatch = /<strong>([0-9a-f]{6})<\/strong>/i.exec(
-      sentEmails[0]!.html,
-    );
-    expect(codeMatch).toBeTruthy();
-
-    const regRes = await request(app)
-      .post('/api/user/register')
-      .send({
-        username: 'alice',
-        password: 'AlicePassword123!',
-        email: 'alice@openrouter.test',
-        verification_code: codeMatch![1],
-      })
-      .expect(200);
-    expect(regRes.body.success).toBe(true);
+    expect(sentEmails[0]!.html).toContain('/user/reset?');
 
     // A password login must supply the account email, even when the username is known.
     for (const fields of [{username: 'alice'}, {email: 'alice'}]) {
@@ -498,7 +525,6 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       .send({
         username: 'alice',
         display_name: 'Alice Wonder',
-        group: 'vip',
       })
       .expect(200);
     expect(updateAlice.body.success).toBe(true);
@@ -515,10 +541,6 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       .expect(200);
     expect(addQuotaRes.body.success).toBe(true);
 
-    // Without verification codes the email is still required, saved and unique.
-    await optionCenter.updateOptionsBatch(db, [
-      {key: 'EmailVerificationEnabled', value: 'false'},
-    ]);
     const account = {
       username: 'alias@example.test',
       password: 'RegisterPass123!',
@@ -529,24 +551,19 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       {email: 'ALICE@openrouter.test'},
     ]) {
       const rejected = await request(app)
-        .post('/api/user/register')
+        .post('/api/user/')
+        .set('Authorization', `Bearer ${rootToken}`)
         .send({...account, ...extra})
         .expect(200);
       expect(rejected.body.success).toBe(false);
     }
-    const duplicateAdminCreate = await request(app)
+    const email = 'actual@example.test';
+    const createdAccount = await request(app)
       .post('/api/user/')
       .set('Authorization', `Bearer ${rootToken}`)
-      .send({...account, email: 'ALICE@openrouter.test'})
-      .expect(200);
-    expect(duplicateAdminCreate.body.success).toBe(false);
-
-    const email = 'actual@example.test';
-    const registered = await request(app)
-      .post('/api/user/register')
       .send({...account, email})
       .expect(200);
-    expect(registered.body.success).toBe(true);
+    expect(createdAccount.body.success).toBe(true);
 
     // A username that looks like an email is never a login alias.
     const aliasLogin = await request(app)

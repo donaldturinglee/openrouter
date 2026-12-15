@@ -14,7 +14,6 @@ export interface LogQueryFilter {
   readonly username?: string;
   readonly tokenName?: string;
   readonly channelId?: number;
-  readonly group?: string;
   readonly requestId?: string;
   readonly upstreamRequestId?: string;
   readonly userId?: number;
@@ -63,9 +62,6 @@ function buildLogWherePredicates(filter: LogQueryFilter): SQL[] {
   }
   if (filter.channelId !== undefined && filter.channelId > 0) {
     preds.push(eq(logs.channelId, filter.channelId));
-  }
-  if (filter.group && filter.group.trim() !== '') {
-    preds.push(eq(logs.group, filter.group.trim()));
   }
   if (filter.requestId && filter.requestId.trim() !== '') {
     preds.push(eq(logs.requestId, filter.requestId.trim()));

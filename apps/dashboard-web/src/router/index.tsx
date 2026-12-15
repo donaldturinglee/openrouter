@@ -10,7 +10,6 @@ import {
   ScrollRestoration,
   createBrowserRouter,
   redirect,
-  useLocation,
   useNavigate,
   type LoaderFunctionArgs,
   type RouteObject,
@@ -87,7 +86,6 @@ function RootLayout() {
   const {intlLocale} = useTranslation();
   const colorMode = useThemeStore((state) => state.colorMode);
   const navigate = useNavigate();
-  const location = useLocation();
 
   const swrConfig = useMemo(
     () => ({
@@ -99,18 +97,9 @@ function RootLayout() {
     [navigate],
   );
 
-  // Capture `?aff=<code>` referral parameter across public visits.
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const aff = params.get('aff')?.trim();
-    if (aff) {
-      try {
-        window.localStorage.setItem('aff', aff);
-      } catch {
-        // Ignore storage errors in restricted contexts.
-      }
-    }
-  }, [location.search]);
+    document.documentElement.lang = intlLocale;
+  }, [intlLocale]);
 
   useEffect(() => {
     void fetchPublicStatus().catch(() => {
@@ -218,8 +207,12 @@ export function buildRoutes(): RouteObject[] {
       ErrorBoundary: LazyInternalServerError,
       children: [
         {
-          path: '/register',
-          loader: buildAliasRedirectLoader('/sign-up'),
+          path: '/dashboard',
+          loader: buildAliasRedirectLoader('/overview'),
+        },
+        {
+          path: '/dashboard/overview',
+          loader: buildAliasRedirectLoader('/overview'),
         },
         {
           path: '/reset',

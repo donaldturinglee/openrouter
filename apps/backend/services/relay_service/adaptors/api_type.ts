@@ -36,9 +36,7 @@ import {
 } from './providers_adaptor.js';
 import {VertexAiAdaptor} from './vertex_adaptor.js';
 
-/**
- * All 39 `APIType` constants (`0..38`) + `Dummy = 39`, aligned 1-to-1 with `new-api/constant/api_type.go`.
- */
+/** Keep the existing API type IDs stable when retiring adaptors. */
 export const ApiType = {
   OpenAI: 0,
   Anthropic: 1,
@@ -78,16 +76,11 @@ export const ApiType = {
   AdvancedCustom: 35,
   Sub2API: 36,
   NewAPI: 37,
-  ProviderPlugin: 38,
   Dummy: 39,
 } as const;
 
 export type ApiTypeValue = (typeof ApiType)[keyof typeof ApiType];
 
-/**
- * Exact 51 sync/text channel types among `new-api`'s 59 defined channel type IDs
- * (the remaining 8 IDs — `2, 5, 36, 50, 52, 54, 55, 61` — are pure MJ/async task-plugin channels).
- */
 export const TEXT_CHANNEL_TYPE_IDS = [
   1, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
   24, 25, 26, 27, 31, 33, 34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
@@ -97,10 +90,10 @@ export const TEXT_CHANNEL_TYPE_IDS = [
 /**
  * Maps a `ChannelType` ID to `{ apiType, found }` (`new-api/relay/common/relay_utils.go:ChannelType2APIType`).
  */
-export function channelTypeToApiType(
-  channelType: number,
-  hasProviderPlugin = false,
-): {apiType: number; found: boolean} {
+export function channelTypeToApiType(channelType: number): {
+  apiType: number;
+  found: boolean;
+} {
   switch (channelType) {
     case ChannelType.OpenAI:
       return {apiType: ApiType.OpenAI, found: true};
@@ -180,10 +173,6 @@ export function channelTypeToApiType(
       return {apiType: ApiType.Sub2API, found: true};
     case ChannelType.NewAPI:
       return {apiType: ApiType.NewAPI, found: true};
-    case ChannelType.TaskPlugin:
-      return hasProviderPlugin
-        ? {apiType: ApiType.ProviderPlugin, found: true}
-        : {apiType: -1, found: false};
     default:
       // Azure (3), Custom (8), 360 (19), LingYiWanWu (31), and legacy OpenAI proxies (6, 7, 9, 10, 12, 13, 22)
       return {apiType: ApiType.OpenAI, found: false};
@@ -192,7 +181,7 @@ export function channelTypeToApiType(
 
 /**
  * Instantiates the `ChannelAdaptor` for `apiType` (`new-api/relay/relay_adaptor.go:GetAdaptor`).
- * Returns `null` ONLY for `ApiType.AIProxyLibrary (7)` (or out-of-range IDs); all 38 active `ApiType`s return an adaptor.
+ * Unsupported and retired IDs have no adaptor.
  */
 export function getAdaptor(
   apiType: number,
@@ -276,8 +265,6 @@ export function getAdaptor(
       return new NewApiAdaptor(deps, 'sub2api');
     case ApiType.NewAPI:
       return new NewApiAdaptor(deps, 'newapi');
-    case ApiType.ProviderPlugin:
-      return new AdvancedCustomAdaptor(deps, 'provider-plugin');
     default:
       return null;
   }
@@ -302,7 +289,6 @@ export function supportsResponsesCompact(
     apiType === ApiType.OpenAI ||
     apiType === ApiType.Codex ||
     apiType === ApiType.AdvancedCustom ||
-    apiType === ApiType.ProviderPlugin ||
     apiType === ApiType.Sub2API ||
     apiType === ApiType.NewAPI
   );

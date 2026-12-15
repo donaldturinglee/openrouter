@@ -261,7 +261,7 @@ export async function resolveAuthentication(): Promise<AuthResolutionResult> {
 /** Sanitizes a `?redirect=` target so external or protocol-relative URLs can never open-redirect. */
 export function sanitizeRedirectPath(
   rawRedirect: string | null | undefined,
-  fallback = '/dashboard',
+  fallback = '/overview',
 ): string {
   if (!rawRedirect) {
     return fallback;

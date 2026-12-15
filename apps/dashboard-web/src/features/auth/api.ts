@@ -91,50 +91,6 @@ export async function loginWithPassword(params: {
   }
 }
 
-/** Registers a new user account (`POST /api/user/register`). */
-export async function registerWithPassword(params: {
-  username: string;
-  password: string;
-  email: string;
-  verificationCode?: string;
-  affCode?: string;
-  turnstileToken?: string;
-}): Promise<void> {
-  const res = await api.post<ApiEnvelope<null>>(
-    '/api/user/register',
-    {
-      username: params.username.trim(),
-      password: params.password,
-      email: params.email.trim(),
-      verification_code: params.verificationCode?.trim() || undefined,
-      aff_code: params.affCode?.trim() || undefined,
-    },
-    {
-      params: buildTurnstileParams(params.turnstileToken),
-      skipAuthRefresh: true,
-      skipErrorHandler: true,
-    },
-  );
-  requireServerSuccess(res.data);
-}
-
-/** Requests a 6-character registration verification email (`GET /api/verification`). */
-export async function sendEmailVerificationCode(params: {
-  email: string;
-  turnstileToken?: string;
-}): Promise<void> {
-  const res = await api.get<ApiEnvelope<null>>('/api/verification', {
-    params: {
-      email: params.email.trim(),
-      ...buildTurnstileParams(params.turnstileToken),
-    },
-    disableDuplicate: true,
-    skipAuthRefresh: true,
-    skipErrorHandler: true,
-  });
-  requireServerSuccess(res.data);
-}
-
 /** Requests a password-reset email (`GET /api/reset_password`). */
 export async function sendPasswordResetEmail(params: {
   email: string;

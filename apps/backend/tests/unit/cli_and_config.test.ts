@@ -1,12 +1,6 @@
-import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import {describe, expect, it} from 'vitest';
 
-import {
-  parseCliArgs,
-  runPluginSubcommand,
-} from '../../infrastructure/cli/main.js';
+import {parseCliArgs} from '../../infrastructure/cli/main.js';
 import {loadAppConfig} from '../../infrastructure/configuration/application.js';
 import {
   resolveClientIp,
@@ -55,46 +49,19 @@ describe('CLI parser and subcommand dispatch', () => {
     );
   });
 
-  it('dispatches the reserved plugin subcommand before server flags', async () => {
-    const parsed = parseCliArgs(['plugin', 'lint', 'sample.js']);
-    expect(parsed).toEqual({
-      kind: 'subcommand',
-      name: 'plugin',
-      args: ['lint', 'sample.js'],
-    });
-
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'openrouter-cli-'));
-    const pluginPath = path.join(tmpDir, 'demo.js');
-    const fixturePath = path.join(tmpDir, 'fixture.json');
-    await fs.writeFile(pluginPath, '// demo', 'utf8');
-    await fs.writeFile(fixturePath, '{}', 'utf8');
-
-    const out: string[] = [];
-    const err: string[] = [];
-    const writer = (arr: string[]) => ({
-      write: (chunk: string) => {
-        arr.push(chunk);
-        return true;
-      },
-    });
-
-    expect(
-      runPluginSubcommand(['lint', pluginPath], writer(out), writer(err)),
-    ).toBe(0);
-    expect(
-      runPluginSubcommand(
-        ['test', pluginPath, '--fixture', fixturePath],
-        writer(out),
-        writer(err),
-      ),
-    ).toBe(0);
-    expect(runPluginSubcommand(['unknown'], writer(out), writer(err))).toBe(2);
-
-    await fs.rm(tmpDir, {recursive: true, force: true});
+  it('rejects the retired plugin command', () => {
+    expect(() => parseCliArgs(['plugin', 'lint', 'sample.js'])).toThrow(
+      /Unknown CLI argument/,
+    );
   });
 });
 
 describe('Environment configuration and three-state TRUSTED_PROXIES', () => {
+  it('defaults to port 8000 and honors an explicit CLI port', () => {
+    expect(loadAppConfig({}).port).toBe(8000);
+    expect(loadAppConfig({}, {port: 4100}).port).toBe(4100);
+  });
+
   it('assembles PostgreSQL and Valkey connection URLs from POSTGRES_* and VALKEY_* split variables', () => {
     const config = loadAppConfig({
       POSTGRES_HOST: '127.0.0.1',
@@ -133,7 +100,7 @@ describe('Environment configuration and three-state TRUSTED_PROXIES', () => {
         SESSION_SECRET: 'my-session-secret',
         VALKEY_URL: 'redis://127.0.0.1:6379',
       },
-      {port: 3000},
+      {port: 4100},
     );
 
     expect(config.port).toBe(5050);

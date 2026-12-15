@@ -29,7 +29,7 @@ export interface SettingsSectionSpec {
 export const SETTINGS_CATEGORIES = [
   {id: 'site', title: 'Site & Navigation'},
   {id: 'auth', title: 'Authentication & SSO'},
-  {id: 'billing', title: 'Billing & Monetization'},
+  {id: 'billing', title: 'Billing & Quotas'},
   {id: 'models', title: 'Model Adaptors'},
   {id: 'request-policies', title: 'Request Policies & Affinity'},
   {id: 'security', title: 'Security & Rate Limits'},
@@ -43,7 +43,7 @@ export type SettingsCategoryId = (typeof SETTINGS_CATEGORIES)[number]['id'];
  * Settings grouped into 8 categories (`ROADMAP.md:426-434`):
  * - `site` (4): `system-info`, `notice`, `header-navigation`, `sidebar-modules`
  * - `auth` (5): `basic-auth`, `oauth`, `passkey`, `bot-protection`, `custom-oauth`
- * - `billing` (6): `quota`, `currency`, `model-pricing`, `group-pricing`, `payment`, `checkin`
+ * - `billing` (4): `quota`, `currency`, `model-pricing`, `checkin`
  * - `models` (4): `global`, `gemini`, `claude`, `grok`
  * - `request-policies` (2): `routing`, `health`
  * - `security` (3): `rate-limit`, `ssrf`, `token-limits`
@@ -135,31 +135,13 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     category: 'auth',
     section: 'basic-auth',
     title: 'Password & Email Authentication',
-    description: 'Manage sign-up, password login, and email verification.',
+    description: 'Manage email and password sign-in for existing accounts.',
     fields: [
-      {
-        optionKey: 'RegisterEnabled',
-        label: 'Enable Registration',
-        kind: 'boolean',
-        defaultValue: 'true',
-      },
       {
         optionKey: 'PasswordLoginEnabled',
         label: 'Enable Password Login',
         kind: 'boolean',
         defaultValue: 'true',
-      },
-      {
-        optionKey: 'PasswordRegisterEnabled',
-        label: 'Enable Password Registration',
-        kind: 'boolean',
-        defaultValue: 'true',
-      },
-      {
-        optionKey: 'EmailVerificationEnabled',
-        label: 'Require Email Verification',
-        kind: 'boolean',
-        defaultValue: 'false',
       },
     ],
   },
@@ -228,7 +210,7 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     section: 'bot-protection',
     title: 'Cloudflare Turnstile Protection',
     description:
-      'Protect registration, password reset, and sensitive flows with Turnstile.',
+      'Protect sign-in, password resets, and sensitive actions with Turnstile.',
     fields: [
       {
         optionKey: 'TurnstileCheckEnabled',
@@ -272,25 +254,19 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     ],
   },
 
-  // --- 3. `billing` (6) ---
+  // --- 3. `billing` (4) ---
   {
     category: 'billing',
     section: 'quota',
     title: 'Quota & Pre-Consume Rules',
     description:
-      'Configure base quota per unit, new-user quota, and pre-consume trust thresholds.',
+      'Configure base quota per unit and pre-consume trust thresholds.',
     fields: [
       {
         optionKey: 'QuotaPerUnit',
         label: 'Quota Per USD Unit',
         kind: 'number',
         defaultValue: '500000',
-      },
-      {
-        optionKey: 'QuotaForNewUser',
-        label: 'Initial Quota For New Users',
-        kind: 'number',
-        defaultValue: '0',
       },
       {
         optionKey: 'quota_setting.trust_quota_usd',
@@ -358,49 +334,6 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
         kind: 'json',
         defaultValue:
           '{"veo-3.1":1.5,"veo-3.1-fast-generate":2.333333,"veo-3.1-generate":1.5}',
-      },
-    ],
-  },
-  {
-    category: 'billing',
-    section: 'group-pricing',
-    title: 'Group Ratios & Auto Groups',
-    description:
-      'Manage GroupRatio, GroupGroupRatio, and ordered AutoGroups failover.',
-    fields: [
-      {
-        optionKey: 'group_ratio_setting.group_ratio',
-        label: 'Group Ratio JSON',
-        kind: 'json',
-        defaultValue: '{"default":1,"vip":1}',
-      },
-      {
-        optionKey: 'AutoGroups',
-        label: 'Auto Groups Cascade JSON',
-        kind: 'json',
-        defaultValue: '[]',
-      },
-    ],
-  },
-  {
-    category: 'billing',
-    section: 'payment',
-    title: 'Payment Gateways & Top-Up Options',
-    description:
-      'Configure Stripe, EPay, Creem, Waffo Pancake, and preset amounts.',
-    fields: [
-      {
-        optionKey: 'payment_setting.amount_options',
-        label: 'Top-Up Amount Options JSON',
-        kind: 'json',
-        defaultValue: '[10,20,50,100]',
-      },
-      {
-        optionKey: 'payment_setting.epay_sign_type',
-        label: 'EPay Signature Type',
-        kind: 'select',
-        defaultValue: 'MD5',
-        options: ['MD5', 'RSA'],
       },
     ],
   },
@@ -737,7 +670,7 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     category: 'content',
     section: 'announcements',
     title: 'Console Announcements',
-    description: 'Publish announcements displayed in /dashboard/overview.',
+    description: 'Publish announcements displayed in /overview.',
     fields: [
       {
         optionKey: 'console_setting.announcements',
@@ -919,7 +852,7 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
       },
       {
         optionKey: 'EmailDomainRestrictionEnabled',
-        label: 'Restrict Registration Email Domains',
+        label: 'Restrict Account Email Domains',
         kind: 'boolean',
         defaultValue: 'false',
       },

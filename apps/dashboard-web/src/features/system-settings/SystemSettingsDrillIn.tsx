@@ -87,7 +87,7 @@ export function SystemSettingsCategoryDirectory() {
                     data-testid={`settings-link-${sec.category}-${sec.section}`}
                     className="rounded border border-line px-2 py-0.5 text-xs text-ink hover:border-accent hover:text-accent"
                   >
-                    {sec.section}
+                    {t(sec.title)}
                   </Link>
                 ))}
               </div>
@@ -163,7 +163,7 @@ export function SystemSettingsDrillInPage() {
       const count = await form.submitDirtyDiff();
       toast.success(
         count > 0
-          ? `${t('Saved')} ${count} ${t('modified setting(s)')}`
+          ? t('Saved {{count}} modified setting(s)', {count})
           : t('No changes to save'),
       );
     } catch (err) {
@@ -195,6 +195,9 @@ export function SystemSettingsDrillInPage() {
   const siblingSections = SYSTEM_SETTINGS_SECTIONS.filter(
     (s) => s.category === activeSpec.category,
   );
+  const category = SETTINGS_CATEGORIES.find(
+    (c) => c.id === activeSpec.category,
+  );
 
   return (
     <div
@@ -214,14 +217,16 @@ export function SystemSettingsDrillInPage() {
             {t(activeSpec.title)}
           </Heading>
           <Text size="small" className="text-ink-muted">
-            {activeSpec.category} / {activeSpec.section} —{' '}
+            {category && `${t(category.title)} · `}
             {t(activeSpec.description)}
           </Text>
         </div>
         {form.isDirty && (
           <span data-testid="dirty-fields-badge">
             <Badge variant="attention">
-              {form.dirtyEntries.length} {t('unsaved change(s)')}
+              {t('{{count}} unsaved change(s)', {
+                count: form.dirtyEntries.length,
+              })}
             </Badge>
           </span>
         )}
@@ -272,7 +277,7 @@ export function SystemSettingsDrillInPage() {
               )
             }
           >
-            {sec.section}
+            {t(sec.title)}
           </Button>
         ))}
       </div>
@@ -306,7 +311,7 @@ export function SystemSettingsDrillInPage() {
                   <Switch.Control>
                     <Switch.Thumb />
                   </Switch.Control>
-                  <Switch.HiddenInput aria-label={field.label} />
+                  <Switch.HiddenInput aria-label={t(field.label)} />
                 </Switch>
               </div>
             );
@@ -317,7 +322,7 @@ export function SystemSettingsDrillInPage() {
               <FormControl key={field.optionKey}>
                 <FormControl.Label>{t(field.label)}</FormControl.Label>
                 <NativeSelect
-                  aria-label={field.label}
+                  aria-label={t(field.label)}
                   value={val}
                   onChange={(e) =>
                     form.setFieldValue(field.optionKey, e.target.value)
@@ -325,7 +330,7 @@ export function SystemSettingsDrillInPage() {
                 >
                   {(field.options ?? []).map((opt) => (
                     <NativeSelect.Option key={opt} value={opt}>
-                      {opt || '(inherit)'}
+                      {t(opt || '(inherit)')}
                     </NativeSelect.Option>
                   ))}
                 </NativeSelect>
@@ -338,7 +343,7 @@ export function SystemSettingsDrillInPage() {
               <FormControl key={field.optionKey}>
                 <FormControl.Label>{t(field.label)}</FormControl.Label>
                 <Textarea
-                  aria-label={field.label}
+                  aria-label={t(field.label)}
                   rows={4}
                   value={val}
                   onChange={(e) =>
@@ -353,7 +358,7 @@ export function SystemSettingsDrillInPage() {
             <FormControl key={field.optionKey}>
               <FormControl.Label>{t(field.label)}</FormControl.Label>
               <TextInput
-                aria-label={field.label}
+                aria-label={t(field.label)}
                 type={field.kind === 'number' ? 'number' : 'text'}
                 value={val}
                 onChange={(e) =>

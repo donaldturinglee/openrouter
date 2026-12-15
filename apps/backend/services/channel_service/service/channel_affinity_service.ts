@@ -32,7 +32,6 @@ export interface ChannelAffinityRuleSpec {
   readonly key_path: string;
   readonly ttl_seconds?: number;
   readonly skip_retry_on_failure?: boolean;
-  readonly include_using_group?: boolean;
   readonly include_rule_name?: boolean;
   readonly pass_headers?: Readonly<Record<string, string>>;
 }
@@ -50,7 +49,6 @@ export interface AffinityCacheEntry {
   readonly rawExtractedValue: string;
   readonly ruleName: string;
   readonly modelName: string;
-  readonly usingGroup: string;
   readonly channelId: number;
   readonly createdAt: number;
   readonly updatedAt: number;
@@ -82,7 +80,6 @@ export interface AffinityUsageCacheStats {
 export interface AffinityRequestInspectionInput {
   readonly modelName: string;
   readonly requestPath: string;
-  readonly usingGroup: string;
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly parsedBody?: unknown;
   readonly contextInts?: Readonly<Record<string, number | undefined>>;
@@ -143,7 +140,6 @@ export const BUILTIN_CHANNEL_AFFINITY_RULES: readonly ChannelAffinityRuleSpec[] 
       key_source: 'gjson',
       key_path: 'prompt_cache_key',
       skip_retry_on_failure: true,
-      include_using_group: true,
       include_rule_name: true,
     },
     {
@@ -154,7 +150,6 @@ export const BUILTIN_CHANNEL_AFFINITY_RULES: readonly ChannelAffinityRuleSpec[] 
       key_source: 'gjson',
       key_path: 'metadata.user_id',
       skip_retry_on_failure: true,
-      include_using_group: true,
       include_rule_name: true,
     },
   ];
@@ -367,7 +362,6 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
             ? {ttl_seconds: Math.trunc(item.ttl_seconds)}
             : {}),
           skip_retry_on_failure: Boolean(item.skip_retry_on_failure),
-          include_using_group: item.include_using_group !== false,
           include_rule_name: item.include_rule_name !== false,
           ...(Object.keys(passHeaders).length > 0
             ? {pass_headers: passHeaders}
@@ -533,9 +527,6 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
       if (rule.spec.include_rule_name !== false) {
         keyParts.push(`r:${rule.spec.name}`);
       }
-      if (rule.spec.include_using_group !== false) {
-        keyParts.push(`g:${input.usingGroup}`);
-      }
       keyParts.push(
         `v:${crypto.createHash('sha256').update(extractedValue, 'utf8').digest('hex').slice(0, 32)}`,
       );
@@ -580,7 +571,6 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
         cache_key: cacheKey,
         rule_name: rule.spec.name,
         model: input.modelName,
-        group: input.usingGroup,
       };
       const passHeaders: Record<string, string> = {};
       if (rule.spec.pass_headers) {
@@ -626,10 +616,7 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
   }
 
   /** `ChannelAffinityResolver.getPreferredChannel` (`channel_select_service.ts:417`). */
-  getPreferredChannel(_params: {
-    modelName: string;
-    usingGroup: string;
-  }): number | undefined {
+  getPreferredChannel(_params: {modelName: string}): number | undefined {
     const active = this.als.getStore();
     if (!active || !active.matched || active.effectiveMode === 'off') {
       return undefined;
@@ -642,7 +629,7 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
    * Sets `affinityRetryOffset = 1` so if the preferred channel fails on attempt 0,
    * retry attempt 1 still evaluates `priorityRetry = max(1 - 1, 0) = 0` (highest priority tier 0)!
    */
-  onPreferredChannelUsed(_params: {selectedGroup: string; channelId: number}): {
+  onPreferredChannelUsed(_params: {channelId: number}): {
     affinityRetryOffset?: number;
   } {
     const active = this.als.getStore();
@@ -660,7 +647,6 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
     session: ActiveAffinitySessionContext | undefined;
     succeededChannelId: number;
     modelName: string;
-    usingGroup: string;
     promptCacheTokens?: number;
   }): Promise<void> {
     const {session} = params;
@@ -725,7 +711,6 @@ export class ChannelAffinityService implements ChannelAffinityResolver {
       rawExtractedValue: session.extractedValue,
       ruleName: session.ruleName,
       modelName: params.modelName,
-      usingGroup: params.usingGroup,
       channelId: params.succeededChannelId,
       createdAt: existing?.createdAt ?? nowSec,
       updatedAt: nowSec,

@@ -28,7 +28,7 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
     vi.restoreAllMocks();
   });
 
-  it('renders /pricing publicly, filters by search/vendor/endpoint, updates prices on group selection & currency switch, and copies model names', async () => {
+  it('renders /pricing publicly, filters by search/vendor/endpoint, updates prices on currency switch, and copies model names', async () => {
     api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
       const url = config.url ?? '';
       if (url === '/api/pricing') {
@@ -50,7 +50,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                 model_price: 0,
                 owner_by: 'OpenAI',
                 completion_ratio: 4, // $10.00 / 1M output
-                enable_groups: ['default', 'vip'],
                 supported_endpoint_types: ['openai', 'openai-response'],
               },
               {
@@ -63,7 +62,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                 model_price: 0.04, // $0.04 per call
                 owner_by: 'OpenAI',
                 completion_ratio: 1,
-                enable_groups: ['default', 'vip'],
                 supported_endpoint_types: ['image-generation'],
               },
               {
@@ -76,7 +74,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                 model_price: 0,
                 owner_by: 'Anthropic',
                 completion_ratio: 5,
-                enable_groups: ['default', 'vip'],
                 supported_endpoint_types: ['anthropic', 'openai'],
                 billing_mode: 'tiered_expr',
                 billing_expr: 'tier("base", p * 3 + c * 15)',
@@ -86,11 +83,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
               {id: -1012, name: 'OpenAI'},
               {id: -1002, name: 'Anthropic'},
             ],
-            group_ratio: {default: 1, vip: 0.5},
-            usable_group: {
-              default: 'Default Group',
-              vip: 'VIP Half-Price Group',
-            },
             supported_endpoint: {
               openai: {path: '/v1/chat/completions', method: 'POST'},
               'openai-response': {path: '/v1/responses', method: 'POST'},
@@ -100,7 +92,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                 method: 'POST',
               },
             },
-            auto_groups: [],
           },
         };
       }
@@ -118,7 +109,7 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
     });
     render(<RouterProvider router={router} />);
 
-    // Verify all 3 models render on default 1x group
+    // Verify all 3 models render at base rates
     expect(
       await screen.findByTestId('pricing-card-gpt-4o'),
     ).toBeInTheDocument();
@@ -137,18 +128,12 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
       '$0.04',
     );
 
-    // Switch group selector to `vip` (0.5x) -> prices halve immediately!
-    const groupSelect = screen.getByLabelText('Select billing group');
-    fireEvent.change(groupSelect, {target: {value: 'vip'}});
-
-    await waitFor(() => {
-      expect(screen.getByTestId('price-input-gpt-4o').textContent).toContain(
-        '$1.25',
-      );
-      expect(
-        screen.getByTestId('price-per-call-dall-e-3').textContent,
-      ).toContain('$0.02');
-    });
+    expect(
+      screen.queryByLabelText('Select billing group'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('effective-group-badge'),
+    ).not.toBeInTheDocument();
 
     // Verify CNY & TOKENS currency display modes via shared formatters
     useSystemConfigStore.getState().applyStatusPayload({
@@ -156,9 +141,9 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
       usd_exchange_rate: 7.2,
     });
     await waitFor(() => {
-      // $1.25 * 7.2 = ¥9.00
+      // $2.50 * 7.2 = ¥18.00
       expect(screen.getByTestId('price-input-gpt-4o').textContent).toContain(
-        '9.00',
+        '18.00',
       );
     });
 
@@ -166,9 +151,9 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
       quota_display_type: 'TOKENS',
     });
     await waitFor(() => {
-      // $1.25 * 500,000 = 625,000 quota
+      // $2.50 * 500,000 = 1,250,000 quota
       expect(screen.getByTestId('price-input-gpt-4o').textContent).toContain(
-        '625,000',
+        '1,250,000',
       );
     });
 
@@ -195,7 +180,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
         username: 'rootadmin',
         role: 100,
         status: 1,
-        group: 'default',
       },
       accessToken: 'root-jwt-phase4',
       accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
@@ -224,7 +208,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
               {key: 'ExposeRatioEnabled', value: 'false'},
               {key: 'grok.violation_deduction_enabled', value: 'true'},
               {key: 'grok.violation_deduction_amount', value: '0.05'},
-              {key: 'GroupRatio', value: '{"default":1,"vip":0.8}'},
               {key: 'tool_price_setting.prices', value: '{}'},
             ],
           },

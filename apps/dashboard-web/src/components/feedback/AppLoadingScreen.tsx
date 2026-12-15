@@ -13,13 +13,13 @@ function resolveLoadingVariant(pathname: string): LoadingVariant {
   }
   if (
     pathname.startsWith('/signin') ||
-    pathname.startsWith('/sign-up') ||
     pathname.startsWith('/forgot-password') ||
     pathname.startsWith('/setup')
   ) {
     return 'auth';
   }
   if (
+    pathname.startsWith('/overview') ||
     pathname.startsWith('/dashboard') ||
     pathname.startsWith('/keys') ||
     pathname.startsWith('/channels') ||

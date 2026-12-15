@@ -1,6 +1,5 @@
 import {LocalLanguageRegular} from '@gamecrafters/base-ui-icons';
 import {ActionList, ActionMenu, IconButton} from '@gamecrafters/base-ui/react';
-import {useEffect} from 'react';
 
 import {INTERFACE_LANGUAGE_OPTIONS} from '@/i18n/locales';
 import {useAuthStore} from '@/stores/auth';
@@ -9,14 +8,8 @@ import {api} from '@/utilities/http';
 
 /** Interface language switcher (`zh-CN`, `en-US`). */
 export function LanguageSwitcher() {
-  const {language, intlLocale, setLanguage, t} = useTranslation();
+  const {language, setLanguage, t} = useTranslation();
   const signedInUser = useAuthStore((state) => state.user);
-
-  useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = intlLocale;
-    }
-  }, [intlLocale]);
 
   const handleSelectLanguage = (code: string) => {
     setLanguage(code);

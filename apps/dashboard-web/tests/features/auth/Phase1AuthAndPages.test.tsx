@@ -122,7 +122,7 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     };
 
     try {
-      const response = await api.get('/api/user/aff');
+      const response = await api.get('/api/user/self');
       expect(response.data).toEqual({success: true, data: {ok: true}});
       expect(adapterAttempts).toBe(2);
       expect(refreshNetworkCalls).toBe(2);
@@ -131,7 +131,7 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     }
   });
 
-  it('guards protected routes, supports /register & /reset aliases, and renders Sign-In, Security sessions, and Admin Users', async () => {
+  it('guards protected routes, rejects retired registration routes, and renders Sign-In, Security sessions, and Admin Users', async () => {
     setRefreshExecutorForTests(async () => ({
       status: 401,
       body: {success: false, code: 'AUTH_UNAUTHORIZED'},
@@ -173,7 +173,6 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
               role: 100,
               status: 1,
               email: 'root@openrouter.test',
-              group: 'default',
               quota: 100_000_000,
               used_quota: 0,
               request_count: 5,
@@ -198,7 +197,6 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
                   role: 1,
                   status: 1,
                   email: 'dev1@openrouter.test',
-                  group: 'default',
                   quota: 500_000,
                   used_quota: 0,
                   request_count: 0,
@@ -229,18 +227,14 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     expect(anonRouter.state.location.search).toContain('redirect=%2Fprofile');
     unmountAnon();
 
-    // 2. /register alias redirects to /sign-up
-    const aliasRouter = createMemoryRouter(buildRoutes(), {
-      initialEntries: ['/register'],
-    });
-    const {unmount: unmountAlias} = render(
-      <RouterProvider router={aliasRouter} />,
-    );
-    expect(
-      await screen.findByRole('heading', {name: /Create account/i}),
-    ).toBeInTheDocument();
-    expect(aliasRouter.state.location.pathname).toBe('/sign-up');
-    unmountAlias();
+    for (const path of ['/sign-up', '/register']) {
+      const router = createMemoryRouter(buildRoutes(), {
+        initialEntries: [path],
+      });
+      const view = render(<RouterProvider router={router} />);
+      expect(await screen.findByTestId('not-found')).toBeInTheDocument();
+      view.unmount();
+    }
 
     // 3. Authenticated common user visiting /users is redirected to /403
     applyAuthBundle(
@@ -302,7 +296,13 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     const {unmount: unmountUsers} = render(
       <RouterProvider router={usersRouter} />,
     );
-    expect(await screen.findByText('developer1')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('columnheader', {name: 'Email'}),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('cell', {name: 'developer1'})).toBeInTheDocument();
+    expect(
+      screen.getByRole('cell', {name: 'dev1@openrouter.test'}),
+    ).toBeInTheDocument();
     unmountUsers();
   });
 
@@ -317,7 +317,6 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     useSystemConfigStore.getState().applyStatusPayload({
       github_oauth: true,
       passkey_login: true,
-      register_enabled: true,
       password_login_enabled: true,
     });
 

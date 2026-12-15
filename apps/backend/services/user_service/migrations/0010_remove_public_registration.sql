@@ -1,0 +1,1 @@
+ALTER TABLE "custom_oauth_providers" DROP COLUMN "auto_register";

@@ -19,8 +19,8 @@ import {
   ChannelType,
   channels,
 } from '../../channel_service/domain/channel.js';
-import {midjourneys} from '../../plugin_service/domain/midjourney.js';
-import {TASK_STATUS, tasks} from '../../plugin_service/domain/task.js';
+import {midjourneys} from '../../task_service/domain/midjourney.js';
+import {TASK_STATUS, tasks} from '../../task_service/domain/task.js';
 import {logs} from '../../relay_service/domain/log.js';
 import {userAccessTokens} from '../../user_service/domain/access_token_rbac.js';
 import {authFlows} from '../../user_service/domain/auth_flow.js';
@@ -683,95 +683,20 @@ export class SystemTaskScheduler {
 // ============================================================================
 
 /**
- * Event-driven `PluginScheduler`:
- * - Scans on the 1-minute plugin credential refresh tick and whenever a channel is auto-disabled.
- * - 4-slot semaphore, 1m cooldown after disable, 15m backoff after failure.
- */
-export class PluginScheduler {
-  private activeSlots = 0;
-  private readonly maxSlots = 4;
-  private readonly disabledAtByChannel = new Map<number, number>();
-  private readonly backoffUntilByChannel = new Map<number, number>();
-  private readonly nowSeconds: () => number;
-
-  constructor(
-    private readonly deps: {
-      db: DatabaseClient;
-      executeChannelScheduledHook?: (channelId: number) => Promise<void>;
-      nowSeconds?: () => number;
-    },
-  ) {
-    this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
-  }
-
-  notifyChannelAutoDisabled(channelId: number): void {
-    this.disabledAtByChannel.set(channelId, this.nowSeconds());
-    void this.scan();
-  }
-
-  async scan(): Promise<number> {
-    if (!this.deps.executeChannelScheduledHook) {
-      return 0;
-    }
-    const nowSec = this.nowSeconds();
-    const pluginChannels = await this.deps.db
-      .select()
-      .from(channels)
-      .where(eq(channels.type, ChannelType.TaskPlugin));
-
-    let triggered = 0;
-    for (const ch of pluginChannels) {
-      if (this.activeSlots >= this.maxSlots) {
-        break;
-      }
-      const disabledAt = this.disabledAtByChannel.get(ch.id);
-      if (disabledAt !== undefined && nowSec - disabledAt < 60) {
-        continue;
-      }
-      const backoffUntil = this.backoffUntilByChannel.get(ch.id) ?? 0;
-      if (nowSec < backoffUntil) {
-        continue;
-      }
-
-      this.activeSlots += 1;
-      try {
-        await this.deps.executeChannelScheduledHook(ch.id);
-        this.backoffUntilByChannel.delete(ch.id);
-        triggered += 1;
-      } catch {
-        this.backoffUntilByChannel.set(ch.id, nowSec + 15 * 60);
-      } finally {
-        this.activeSlots = Math.max(0, this.activeSlots - 1);
-      }
-    }
-    return triggered;
-  }
-}
-
-/**
  * Coordinates background maintenance workers:
  * - Codex OAuth credential auto-refresh (`10m`, `24h` window, single-key channels)
- * - Plugin credential refresh (`1m`, `max(10m, 3*SYNC_FREQUENCY)` scan window) + `pluginScheduler`
  * - Authentication artifact cleanup (`1h` cleanup of expired sessions/flows/PATs + `5000/h` session spike alert)
  */
 export class BackgroundWorkersManager {
-  readonly pluginScheduler: PluginScheduler;
   private codexTimer: ReturnType<typeof setInterval> | null = null;
-  private pluginCredTimer: ReturnType<typeof setInterval> | null = null;
   private authCleanupTimer: ReturnType<typeof setInterval> | null = null;
   private readonly nowSeconds: () => number;
 
   constructor(
     private readonly deps: {
       db: DatabaseClient;
-      syncFrequencySeconds: number;
       sessionHourlyAlertThreshold?: number;
       refreshCodexSingleKeyChannel?: (channelId: number) => Promise<void>;
-      refreshPluginChannelCredentials?: (
-        channelId: number,
-        scanWindowSeconds: number,
-      ) => Promise<void>;
-      executeChannelScheduledHook?: (channelId: number) => Promise<void>;
       onSecuritySpikeAlert?: (info: {
         sessionsIssuedLastHour: number;
         threshold: number;
@@ -780,13 +705,6 @@ export class BackgroundWorkersManager {
     },
   ) {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
-    this.pluginScheduler = new PluginScheduler({
-      db: deps.db,
-      ...(deps.executeChannelScheduledHook
-        ? {executeChannelScheduledHook: deps.executeChannelScheduledHook}
-        : {}),
-      nowSeconds: this.nowSeconds,
-    });
   }
 
   async runCodexOauthRefreshTick(): Promise<number> {
@@ -818,32 +736,6 @@ export class BackgroundWorkersManager {
       }
     }
     return refreshed;
-  }
-
-  async runPluginCredentialRefreshTick(): Promise<{
-    refreshed: number;
-    scheduledScanned: number;
-  }> {
-    const scanWindowSeconds = Math.max(
-      10 * 60,
-      3 * this.deps.syncFrequencySeconds,
-    );
-    const rows = await this.deps.db
-      .select({id: channels.id})
-      .from(channels)
-      .where(eq(channels.type, ChannelType.TaskPlugin));
-
-    let refreshed = 0;
-    if (this.deps.refreshPluginChannelCredentials) {
-      for (const r of rows) {
-        await this.deps
-          .refreshPluginChannelCredentials(r.id, scanWindowSeconds)
-          .catch(() => undefined);
-        refreshed += 1;
-      }
-    }
-    const scheduledScanned = await this.pluginScheduler.scan();
-    return {refreshed, scheduledScanned};
   }
 
   async runAuthArtifactCleanupTick(): Promise<{
@@ -910,11 +802,6 @@ export class BackgroundWorkersManager {
     );
     this.codexTimer.unref?.();
 
-    this.pluginCredTimer = setInterval(() => {
-      void this.runPluginCredentialRefreshTick().catch(() => undefined);
-    }, 60 * 1000);
-    this.pluginCredTimer.unref?.();
-
     this.authCleanupTimer = setInterval(() => {
       void this.runAuthArtifactCleanupTick().catch(() => undefined);
     }, 3600 * 1000);
@@ -923,10 +810,8 @@ export class BackgroundWorkersManager {
 
   stopWorkers(): void {
     if (this.codexTimer) clearInterval(this.codexTimer);
-    if (this.pluginCredTimer) clearInterval(this.pluginCredTimer);
     if (this.authCleanupTimer) clearInterval(this.authCleanupTimer);
     this.codexTimer = null;
-    this.pluginCredTimer = null;
     this.authCleanupTimer = null;
   }
 }

@@ -44,7 +44,6 @@ export interface ModelMetadataItem {
   sync_official: number;
   name_rule: number;
   bound_channels: Array<{name: string; type: number}>;
-  enable_groups: string[];
   matched_models: string[];
   matched_count: number;
   has_metadata: boolean;
@@ -955,7 +954,7 @@ export function ModelsMetadataPage() {
                   <TextInput
                     value={prefillName}
                     onChange={(e) => setPrefillName(e.target.value)}
-                    placeholder="Multimodal Tags"
+                    placeholder={t('Multimodal Tags')}
                     block
                   />
                 </FormControl>
@@ -970,12 +969,14 @@ export function ModelsMetadataPage() {
                     }
                     block
                   >
-                    <NativeSelect.Option value="tag">tag</NativeSelect.Option>
+                    <NativeSelect.Option value="tag">
+                      {t('tag')}
+                    </NativeSelect.Option>
                     <NativeSelect.Option value="model">
-                      model
+                      {t('model')}
                     </NativeSelect.Option>
                     <NativeSelect.Option value="endpoint">
-                      endpoint
+                      {t('endpoint')}
                     </NativeSelect.Option>
                   </NativeSelect>
                 </FormControl>

@@ -13,11 +13,7 @@ import {
 import {listEnabledAbilitiesWithChannels} from '../../channel_service/repository/ability_repository.js';
 import {listAllActiveModelsMeta} from '../../channel_service/repository/model_meta_repository.js';
 import {listAllActiveVendors} from '../../channel_service/repository/vendor_repository.js';
-import {
-  getGroupRatioMap,
-  getUserAutoGroups,
-  getUserUsableGroups,
-} from '../../channel_service/service/channel_select_service.js';
+import {TASK_DRIVERS} from '../../task_service/service/task_drivers.js';
 import {options} from '../../system_service/domain/option.js';
 import {
   BUILTIN_BILLING_EXPR,
@@ -37,7 +33,7 @@ import {
   CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
   OPENAI_CACHE_CREATION_12H_MULTIPLIER,
 } from '../domain/quota_math.js';
-import {getGroupGroupRatio, getQuotaPerUnit} from './pricing_engine.js';
+import {getQuotaPerUnit} from './pricing_engine.js';
 import {
   compileTieredExpr,
   convertExprCostToQuotaChecked,
@@ -187,7 +183,6 @@ export interface PricingItemDto {
   readonly image_ratio?: number;
   readonly audio_ratio?: number;
   readonly audio_completion_ratio?: number;
-  readonly enable_groups: string[];
   readonly supported_endpoint_types: string[];
   readonly billing_mode?: string;
   readonly billing_expr?: string;
@@ -199,10 +194,7 @@ export interface PricingCatalogResponse {
   readonly success: true;
   readonly data: PricingItemDto[];
   readonly vendors: PricingVendorDto[];
-  readonly group_ratio: Record<string, number>;
-  readonly usable_group: Record<string, string>;
   readonly supported_endpoint: Record<string, EndpointInfo>;
-  readonly auto_groups: string[];
   readonly pricing_version: string;
 }
 
@@ -253,8 +245,8 @@ export interface ModelPricingSnapshot {
 /** Issue entry returned by `GET /api/option/model_pricing/issues`. */
 export interface ModelPricingIssue {
   readonly model_name: string;
-  readonly plugin_key: string;
-  readonly plugin_name: string;
+  readonly driver_key: string;
+  readonly driver_name: string;
   readonly reason: 'unconfigured' | 'incompatible' | 'stale';
 }
 
@@ -275,8 +267,7 @@ export interface ModelPricingSimulationResult {
   readonly fixed_price?: number;
   readonly image_count?: number;
   readonly request_rules: RequestRuleTrace[];
-  readonly quota_before_group: number;
-  readonly quota_after_group: number;
+  readonly quota: number;
 }
 
 /** Sentinel error thrown when `expected_version` does not match current SHA-256 version (`409 Conflict`). */
@@ -299,7 +290,7 @@ export const MODEL_PRICING_OPTION_KEYS = [
   'ModelRatio',
   'billing_setting.billing_expr',
   'billing_setting.billing_mode',
-  'billing_setting.plugin_billing_expr',
+  'billing_setting.task_billing_expr',
 ] as const;
 
 const PRICING_CACHE_TTL_MS = 60_000;
@@ -463,21 +454,21 @@ function buildDefaultPricingMaps(): Record<string, Record<string, unknown>> {
   return result;
 }
 
-function splitPluginBillingExprKey(rawKey: string): {
-  plugin: string;
+function splitTaskBillingExprKey(rawKey: string): {
+  driver: string;
   model: string;
   ok: boolean;
 } {
   const idx = rawKey.indexOf('::');
   if (idx <= 0) {
-    return {plugin: '', model: '', ok: false};
+    return {driver: '', model: '', ok: false};
   }
-  const plugin = rawKey.slice(0, idx).trim();
+  const driver = rawKey.slice(0, idx).trim();
   const model = rawKey.slice(idx + 2).trim();
-  if (!plugin || !model || !/^[a-z0-9][a-z0-9._-]*$/i.test(plugin)) {
-    return {plugin: '', model: '', ok: false};
+  if (!driver || !model || !/^[a-z0-9][a-z0-9._-]*$/i.test(driver)) {
+    return {driver: '', model: '', ok: false};
   }
-  return {plugin, model, ok: true};
+  return {driver, model, ok: true};
 }
 
 function extractModelPricingValues(
@@ -486,12 +477,12 @@ function extractModelPricingValues(
 ): PricingValues {
   const out: PricingValues = {};
   for (const key of MODEL_PRICING_OPTION_KEYS) {
-    if (key === 'billing_setting.plugin_billing_expr') {
+    if (key === 'billing_setting.task_billing_expr') {
       const variants: Record<string, unknown> = {};
       for (const [variantKey, expr] of Object.entries(values[key] ?? {})) {
-        const split = splitPluginBillingExprKey(variantKey);
+        const split = splitTaskBillingExprKey(variantKey);
         if (split.ok && split.model === modelName) {
-          variants[split.plugin] = expr;
+          variants[split.driver] = expr;
         }
       }
       if (Object.keys(variants).length > 0) {
@@ -514,9 +505,9 @@ function replaceModelPricingInMaps(
 ): void {
   for (const key of MODEL_PRICING_OPTION_KEYS) {
     const mapForKey = values[key] ?? (values[key] = {});
-    if (key === 'billing_setting.plugin_billing_expr') {
+    if (key === 'billing_setting.task_billing_expr') {
       for (const variantKey of Object.keys(mapForKey)) {
-        const split = splitPluginBillingExprKey(variantKey);
+        const split = splitTaskBillingExprKey(variantKey);
         if (split.ok && split.model === modelName) {
           delete mapForKey[variantKey];
         }
@@ -527,10 +518,10 @@ function replaceModelPricingInMaps(
         typeof variants === 'object' &&
         !Array.isArray(variants)
       ) {
-        for (const [pluginKey, expr] of Object.entries(
+        for (const [driverKey, expr] of Object.entries(
           variants as Record<string, unknown>,
         )) {
-          mapForKey[`${pluginKey}::${modelName}`] = expr;
+          mapForKey[`${driverKey}::${modelName}`] = expr;
         }
       }
       continue;
@@ -577,7 +568,7 @@ const TASK_ONLY_CHANNEL_TYPES = new Set<number>([
 ]);
 
 function isAsyncTaskOrVideoModelName(modelName: string): {
-  isTaskPlugin: boolean;
+  isAsyncTask: boolean;
   isVideo: boolean;
 } {
   const lower = modelName.toLowerCase();
@@ -586,7 +577,7 @@ function isAsyncTaskOrVideoModelName(modelName: string): {
     lower.startsWith('veo-') ||
     lower.includes('video')
   ) {
-    return {isTaskPlugin: false, isVideo: true};
+    return {isAsyncTask: false, isVideo: true};
   }
   if (
     lower.startsWith('mj_') ||
@@ -596,9 +587,9 @@ function isAsyncTaskOrVideoModelName(modelName: string): {
     lower.startsWith('jimeng') ||
     lower.startsWith('vidu')
   ) {
-    return {isTaskPlugin: true, isVideo: false};
+    return {isAsyncTask: true, isVideo: false};
   }
-  return {isTaskPlugin: false, isVideo: false};
+  return {isAsyncTask: false, isVideo: false};
 }
 
 function legacyDallePricingRules(
@@ -899,16 +890,8 @@ export class PricingCatalogService {
       });
     }
 
-    const modelGroupsMap = new Map<string, Set<string>>();
     const modelEndpointsMap = new Map<string, string[]>();
     for (const ability of enabledAbilities) {
-      let groupSet = modelGroupsMap.get(ability.model);
-      if (!groupSet) {
-        groupSet = new Set<string>();
-        modelGroupsMap.set(ability.model, groupSet);
-      }
-      groupSet.add(ability.group);
-
       const endpoints = modelEndpointsMap.get(ability.model) ?? [];
       for (const ep of inferEndpointTypesForChannel(
         ability.channelType,
@@ -987,7 +970,7 @@ export class PricingCatalogService {
     const maps = this.getEffectiveModelMaps();
 
     const items: PricingItemDto[] = [];
-    for (const [modelName, groupSet] of modelGroupsMap.entries()) {
+    for (const modelName of modelEndpointsMap.keys()) {
       const meta = effectiveMetaByModel.get(modelName);
       if (meta && meta.status !== 1) {
         continue;
@@ -1073,7 +1056,6 @@ export class PricingCatalogService {
         ...(audioCompletionRatio !== undefined
           ? {audio_completion_ratio: audioCompletionRatio}
           : {}),
-        enable_groups: Array.from(groupSet),
         supported_endpoint_types: modelEndpointsMap.get(modelName) ?? [],
         ...(mode === 'tiered_expr' && expr && expr.trim() !== ''
           ? {billing_mode: mode, billing_expr: expr}
@@ -1101,53 +1083,13 @@ export class PricingCatalogService {
     };
   }
 
-  /**
-   * Builds the per-caller `GET /api/pricing` response (`controller/pricing.go:GetPricing`),
-   * filtering models and group ratios by `getUserUsableGroups` and applying `GroupGroupRatio`.
-   */
-  async getPricingResponse(userGroup: string): Promise<PricingCatalogResponse> {
-    const {optionCenter} = this.deps;
+  async getPricingResponse(): Promise<PricingCatalogResponse> {
     const cached = await this.ensurePricingCache();
-    const usableGroup = getUserUsableGroups(optionCenter, userGroup);
-
-    const filteredData: PricingItemDto[] = [];
-    if (Object.keys(usableGroup).length > 0) {
-      for (const item of cached.items) {
-        const groups = item.enable_groups.filter(
-          (g) =>
-            Object.prototype.hasOwnProperty.call(usableGroup, g) || g === 'all',
-        );
-        if (groups.length > 0) {
-          filteredData.push({
-            ...item,
-            enable_groups: groups,
-          });
-        }
-      }
-    }
-
-    const rawGroupRatios = getGroupRatioMap(optionCenter);
-    const groupRatio: Record<string, number> = {};
-    for (const [group, ratio] of Object.entries(rawGroupRatios)) {
-      if (!Object.prototype.hasOwnProperty.call(usableGroup, group)) {
-        continue;
-      }
-      if (userGroup !== '') {
-        const special = getGroupGroupRatio(optionCenter, userGroup, group);
-        groupRatio[group] = special.found ? special.ratio : ratio;
-      } else {
-        groupRatio[group] = ratio;
-      }
-    }
-
     return {
       success: true,
-      data: filteredData,
+      data: cached.items,
       vendors: cached.vendors,
-      group_ratio: groupRatio,
-      usable_group: usableGroup,
       supported_endpoint: {...cached.supportedEndpoints},
-      auto_groups: getUserAutoGroups(optionCenter, userGroup),
       pricing_version: 'a42d372ccf0b5dd13ecf71203521f9d2',
     };
   }
@@ -1426,18 +1368,21 @@ export class PricingCatalogService {
       if (!allowedKeys.has(key)) {
         throw new Error(`unsupported pricing field: ${key}`);
       }
-      if (key === 'billing_setting.plugin_billing_expr') {
+      if (key === 'billing_setting.task_billing_expr') {
         if (!value || typeof value !== 'object' || Array.isArray(value)) {
           throw new Error(
-            'plugin billing expressions must be a plugin-to-expression object',
+            'task billing expressions must map task drivers to expressions',
           );
         }
-        for (const [pluginKey, expr] of Object.entries(
+        for (const [driverKey, expr] of Object.entries(
           value as Record<string, unknown>,
         )) {
+          if (!TASK_DRIVERS.has(driverKey)) {
+            throw new Error(`Unknown task driver ${driverKey}`);
+          }
           if (typeof expr !== 'string' || expr.trim() === '') {
             throw new Error(
-              `model ${modelName}: plugin ${pluginKey}: billing expression is required`,
+              `model ${modelName}: driver ${driverKey}: billing expression is required`,
             );
           }
           compileTieredExpr(expr);
@@ -1502,8 +1447,8 @@ export class PricingCatalogService {
       const nameSet = new Set<string>();
       for (const [key, mapForKey] of Object.entries(values)) {
         for (const rawName of Object.keys(mapForKey)) {
-          if (key === 'billing_setting.plugin_billing_expr') {
-            const split = splitPluginBillingExprKey(rawName);
+          if (key === 'billing_setting.task_billing_expr') {
+            const split = splitTaskBillingExprKey(rawName);
             if (split.ok) {
               nameSet.add(split.model);
             }
@@ -1588,20 +1533,20 @@ export class PricingCatalogService {
     };
   }
 
-  /** Returns `GET /api/option/model_pricing/issues` (`stale` saved plugin overrides before Phase 8 plugin runtime). */
+  /** Returns `GET /api/option/model_pricing/issues` (saved overrides for unknown task drivers). */
   async getModelPricingIssues(): Promise<ModelPricingIssue[]> {
     const {values} = await this.readModelPricingMapsFromDb();
-    const pluginMap = values['billing_setting.plugin_billing_expr'] ?? {};
+    const driverMap = values['billing_setting.task_billing_expr'] ?? {};
     const issues: ModelPricingIssue[] = [];
-    for (const variantKey of Object.keys(pluginMap).sort()) {
-      const split = splitPluginBillingExprKey(variantKey);
-      if (!split.ok) {
+    for (const variantKey of Object.keys(driverMap).sort()) {
+      const split = splitTaskBillingExprKey(variantKey);
+      if (!split.ok || TASK_DRIVERS.has(split.driver)) {
         continue;
       }
       issues.push({
         model_name: split.model,
-        plugin_key: split.plugin,
-        plugin_name: split.plugin,
+        driver_key: split.driver,
+        driver_name: split.driver,
         reason: 'stale',
       });
     }
@@ -1693,27 +1638,27 @@ export class PricingCatalogService {
       };
     }
     if (
-      nameFlags.isTaskPlugin ||
+      nameFlags.isAsyncTask ||
       Object.prototype.hasOwnProperty.call(
         draft,
-        'billing_setting.plugin_billing_expr',
+        'billing_setting.task_billing_expr',
       ) ||
       Object.prototype.hasOwnProperty.call(
         previous,
-        'billing_setting.plugin_billing_expr',
+        'billing_setting.task_billing_expr',
       )
     ) {
       return {
         billing_details: details,
         differences: [...CONVERSION_DIFFERENCE_NOTICES],
         unsupported_reason:
-          'Async task plugin pricing uses u() expressions and must be configured per task plugin.',
+          'Configure u() pricing expressions separately for each task driver.',
       };
     }
 
     // Inspect enabled channel routing for unverifiable model_mapping, task channels, or OpenRouter Claude cost back-calculation.
     const routingRows = await this.deps.db.execute(
-      sql`SELECT c.type AS channel_type, c.model_mapping AS model_mapping, c.setting AS setting
+      sql`SELECT c.type AS channel_type, c.model_mapping AS model_mapping
           FROM abilities a
           INNER JOIN channels c ON c.id = a.channel_id
           WHERE a.enabled = true AND a.model = ${modelName}`,
@@ -1725,7 +1670,6 @@ export class PricingCatalogService {
     ) as Array<{
       channel_type: number;
       model_mapping: string | null;
-      setting: string | null;
     }>;
 
     const cacheWriteModeCheck = resolveCacheWriteMode(modelName, draft);
@@ -1735,28 +1679,8 @@ export class PricingCatalogService {
           billing_details: details,
           differences: [...CONVERSION_DIFFERENCE_NOTICES],
           unsupported_reason:
-            'Async task plugin pricing uses u() expressions and must be configured per task plugin.',
+            'Configure u() pricing expressions separately for each task driver.',
         };
-      }
-      if (route.setting && route.setting.trim() !== '') {
-        try {
-          const parsedSetting = JSON.parse(route.setting) as {
-            task_plugin_key?: unknown;
-          };
-          if (
-            typeof parsedSetting.task_plugin_key === 'string' &&
-            parsedSetting.task_plugin_key.trim() !== ''
-          ) {
-            return {
-              billing_details: details,
-              differences: [...CONVERSION_DIFFERENCE_NOTICES],
-              unsupported_reason:
-                'Models bound to a task plugin cannot be auto-converted from legacy token ratios.',
-            };
-          }
-        } catch {
-          // Ignore invalid JSON
-        }
       }
       if (route.model_mapping && route.model_mapping.trim() !== '') {
         try {
@@ -1961,7 +1885,6 @@ export class PricingCatalogService {
   simulateModelPricing(params: {
     expression: string;
     usage: RawUsageForAutoExclusion;
-    groupRatio?: number;
     nowMs?: number;
     requestContext?: TieredRequestContext;
   }): ModelPricingSimulationResult {
@@ -1978,16 +1901,9 @@ export class PricingCatalogService {
       params.requestContext,
     );
     const quotaPerUnit = getQuotaPerUnit(this.deps.optionCenter);
-    const groupRatio =
-      typeof params.groupRatio === 'number' &&
-      Number.isFinite(params.groupRatio) &&
-      params.groupRatio >= 0
-        ? params.groupRatio
-        : 1;
     const converted = convertExprCostToQuotaChecked({
       rawCost: evalOut.rawCost,
       quotaPerUnit,
-      groupRatio,
       mode: 'token',
     });
 
@@ -2004,8 +1920,7 @@ export class PricingCatalogService {
         ? {image_count: evalOut.imageCount}
         : {}),
       request_rules: evalOut.requestRules,
-      quota_before_group: converted.quotaBeforeGroup,
-      quota_after_group: converted.quota,
+      quota: converted.quota,
     };
   }
 

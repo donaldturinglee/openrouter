@@ -15,6 +15,7 @@ import {
   CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED,
   CHANNEL_TYPE_NAMES,
   ChannelType,
+  isSupportedChannelType,
   DEFAULT_CHANNEL_INFO,
   channels,
   normalizeChannelInfo,
@@ -488,8 +489,6 @@ export interface ChannelInputDto {
   base_url?: string | null;
   other?: string;
   models?: string;
-  group?: string;
-  groups?: string[];
   model_mapping?: string | null;
   status_code_mapping?: string | null;
   priority?: number;
@@ -558,6 +557,9 @@ export class ChannelService {
     settingsStr: string;
     isAdd: boolean;
   }): void {
+    if (!isSupportedChannelType(params.type)) {
+      throw new ResponseError({message: createMessage('Invalid parameters')});
+    }
     if (params.settingStr.trim() !== '') {
       let parsedSetting: Record<string, unknown>;
       try {
@@ -768,7 +770,6 @@ export class ChannelService {
       balance: clean.balance,
       balance_updated_time: clean.balanceUpdatedTime,
       models: clean.models,
-      group: clean.group,
       used_quota: clean.usedQuota,
       model_mapping: clean.modelMapping ?? '',
       status_code_mapping: clean.statusCodeMapping ?? '',
@@ -790,7 +791,6 @@ export class ChannelService {
   async listChannels(params: {
     page: number;
     pageSize: number;
-    group?: string;
     status?: string;
     type?: number;
     tagMode?: boolean;
@@ -809,7 +809,6 @@ export class ChannelService {
     const {items, total, typeCounts} = await listChannelsPage(this.db, {
       page: safePage,
       pageSize: safePageSize,
-      group: params.group,
       statusFilter: parseChannelStatusFilter(params.status),
       typeFilter: params.type,
       tagMode: params.tagMode,
@@ -829,7 +828,6 @@ export class ChannelService {
   /** `GET /api/channel/search` — filtered search omitting `key`. */
   async searchChannels(params: {
     keyword?: string;
-    group?: string;
     model?: string;
     status?: string;
     type?: number;
@@ -848,7 +846,6 @@ export class ChannelService {
     const safePageSize = Math.min(100, Math.max(1, params.pageSize));
     const {items, total, typeCounts} = await searchChannelsPage(this.db, {
       keyword: params.keyword,
-      group: params.group,
       model: params.model,
       statusFilter: parseChannelStatusFilter(params.status),
       typeFilter: params.type,
@@ -1054,10 +1051,6 @@ export class ChannelService {
     const baseUrl = (input.base_url ?? '').trim();
     const other = input.other ?? '';
     const modelsStr = (input.models ?? '').trim();
-    const groupStr =
-      Array.isArray(input.groups) && input.groups.length > 0
-        ? input.groups.join(',')
-        : (input.group ?? '').trim() || 'default';
     const settingStr = this.serializeOptionalJsonField(input.setting) ?? '';
     const settingsStr = this.serializeOptionalJsonField(input.settings) ?? '';
 
@@ -1089,7 +1082,6 @@ export class ChannelService {
       balance: 0,
       balanceUpdatedTime: 0,
       models: parseChannelModels(modelsStr).join(','),
-      group: groupStr,
       usedQuota: 0,
       modelMapping: input.model_mapping ?? '',
       statusCodeMapping: input.status_code_mapping ?? '',
@@ -1201,12 +1193,6 @@ export class ChannelService {
       dto.models !== undefined
         ? parseChannelModels(dto.models).join(',')
         : existing.models;
-    const nextGroup =
-      Array.isArray(dto.groups) && dto.groups.length > 0
-        ? dto.groups.join(',')
-        : dto.group !== undefined
-          ? dto.group.trim() || 'default'
-          : existing.group;
     const nextSetting =
       this.serializeOptionalJsonField(dto.setting) ?? existing.setting ?? '';
     const nextSettings =
@@ -1265,7 +1251,6 @@ export class ChannelService {
       baseUrl: nextBaseUrl,
       other: nextOther,
       models: nextModels,
-      group: nextGroup,
       modelMapping:
         dto.model_mapping !== undefined
           ? (dto.model_mapping ?? '')
@@ -1471,7 +1456,6 @@ export class ChannelService {
       balance: resetBalance ? 0 : origin.balance,
       balanceUpdatedTime: resetBalance ? 0 : origin.balanceUpdatedTime,
       models: origin.models,
-      group: origin.group,
       usedQuota: resetBalance ? 0 : origin.usedQuota,
       modelMapping: origin.modelMapping,
       statusCodeMapping: origin.statusCodeMapping,
@@ -1941,8 +1925,6 @@ export class ChannelService {
     new_tag?: string | null;
     model_mapping?: string | null;
     models?: string | null;
-    group?: string | null;
-    groups?: string[];
     priority?: number | null;
     weight?: number | null;
     param_override?: string | null;
@@ -1969,14 +1951,6 @@ export class ChannelService {
     }
     if (dto.models !== undefined && dto.models !== null && dto.models !== '') {
       patch.models = parseChannelModels(dto.models).join(',');
-      shouldRebuildAbilities = true;
-    }
-    const groupValue =
-      Array.isArray(dto.groups) && dto.groups.length > 0
-        ? dto.groups.join(',')
-        : dto.group;
-    if (groupValue !== undefined && groupValue !== null && groupValue !== '') {
-      patch.group = groupValue;
       shouldRebuildAbilities = true;
     }
     if (dto.priority !== undefined && dto.priority !== null) {

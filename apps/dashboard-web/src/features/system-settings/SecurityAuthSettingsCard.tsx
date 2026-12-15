@@ -44,7 +44,6 @@ interface CustomOauthProviderDto {
   tokenEndpoint: string;
   userinfoEndpoint: string;
   authStyle: number;
-  autoRegister: boolean;
 }
 
 /**
@@ -378,7 +377,7 @@ export function SecurityAuthSettingsCard(props: {
                 id="custom-oauth-name"
                 value={provName}
                 onChange={(e) => setProvName(e.target.value)}
-                placeholder="Corporate SSO"
+                placeholder={t('Corporate SSO')}
                 block
               />
             </FormControl>

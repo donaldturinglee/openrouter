@@ -1180,7 +1180,7 @@ export class AliAdaptor extends FullOpenAIAdaptor {
 
   override convertImageRequest(): never {
     return this.unsupportedEndpoint(
-      'sync Images (configure the "alibaba" task plugin instead)',
+      'sync Images (use the Alibaba asynchronous task endpoint)',
     );
   }
 

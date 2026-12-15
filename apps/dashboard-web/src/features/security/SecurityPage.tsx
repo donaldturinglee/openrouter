@@ -1212,7 +1212,7 @@ export function SecurityPage() {
                   id="pat-name-input"
                   value={patName}
                   onChange={(e) => setPatName(e.target.value)}
-                  placeholder="CI / Automation Token"
+                  placeholder={t('CI / Automation Token')}
                   block
                 />
               </FormControl>

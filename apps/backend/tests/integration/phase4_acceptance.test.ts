@@ -275,21 +275,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
                 'disabled-meta-model': 1.0,
               }),
             },
-            {
-              key: 'GroupRatio',
-              value: JSON.stringify({default: 1, vip: 0.8, enterprise: 0.5}),
-            },
-            {
-              key: 'GroupGroupRatio',
-              value: JSON.stringify({vip: {default: 0.75}}),
-            },
-            {
-              key: 'UserUsableGroups',
-              value: JSON.stringify({
-                default: 'Default Group',
-                vip: 'VIP Group',
-              }),
-            },
             {key: 'RetryTimes', value: '2'},
           ],
         });
@@ -304,7 +289,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
           base_url: 'https://primary.openai.test',
           models:
             'fixed-call-model,gpt-4o,high-ratio-model,disabled-meta-model',
-          group: 'default,vip,enterprise',
           priority: 20,
         },
         {
@@ -313,7 +297,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
           key: 'sk-xai-prim',
           base_url: 'https://primary.xai.test',
           models: 'grok-3',
-          group: 'default',
           priority: 20,
         },
         {
@@ -322,7 +305,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
           key: 'sk-xai-back',
           base_url: 'https://backup.xai.test',
           models: 'grok-3',
-          group: 'default',
           priority: 10,
         },
         {
@@ -331,7 +313,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
           key: 'sk-abandon',
           base_url: 'https://stream-abandon.openai.test',
           models: 'gpt-4o-abandon',
-          group: 'default',
           priority: 20,
         },
       ]) {
@@ -777,7 +758,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .set('Authorization', lowUserBearer)
         .send({
           model: 'fixed-call-model',
-          group: 'default',
           messages: [{role: 'user', content: 'playground call'}],
         });
       expect(pgRes.status).toBe(200);
@@ -793,7 +773,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       expect(userAfterPg?.quota).toBe(userBeforePg!.quota - 1_000); // User wallet billed 1,000!
 
       // 11. Pricing catalog (`GET /api/pricing`), negative virtual vendor IDs, disabled metadata exclusion,
-      // `GroupGroupRatio`, `GET /api/ratio_config`, and `POST /api/option/model_pricing` SHA-256 optimistic locking!
+      // `GET /api/ratio_config`, and `POST /api/option/model_pricing` SHA-256 optimistic locking!
       // Create a disabled metadata row for `disabled-meta-model` -> must be skipped in `/api/pricing`!
       const createDisabledMeta = await request(app)
         .post('/api/models/')
@@ -806,10 +786,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         });
       expect(createDisabledMeta.status).toBe(200);
 
-      // Set `lowbal` group to `vip` to verify `GroupGroupRatio['vip']['default'] = 0.75` and `enterprise` filtering!
-      await db.update(users).set({group: 'vip'}).where(eq(users.id, lowUserId));
-      await created.authCache.invalidateUserCache(lowUserId);
-
       const pricingRes = await request(app)
         .get('/api/pricing')
         .set('Authorization', lowUserBearer);
@@ -818,7 +794,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       const pricingModels = pricingRes.body.data as Array<{
         model_name: string;
         vendor_id?: number;
-        enable_groups: string[];
       }>;
       expect(
         pricingModels.some((m) => m.model_name === 'disabled-meta-model'),
@@ -826,8 +801,10 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
 
       const gpt4oEntry = pricingModels.find((m) => m.model_name === 'gpt-4o');
       expect(gpt4oEntry?.vendor_id).toBe(DEFAULT_VENDOR_DISPLAY_IDS.OpenAI); // -1012
-      expect(gpt4oEntry?.enable_groups).not.toContain('enterprise'); // Filtered out of caller's usable groups!
-      expect(pricingRes.body.group_ratio.default).toBe(0.75); // GroupGroupRatio applied!
+      expect(gpt4oEntry).not.toHaveProperty('enable_groups');
+      expect(pricingRes.body).not.toHaveProperty('group_ratio');
+      expect(pricingRes.body).not.toHaveProperty('usable_group');
+      expect(pricingRes.body).not.toHaveProperty('auto_groups');
 
       // Virtual vendors NEVER written to `vendors` table in PostgreSQL!
       const dbVendors = await db.select().from(vendors);

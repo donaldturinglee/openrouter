@@ -10,11 +10,8 @@ import {describe, expect, it} from 'vitest';
 import type {DatabaseClient} from '../../framework/database/postgresql.js';
 import {loadAppConfig} from '../../infrastructure/configuration/application.js';
 import {createApp} from '../../main.js';
-import {
-  ChannelType,
-  channels,
-} from '../../services/channel_service/domain/channel.js';
-import {TASK_STATUS, tasks} from '../../services/plugin_service/domain/task.js';
+import {ChannelType} from '../../services/channel_service/domain/channel.js';
+import {TASK_STATUS, tasks} from '../../services/task_service/domain/task.js';
 import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
 import {users} from '../../services/user_service/domain/user.js';
@@ -31,7 +28,7 @@ const FAST_ARGON2 = {
   parallelism: 1,
 };
 
-describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent single-refund guarantee, ?access= HMAC artifact proxy, request-filter/redact sync+SSE, video remix, provider plugin login, and Midjourney', () => {
+describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent single-refund guarantee, ?access= HMAC artifact proxy, request-filter/redact sync+SSE, video remix, and Midjourney', () => {
   it('verifies the full Phase 9 end-to-end acceptance matrix', async () => {
     const pglite = new PGlite();
     const db = drizzlePglite(pglite) as unknown as DatabaseClient;
@@ -200,7 +197,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
           options: [
             {key: 'ServerAddress', value: 'https://gateway.openrouter.test'},
             {
-              key: 'billing_setting.plugin_billing_expr',
+              key: 'billing_setting.task_billing_expr',
               value: JSON.stringify({
                 'sora::sora-2': 'u("duration") * u("count") * 0.10',
               }),
@@ -254,7 +251,6 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         })
         .expect(200);
 
-      // Create channels: OpenAI chat (type 1), Type 60 `new_api` bound to `sora` + `doubao` + `openai_responses`, Type 61 provider plugin, and Midjourney (type 2)
       await request(app)
         .post('/api/channel/')
         .set('Authorization', rootBearer)
@@ -266,7 +262,6 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
             key: 'sk-up-chat',
             base_url: 'https://chat.openai.test',
             models: 'gpt-4o',
-            group: 'default',
           },
         })
         .expect(200);
@@ -282,15 +277,6 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
             key: 'sk-up-newapi',
             base_url: 'https://newapi.upstream.test',
             models: 'sora-2,doubao-seedance-1-0-pro,o3-deep-research,veo-3.1',
-            group: 'default',
-            setting: JSON.stringify({
-              task_plugin_key: 'sora',
-              task_extend_plugin_keys: [
-                'doubao',
-                'openai_responses',
-                'vertex-ai',
-              ],
-            }),
           },
         })
         .expect(200);
@@ -306,7 +292,6 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
             key: 'mj-up-secret',
             base_url: 'https://mj.upstream.test',
             models: 'midjourney',
-            group: 'default',
           },
         })
         .expect(200);
@@ -377,30 +362,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       expect(sseChat.text).not.toContain('BADSTREAMWORD');
       expect(sseChat.text).not.toContain('sk-streamsecret999999');
 
-      // 3. Verify All 11 Built-in Drivers Loaded + Async Task Submission, Second-Pass CAS Settlement, & `?access=` Artifact Proxy!
-      const installedRes = await request(app)
-        .get('/api/plugin/task')
-        .set('Authorization', rootBearer)
-        .expect(200);
-      const installedKeys = (
-        installedRes.body.data as Array<{key: string}>
-      ).map((p) => p.key);
-      for (const expectedKey of [
-        'sora',
-        'kling',
-        'vidu',
-        'sunoapi',
-        'alibaba',
-        'doubao',
-        'google',
-        'hailuo',
-        'jimeng',
-        'vertex-ai',
-        'xai',
-      ]) {
-        expect(installedKeys).toContain(expectedKey);
-      }
-
+      // Native task submission, CAS settlement, and artifact proxy.
       const [userBeforeTask] = await db
         .select()
         .from(users)
@@ -423,7 +385,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       expect(userAfterPre!.quota).toBe(startQuota - 250_000);
 
       // Second-pass CAS polling completion with actual `duration: 8` (`8 * 0.10 * 500_000 = 400_000`, delta = `+150_000`)!
-      const pollSuccess = await created.taskPluginService.pollSingleTask(
+      const pollSuccess = await created.taskService.pollSingleTask(
         videoTaskId,
         {
           httpOk: true,
@@ -518,7 +480,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
 
       const concurrentPolls = await Promise.all(
         Array.from({length: 5}, () =>
-          created.taskPluginService.pollSingleTask(failTaskId, {
+          created.taskService.pollSingleTask(failTaskId, {
             httpOk: true,
             status: TASK_STATUS.FAILURE,
             failReason: 'Upstream moderation failure',
@@ -544,7 +506,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .where(eq(tasks.taskId, failTaskId));
       expect(clearedTaskRow!.quota).toBe(0);
 
-      // 5. Native dynamic plugin route (`/{key}/...` literal copy for `doubao` whose route lacks `/doubao` prefix!)
+      // 5. Native task route (`/{key}/...` literal copy for `doubao` whose route lacks `/doubao` prefix!)
       //    + `:predictLongRunning` + `openai_responses` 4-level concurrency (`token = 2` -> `429 rate_limit_exceeded`)!
       const doubaoNative = await request(app)
         .post('/doubao/contents/generations/tasks')
@@ -598,75 +560,95 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       expect(getBg1.status).toBe(200);
       expect(getBg1.body.object).toBe('response');
 
-      // 6. Provider Relay Plugin (Type 61) 6-Step Interactive Login via `auth_flows` (`POST /api/channel/plugin_login/callback`)!
       await request(app)
-        .post('/api/plugin/task')
-        .set('Authorization', rootBearer)
-        .send({
-          origin: 'manual',
-          source: `module.exports = {
-              meta: { key: "acme_oauth-relay", version: "1.0.0", relay: { models: ["acme-1"] } },
-              login(inp) {
-                if (inp.phase === "start") {
-                  return { step: "redirect", redirect_url: "https://idp.acme.test/auth?state=" + inp.state };
-                }
-                return { step: "done", credentials: { access_token: "acme_live_" + inp.code, refresh_token: "acme_ref_1" } };
-              }
-            };`,
-        })
-        .expect(200);
+        .post('/v1/tasks/unknown')
+        .set('Authorization', `Bearer ${relaySk}`)
+        .send({model: 'sora-2'})
+        .expect(404);
 
-      await request(app)
+      // A pending task for a retired driver takes the single-refund path.
+      const pending = await request(app)
+        .post('/v1/tasks/sora')
+        .set('Authorization', `Bearer ${relaySk}`)
+        .send({model: 'sora-2', duration: 1})
+        .expect(200);
+      const pendingId = pending.body.task_id as string;
+      await db
+        .update(tasks)
+        .set({platform: 'retired'})
+        .where(eq(tasks.taskId, pendingId));
+      const retiredPoll = await created.taskService.pollSingleTask(pendingId);
+      expect(retiredPoll.task.status).toBe(TASK_STATUS.FAILURE);
+      expect(retiredPoll.refundedQuota).toBe(50000);
+      expect(
+        (await created.taskService.pollSingleTask(pendingId)).refundedQuota,
+      ).toBe(0);
+
+      // Retired endpoints cannot administer code, log in, or read credentials.
+      for (const path of [
+        '/api/plugin/task',
+        '/api/task_plugin_options',
+        '/api/channel/1/plugin_credentials',
+      ]) {
+        await request(app)
+          .get(path)
+          .set('Authorization', rootBearer)
+          .expect(404);
+      }
+      for (const path of [
+        '/api/plugin/task',
+        '/api/channel/1/plugin_login',
+        '/api/channel/plugin_login/callback',
+      ]) {
+        await request(app)
+          .post(path)
+          .set('Authorization', rootBearer)
+          .send({})
+          .expect(404);
+      }
+      for (const path of [
+        '/api/request_plugin',
+        '/api/request_plugin/dry_run',
+      ]) {
+        await request(app)
+          .post(path)
+          .set('Authorization', rootBearer)
+          .send({
+            instances: [
+              {id: 'unknown', pluginKey: 'custom', enabled: true, config: {}},
+            ],
+          })
+          .expect(400);
+        await request(app)
+          .post(path)
+          .set('Authorization', rootBearer)
+          .send({
+            instances: [
+              {
+                id: 'retired',
+                pluginKey: 'request-filter',
+                enabled: true,
+                scope: 'group',
+                config: {},
+              },
+            ],
+          })
+          .expect(400);
+      }
+      const retiredChannel = await request(app)
         .post('/api/channel/')
         .set('Authorization', rootBearer)
         .send({
           mode: 'single',
           channel: {
-            name: 'Type61-Plugin-Channel',
-            type: ChannelType.TaskPlugin,
+            name: 'Retired',
+            type: 61,
             key: 'placeholder',
             base_url: 'https://api.acme.test',
             models: 'acme-1',
-            group: 'default',
-            setting: JSON.stringify({task_plugin_key: 'acme_oauth-relay'}),
           },
-        })
-        .expect(200);
-      const [type61Ch] = await db
-        .select()
-        .from(channels)
-        .where(eq(channels.name, 'Type61-Plugin-Channel'));
-
-      // Cascading check blocks disabling `acme_oauth-relay` without `force: true` while bound to `Type61-Plugin-Channel`!
-      const blockedDisable = await request(app)
-        .post('/api/plugin/task/acme_oauth-relay/disable')
-        .set('Authorization', rootBearer)
-        .send({});
-      expect(blockedDisable.status).toBe(409);
-      expect(blockedDisable.body.code).toBe('PLUGIN_REFERENCED_BY_CHANNELS');
-
-      const loginStart = await request(app)
-        .post(`/api/channel/${type61Ch!.id}/plugin_login`)
-        .set('Authorization', rootBearer)
-        .send({});
-      expect(loginStart.status).toBe(200);
-      expect(loginStart.body.data.step).toBe('redirect');
-
-      const loginCb = await request(app)
-        .post('/api/channel/plugin_login/callback')
-        .set('Authorization', rootBearer)
-        .send({
-          state: loginStart.body.data.flow_token as string,
-          code: 'authcode777',
         });
-      expect(loginCb.status).toBe(200);
-      expect(loginCb.body.data.channel_id).toBe(type61Ch!.id);
-
-      const credStatus = await request(app)
-        .get(`/api/channel/${type61Ch!.id}/plugin_credentials`)
-        .set('Authorization', rootBearer)
-        .expect(200);
-      expect(credStatus.body.data.configured).toBe(true);
+      expect(retiredChannel.body.success).toBe(false);
 
       // 7. Midjourney Async Drawing (`mj-api-secret` fallback, `MjModeClearEnabled`, `MjActionCheckSuccessEnabled`, `GET /mj/image/:id` public proxy)!
       const mjImagine = await request(app)

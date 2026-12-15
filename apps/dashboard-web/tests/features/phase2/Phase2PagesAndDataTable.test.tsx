@@ -3,13 +3,13 @@ import type {InternalAxiosRequestConfig} from 'axios';
 import {RouterProvider, createMemoryRouter} from 'react-router';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
-import {AutoGroupOrderEditor} from '@/features/keys/AutoGroupOrderEditor';
 import {buildRoutes} from '@/router';
 import {useAuthStore} from '@/stores/auth';
+import {useLocaleStore} from '@/stores/locale';
 import {clearAuthentication} from '@/utilities/authSession';
 import {api} from '@/utilities/http';
 
-describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channels, /models/metadata, and /models/vendors', () => {
+describe('Phase 2 frontend: URL DataTable, /keys, /channels, /models/metadata, and /models/vendors', () => {
   const originalAdapter = api.defaults.adapter;
 
   beforeEach(() => {
@@ -20,7 +20,6 @@ describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channel
         username: 'adminp2',
         role: 100,
         status: 1,
-        group: 'default',
       },
       accessToken: 'phase2-admin-jwt',
       accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
@@ -30,35 +29,8 @@ describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channel
 
   afterEach(() => {
     api.defaults.adapter = originalAdapter;
+    useLocaleStore.getState().setLanguage('en-US');
     vi.restoreAllMocks();
-  });
-
-  it('reorders, adds, and removes groups in AutoGroupOrderEditor', () => {
-    const changes: string[][] = [];
-    const {rerender} = render(
-      <AutoGroupOrderEditor
-        availableGroups={['default', 'vip', 'svip']}
-        value={['default', 'vip']}
-        maxCount={5}
-        onChange={(next) => changes.push(next)}
-      />,
-    );
-
-    // Move `vip` up to #1
-    fireEvent.click(screen.getByRole('button', {name: /Move up vip/i}));
-    expect(changes[0]).toEqual(['vip', 'default']);
-
-    // Add `svip`
-    rerender(
-      <AutoGroupOrderEditor
-        availableGroups={['default', 'vip', 'svip']}
-        value={['vip', 'default']}
-        maxCount={5}
-        onChange={(next) => changes.push(next)}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', {name: /Add Group/i}));
-    expect(changes[1]).toEqual(['vip', 'default', 'svip']);
   });
 
   it('renders /keys with URL query binding, reveals plaintext key via POST /api/token/:id/key, and syncs pagination to URL', async () => {
@@ -96,9 +68,6 @@ describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channel
                   model_limits: '',
                   allow_ips: '',
                   used_quota: 100_000,
-                  group: 'auto',
-                  cross_group_retry: true,
-                  auto_groups: ['vip', 'default'],
                   allow_user_quota_query: true,
                 },
               ],
@@ -117,30 +86,6 @@ describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channel
             data: {
               key: 'sk-abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHwxyz',
             },
-          },
-        };
-      }
-      if (url === '/api/user/self/groups') {
-        return {
-          status: 200,
-          statusText: 'OK',
-          headers: {},
-          config,
-          data: {
-            success: true,
-            data: {default: 'Default group', vip: 'VIP group', auto: 'Auto'},
-          },
-        };
-      }
-      if (url === '/api/token/auto_groups') {
-        return {
-          status: 200,
-          statusText: 'OK',
-          headers: {},
-          config,
-          data: {
-            success: true,
-            data: {groups: ['vip', 'default'], max_count: 5},
           },
         };
       }
@@ -184,6 +129,36 @@ describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channel
     });
   });
 
+  it('opens the Chinese API token form without fetching retired routing options', async () => {
+    useLocaleStore.getState().setLanguage('zh-CN');
+    const calls: string[] = [];
+    api.defaults.adapter = async (config) => {
+      calls.push(config.url ?? '');
+      return {
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+        data: {
+          success: true,
+          data:
+            config.url === '/api/user/models'
+              ? ['test-model']
+              : {items: [], total: 0},
+        },
+      };
+    };
+    const router = createMemoryRouter(buildRoutes(), {
+      initialEntries: ['/keys'],
+    });
+    render(<RouterProvider router={router} />);
+    fireEvent.click(await screen.findByRole('button', {name: '创建 API 令牌'}));
+    expect(await screen.findByText('无限额度')).toBeInTheDocument();
+    expect(screen.queryByText('绑定分组')).not.toBeInTheDocument();
+    expect(calls).not.toContain('/api/user/self/groups');
+    expect(calls).not.toContain('/api/token/auto_groups');
+  });
+
   it('renders /channels, /models/metadata, and /models/vendors with mobile card structure and admin actions', async () => {
     api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
       const url = config.url ?? '';
@@ -207,7 +182,6 @@ describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channel
                   base_url: 'https://api.openai.com',
                   other: '',
                   models: 'gpt-4o,gpt-4o-mini',
-                  group: 'default,vip',
                   used_quota: 500_000,
                   response_time: 120,
                   test_time: 1_750_000_000,
@@ -256,7 +230,6 @@ describe('Phase 2 frontend: URL DataTable, AutoGroupOrderEditor, /keys, /channel
                   sync_official: 1,
                   name_rule: 0,
                   bound_channels: [{name: 'OpenAI Primary', type: 1}],
-                  enable_groups: ['default', 'vip'],
                   matched_models: ['gpt-4o'],
                   matched_count: 1,
                   has_metadata: true,

@@ -17,33 +17,6 @@ import {
 } from './notification_service.js';
 import {getQuotaPerUnit} from './pricing_engine.js';
 
-/** Billing funding source identifiers (`new-api/service/billing.go`). */
-export const BILLING_SOURCE_WALLET = 'wallet';
-export const BILLING_SOURCE_SUBSCRIPTION = 'subscription';
-export type BillingSourceKind =
-  typeof BILLING_SOURCE_WALLET | typeof BILLING_SOURCE_SUBSCRIPTION;
-
-/**Normalized user billing preference (`subscription_first` default). */
-export type BillingPreference =
-  'subscription_first' | 'wallet_first' | 'subscription_only' | 'wallet_only';
-
-/** Normalizes a raw `users.setting.billing_preference` string (`common.NormalizeBillingPreference`). */
-export function normalizeBillingPreference(
-  raw?: string | null,
-): BillingPreference {
-  switch ((raw ?? '').trim().toLowerCase()) {
-    case 'wallet_only':
-      return 'wallet_only';
-    case 'subscription_only':
-      return 'subscription_only';
-    case 'wallet_first':
-      return 'wallet_first';
-    case 'subscription_first':
-    default:
-      return 'subscription_first';
-  }
-}
-
 /** Sentinel error thrown when atomic wallet reservation fails due to insufficient balance. */
 export class InsufficientWalletQuotaError extends Error {
   constructor(message = 'wallet quota insufficient') {
@@ -52,53 +25,8 @@ export class InsufficientWalletQuotaError extends Error {
   }
 }
 
-/** Sentinel error thrown when subscription reservation fails due to missing/exhausted subscription. */
-export class InsufficientSubscriptionQuotaError extends Error {
-  constructor(
-    message = 'no active subscription or subscription quota insufficient',
-  ) {
-    super(message);
-    this.name = 'InsufficientSubscriptionQuotaError';
-  }
-}
-
-/** Result returned by `SubscriptionProviderHooks.preConsumeUserSubscription`. */
-export interface SubscriptionPreConsumeResult {
-  readonly userSubscriptionId: number;
-  readonly preConsumed: number;
-  readonly amountTotal: number;
-  readonly amountUsedAfter: number;
-  readonly planId?: number;
-  readonly planTitle?: string;
-}
-
-/**
- * Pluggable subscription persistence hooks (`Phase 4` contract wired to `Phase 7` SQL tables).
- * Guarantees idempotent `refundSubscriptionPreConsume(requestId)` retried up to 3 attempts (`200ms`, `400ms`).
- */
-export interface SubscriptionProviderHooks {
-  hasActiveUserSubscription(userId: number): Promise<boolean>;
-  userActiveSubscriptionsAllowWalletOverflow(userId: number): Promise<boolean>;
-  preConsumeUserSubscription(params: {
-    requestId: string;
-    userId: number;
-    modelName: string;
-    amount: number;
-  }): Promise<SubscriptionPreConsumeResult>;
-  postConsumeUserSubscriptionDelta(
-    subscriptionId: number,
-    delta: number,
-  ): Promise<void>;
-  reserveUserSubscriptionDelta?(
-    subscriptionId: number,
-    delta: number,
-  ): Promise<void>;
-  refundSubscriptionPreConsume(requestId: string): Promise<void>;
-}
-
 /** Request billing context mutated in-place by `BillingSession` (`RelayInfo` subset). */
 export interface BillingRelayContext {
-  requestId: string;
   userId: number;
   userEmail: string;
   userSetting: UserSettingJson;
@@ -111,41 +39,19 @@ export interface BillingRelayContext {
   forcePreConsume: boolean;
   isImageRequest: boolean;
   imageRequestCount: number;
-  originModelName: string;
-  billingModelName: string;
   finalPreConsumedQuota: number;
-  billingSource: BillingSourceKind | '';
-  subscriptionId: number;
-  subscriptionPreConsumed: number;
-  subscriptionPostDelta: number;
-  subscriptionAmountTotal: number;
-  subscriptionAmountUsedAfterPreConsume: number;
-  subscriptionPlanId: number;
-  subscriptionPlanTitle: string;
   quotaClamp: QuotaClamp | null;
   billing: BillingSession | null;
 }
 
-/** Funding source strategy (`WalletFunding` or `SubscriptionFunding`). */
-export interface FundingSource {
-  source(): BillingSourceKind;
-  preConsume(amount: number): Promise<void>;
-  settle(delta: number): Promise<void>;
-  refund(): Promise<void>;
-}
-
 /** Wallet funding strategy (`new-api/service/funding_source.go:WalletFunding`). */
-export class WalletFunding implements FundingSource {
+export class WalletFunding {
   consumed = 0;
 
   constructor(
     readonly userId: number,
     private readonly store: QuotaAccountingStore,
   ) {}
-
-  source(): BillingSourceKind {
-    return BILLING_SOURCE_WALLET;
-  }
 
   async preConsume(amount: number): Promise<void> {
     if (amount <= 0) {
@@ -179,106 +85,6 @@ export class WalletFunding implements FundingSource {
   }
 }
 
-async function refundWithRetry(
-  fn: () => Promise<void>,
-  sleepFn: (ms: number) => Promise<void>,
-): Promise<void> {
-  const maxAttempts = 3;
-  let lastError: unknown;
-  for (let i = 0; i < maxAttempts; i += 1) {
-    try {
-      await fn();
-      return;
-    } catch (err) {
-      lastError = err;
-    }
-    if (i < maxAttempts - 1) {
-      await sleepFn(200 * (i + 1));
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
-/** Subscription funding strategy (`new-api/service/funding_source.go:SubscriptionFunding`). */
-export class SubscriptionFunding implements FundingSource {
-  subscriptionId = 0;
-  preConsumed = 0;
-  amountTotal = 0;
-  amountUsedAfter = 0;
-  planId = 0;
-  planTitle = '';
-  private readonly sleepFn: (ms: number) => Promise<void>;
-
-  constructor(
-    private readonly params: {
-      requestId: string;
-      userId: number;
-      modelName: string;
-      amount: number;
-      hooks: SubscriptionProviderHooks;
-      sleepFn?: (ms: number) => Promise<void>;
-    },
-  ) {
-    this.sleepFn =
-      params.sleepFn ??
-      ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  }
-
-  source(): BillingSourceKind {
-    return BILLING_SOURCE_SUBSCRIPTION;
-  }
-
-  async preConsume(_ignoredAmount: number): Promise<void> {
-    const res = await this.params.hooks.preConsumeUserSubscription({
-      requestId: this.params.requestId,
-      userId: this.params.userId,
-      modelName: this.params.modelName,
-      amount: this.params.amount,
-    });
-    this.subscriptionId = res.userSubscriptionId;
-    this.preConsumed = res.preConsumed;
-    this.amountTotal = res.amountTotal;
-    this.amountUsedAfter = res.amountUsedAfter;
-    this.planId = res.planId ?? 0;
-    this.planTitle = res.planTitle ?? '';
-  }
-
-  async settle(delta: number): Promise<void> {
-    if (delta === 0) {
-      return;
-    }
-    await this.params.hooks.postConsumeUserSubscriptionDelta(
-      this.subscriptionId,
-      delta,
-    );
-  }
-
-  async reserveDelta(delta: number): Promise<void> {
-    if (delta <= 0) {
-      return;
-    }
-    if (this.params.hooks.reserveUserSubscriptionDelta) {
-      await this.params.hooks.reserveUserSubscriptionDelta(
-        this.subscriptionId,
-        delta,
-      );
-      return;
-    }
-    await this.settle(delta);
-  }
-
-  async refund(): Promise<void> {
-    if (this.preConsumed <= 0) {
-      return;
-    }
-    await refundWithRetry(
-      () =>
-        this.params.hooks.refundSubscriptionPreConsume(this.params.requestId),
-      this.sleepFn,
-    );
-  }
-}
-
 class SessionMutex {
   private tail: Promise<void> = Promise.resolve();
 
@@ -302,8 +108,6 @@ export interface BillingSessionDeps {
   readonly store: QuotaAccountingStore;
   readonly optionCenter: OptionCenter;
   readonly notificationService?: UserNotificationService;
-  readonly subscriptionHooks?: SubscriptionProviderHooks;
-  readonly sleepFn?: (ms: number) => Promise<void>;
   readonly onLog?: (line: string) => void;
 }
 
@@ -318,7 +122,6 @@ export interface BillingSessionDeps {
 export class BillingSession {
   private preConsumedQuota = 0;
   private tokenConsumed = 0;
-  private extraReserved = 0;
   private trusted = false;
   private fundingSettled = false;
   private settled = false;
@@ -327,7 +130,7 @@ export class BillingSession {
 
   constructor(
     private readonly relayInfo: BillingRelayContext,
-    private readonly funding: FundingSource,
+    private readonly funding: WalletFunding,
     private readonly deps: BillingSessionDeps,
   ) {}
 
@@ -350,19 +153,7 @@ export class BillingSession {
     if (this.settled || this.refunded || this.fundingSettled) {
       return false;
     }
-    if (this.tokenConsumed > 0) {
-      return true;
-    }
-    if (
-      this.funding instanceof SubscriptionFunding &&
-      this.funding.preConsumed > 0
-    ) {
-      return true;
-    }
-    if (this.funding instanceof WalletFunding && this.funding.consumed > 0) {
-      return true;
-    }
-    return false;
+    return this.tokenConsumed > 0 || this.funding.consumed > 0;
   }
 
   private shouldTrust(): boolean {
@@ -383,34 +174,11 @@ export class BillingSession {
       this.relayInfo.isPlayground ||
       this.relayInfo.tokenUnlimited ||
       this.relayInfo.tokenRemainQuota > trustQuota;
-    if (!tokenTrusted) {
-      return false;
-    }
-
-    if (this.funding.source() === BILLING_SOURCE_WALLET) {
-      return this.relayInfo.userQuota > trustQuota;
-    }
-    // Subscriptions NEVER use the trust bypass (`billing_session.go:351`).
-    return false;
+    return tokenTrusted && this.relayInfo.userQuota > trustQuota;
   }
 
   private syncRelayInfo(): void {
     this.relayInfo.finalPreConsumedQuota = this.preConsumedQuota;
-    this.relayInfo.billingSource = this.funding.source();
-    if (this.funding instanceof SubscriptionFunding) {
-      this.relayInfo.subscriptionId = this.funding.subscriptionId;
-      this.relayInfo.subscriptionPreConsumed =
-        this.funding.preConsumed + this.extraReserved;
-      this.relayInfo.subscriptionPostDelta = 0;
-      this.relayInfo.subscriptionAmountTotal = this.funding.amountTotal;
-      this.relayInfo.subscriptionAmountUsedAfterPreConsume =
-        this.funding.amountUsedAfter + this.extraReserved;
-      this.relayInfo.subscriptionPlanId = this.funding.planId;
-      this.relayInfo.subscriptionPlanTitle = this.funding.planTitle;
-    } else {
-      this.relayInfo.subscriptionId = 0;
-      this.relayInfo.subscriptionPreConsumed = 0;
-    }
   }
 
   private async preConsumeTokenQuota(quota: number): Promise<void> {
@@ -467,7 +235,7 @@ export class BillingSession {
       this.tokenConsumed = effectiveQuota;
     }
 
-    // Step 2: Deduct funding source (wallet or subscription)
+    // Step 2: Reserve wallet quota
     try {
       await this.funding.preConsume(effectiveQuota);
     } catch (fundingErr) {
@@ -511,16 +279,6 @@ export class BillingSession {
             recordErrorLog: false,
           },
         );
-      }
-
-      if (fundingErr instanceof InsufficientSubscriptionQuotaError) {
-        throw new NewApiError(fundingErr.message, {
-          statusCode: 403,
-          errorType: 'new_api_error',
-          errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
-          skipRetry: true,
-          recordErrorLog: false,
-        });
       }
 
       throw new NewApiError(
@@ -598,7 +356,6 @@ export class BillingSession {
       if (!this.relayInfo.isPlayground) {
         this.tokenConsumed += delta;
       }
-      this.extraReserved += delta;
       if (requireAvailableQuota) {
         this.trusted = false;
       }
@@ -610,102 +367,48 @@ export class BillingSession {
     delta: number,
     requireAvailableQuota: boolean,
   ): Promise<void> {
-    if (this.funding instanceof WalletFunding) {
+    try {
       if (requireAvailableQuota) {
-        try {
-          await this.funding.preConsume(delta);
-          return;
-        } catch (err) {
-          if (err instanceof InsufficientWalletQuotaError) {
-            throw new NewApiError(err.message, {
-              statusCode: 403,
-              errorType: 'new_api_error',
-              errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
-              skipRetry: true,
-              recordErrorLog: false,
-            });
-          }
-          throw new NewApiError(
-            err instanceof Error ? err.message : String(err),
-            {
-              statusCode: 500,
-              errorType: 'new_api_error',
-              errorCode: ERROR_CODE_UPDATE_DATA_ERROR,
-              skipRetry: true,
-            },
-          );
-        }
-      }
-      try {
+        await this.funding.preConsume(delta);
+      } else {
         await this.deps.store.decreaseUserQuota(
           this.funding.userId,
           delta,
           false,
         );
         this.funding.consumed += delta;
-        return;
-      } catch (err) {
-        throw new NewApiError(
-          err instanceof Error ? err.message : String(err),
-          {
-            statusCode: 500,
-            errorType: 'new_api_error',
-            errorCode: ERROR_CODE_UPDATE_DATA_ERROR,
-            skipRetry: true,
-          },
-        );
       }
-    }
-
-    if (this.funding instanceof SubscriptionFunding) {
-      try {
-        await this.funding.reserveDelta(delta);
-        return;
-      } catch (err) {
-        throw new NewApiError(
-          err instanceof Error ? err.message : String(err),
-          {
-            statusCode: 403,
-            errorType: 'new_api_error',
-            errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
-            skipRetry: true,
-            recordErrorLog: false,
-          },
-        );
+    } catch (err) {
+      if (err instanceof InsufficientWalletQuotaError) {
+        throw new NewApiError(err.message, {
+          statusCode: 403,
+          errorType: 'new_api_error',
+          errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
+          skipRetry: true,
+          recordErrorLog: false,
+        });
       }
+      throw new NewApiError(err instanceof Error ? err.message : String(err), {
+        statusCode: 500,
+        errorType: 'new_api_error',
+        errorCode: ERROR_CODE_UPDATE_DATA_ERROR,
+        skipRetry: true,
+      });
     }
-
-    throw new NewApiError('unsupported funding source', {
-      statusCode: 500,
-      errorCode: ERROR_CODE_UPDATE_DATA_ERROR,
-      skipRetry: true,
-    });
   }
 
   private async rollbackFundingReserve(delta: number): Promise<void> {
-    if (this.funding instanceof WalletFunding) {
-      try {
-        await this.deps.store.increaseUserQuota(
-          this.funding.userId,
-          delta,
-          false,
-        );
-        this.funding.consumed -= delta;
-      } catch (err) {
-        this.deps.onLog?.(
-          `[SYS_ERR] error rolling back wallet funding reserve: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      return;
-    }
-    if (this.funding instanceof SubscriptionFunding) {
-      try {
-        await this.funding.settle(-delta);
-      } catch (err) {
-        this.deps.onLog?.(
-          `[SYS_ERR] error rolling back subscription funding reserve: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+    try {
+      await this.deps.store.increaseUserQuota(
+        this.funding.userId,
+        delta,
+        false,
+      );
+      this.funding.consumed -= delta;
+    } catch (err) {
+      this.deps.onLog?.(
+        `[SYS_ERR] error rolling back wallet funding reserve: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -771,9 +474,6 @@ export class BillingSession {
         }
       }
 
-      if (this.funding.source() === BILLING_SOURCE_SUBSCRIPTION) {
-        this.relayInfo.subscriptionPostDelta += delta;
-      }
       this.settled = true;
 
       if (tokenErr !== null) {
@@ -794,8 +494,6 @@ export class BillingSession {
     let tokenKey = '';
     let isPlayground = false;
     let tokenConsumed = 0;
-    let extraReserved = 0;
-    let subscriptionId = 0;
 
     await this.mutex.runExclusive(() => {
       if (this.settled || this.refunded || !this.needsRefundUnlocked()) {
@@ -807,8 +505,6 @@ export class BillingSession {
       tokenKey = this.relayInfo.tokenKey;
       isPlayground = this.relayInfo.isPlayground;
       tokenConsumed = this.tokenConsumed;
-      extraReserved = this.extraReserved;
-      subscriptionId = this.relayInfo.subscriptionId;
     });
 
     if (!shouldRun) {
@@ -821,24 +517,6 @@ export class BillingSession {
       this.deps.onLog?.(
         `[SYS_ERR] error refunding billing source: ${err instanceof Error ? err.message : String(err)}`,
       );
-    }
-
-    if (
-      extraReserved > 0 &&
-      this.funding.source() === BILLING_SOURCE_SUBSCRIPTION &&
-      subscriptionId > 0 &&
-      this.deps.subscriptionHooks
-    ) {
-      try {
-        await this.deps.subscriptionHooks.postConsumeUserSubscriptionDelta(
-          subscriptionId,
-          -extraReserved,
-        );
-      } catch (err) {
-        this.deps.onLog?.(
-          `[SYS_ERR] error refunding subscription extra reserved quota: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
     }
 
     if (tokenConsumed > 0 && !isPlayground && tokenId > 0) {
@@ -857,170 +535,54 @@ export class BillingSession {
   }
 }
 
-/**
- * Factory creating a `BillingSession` according to the user's `billing_preference`
- * (`subscription_first` / `wallet_first` / `subscription_only` / `wallet_only`) and
- * enforcing `userQuota > 0 && userQuota >= preConsumedQuota` on wallet paths (`billing_session.go:NewBillingSession`).
- */
+/** Check the wallet balance before reserving user and token quota. */
 export async function createBillingSession(
   relayInfo: BillingRelayContext,
   preConsumedQuota: number,
   deps: BillingSessionDeps,
 ): Promise<BillingSession> {
-  const pref = normalizeBillingPreference(
-    relayInfo.userSetting.billing_preference,
-  );
-
-  const tryWallet = async (): Promise<BillingSession> => {
-    let userQuota: number;
-    try {
-      userQuota = await deps.store.getUserQuota(relayInfo.userId, false);
-    } catch (err) {
-      throw new NewApiError(err instanceof Error ? err.message : String(err), {
-        statusCode: 500,
-        errorType: 'new_api_error',
-        errorCode: ERROR_CODE_QUERY_DATA_ERROR,
-        skipRetry: true,
-      });
-    }
-
-    if (userQuota <= 0) {
-      const rem = formatQuotaForNotice(userQuota, deps.optionCenter);
-      throw new NewApiError(`Insufficient user quota (remaining: ${rem})`, {
-        statusCode: 403,
-        errorType: 'new_api_error',
-        errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
-        skipRetry: true,
-        recordErrorLog: false,
-      });
-    }
-    if (userQuota - preConsumedQuota < 0) {
-      const rem = formatQuotaForNotice(userQuota, deps.optionCenter);
-      const req = formatQuotaForNotice(preConsumedQuota, deps.optionCenter);
-      throw new NewApiError(
-        `Pre-consume quota insufficient (remaining: ${rem}, required: ${req})`,
-        {
-          statusCode: 403,
-          errorType: 'new_api_error',
-          errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
-          skipRetry: true,
-          recordErrorLog: false,
-        },
-      );
-    }
-
-    relayInfo.userQuota = userQuota;
-    const funding = new WalletFunding(relayInfo.userId, deps.store);
-    const session = new BillingSession(relayInfo, funding, deps);
-    await session.executeInitialPreConsume(preConsumedQuota);
-    return session;
-  };
-
-  const trySubscription = async (): Promise<BillingSession> => {
-    if (!deps.subscriptionHooks) {
-      throw new NewApiError('No active subscription available', {
-        statusCode: 403,
-        errorType: 'new_api_error',
-        errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
-        skipRetry: true,
-        recordErrorLog: false,
-      });
-    }
-    const subConsume = preConsumedQuota <= 0 ? 1 : preConsumedQuota;
-    const funding = new SubscriptionFunding({
-      requestId: relayInfo.requestId,
-      userId: relayInfo.userId,
-      modelName: relayInfo.billingModelName || relayInfo.originModelName,
-      amount: subConsume,
-      hooks: deps.subscriptionHooks,
-      sleepFn: deps.sleepFn,
+  let userQuota: number;
+  try {
+    userQuota = await deps.store.getUserQuota(relayInfo.userId, false);
+  } catch (err) {
+    throw new NewApiError(err instanceof Error ? err.message : String(err), {
+      statusCode: 500,
+      errorType: 'new_api_error',
+      errorCode: ERROR_CODE_QUERY_DATA_ERROR,
+      skipRetry: true,
     });
-    const session = new BillingSession(relayInfo, funding, deps);
-    await session.executeInitialPreConsume(subConsume);
-    return session;
-  };
-
-  switch (pref) {
-    case 'subscription_only':
-      return trySubscription();
-
-    case 'wallet_only':
-      return tryWallet();
-
-    case 'wallet_first': {
-      try {
-        return await tryWallet();
-      } catch (err) {
-        if (
-          err instanceof NewApiError &&
-          err.errorCode === ERROR_CODE_INSUFFICIENT_USER_QUOTA &&
-          deps.subscriptionHooks
-        ) {
-          return trySubscription();
-        }
-        throw err;
-      }
-    }
-
-    case 'subscription_first':
-    default: {
-      if (!deps.subscriptionHooks) {
-        return tryWallet();
-      }
-      let hasSub: boolean;
-      try {
-        hasSub = await deps.subscriptionHooks.hasActiveUserSubscription(
-          relayInfo.userId,
-        );
-      } catch (err) {
-        throw new NewApiError(
-          err instanceof Error ? err.message : String(err),
-          {
-            statusCode: 500,
-            errorType: 'new_api_error',
-            errorCode: ERROR_CODE_QUERY_DATA_ERROR,
-            skipRetry: true,
-          },
-        );
-      }
-      if (!hasSub) {
-        return tryWallet();
-      }
-
-      try {
-        return await trySubscription();
-      } catch (err) {
-        if (
-          err instanceof NewApiError &&
-          err.errorCode === ERROR_CODE_INSUFFICIENT_USER_QUOTA
-        ) {
-          let allowOverflow: boolean;
-          try {
-            allowOverflow =
-              await deps.subscriptionHooks.userActiveSubscriptionsAllowWalletOverflow(
-                relayInfo.userId,
-              );
-          } catch (overflowErr) {
-            throw new NewApiError(
-              overflowErr instanceof Error
-                ? overflowErr.message
-                : String(overflowErr),
-              {
-                statusCode: 500,
-                errorType: 'new_api_error',
-                errorCode: ERROR_CODE_QUERY_DATA_ERROR,
-                skipRetry: true,
-              },
-            );
-          }
-          if (allowOverflow) {
-            return tryWallet();
-          }
-        }
-        throw err;
-      }
-    }
   }
+
+  if (userQuota <= 0) {
+    const rem = formatQuotaForNotice(userQuota, deps.optionCenter);
+    throw new NewApiError(`Insufficient user quota (remaining: ${rem})`, {
+      statusCode: 403,
+      errorType: 'new_api_error',
+      errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
+      skipRetry: true,
+      recordErrorLog: false,
+    });
+  }
+  if (userQuota - preConsumedQuota < 0) {
+    const rem = formatQuotaForNotice(userQuota, deps.optionCenter);
+    const req = formatQuotaForNotice(preConsumedQuota, deps.optionCenter);
+    throw new NewApiError(
+      `Pre-consume quota insufficient (remaining: ${rem}, required: ${req})`,
+      {
+        statusCode: 403,
+        errorType: 'new_api_error',
+        errorCode: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
+        skipRetry: true,
+        recordErrorLog: false,
+      },
+    );
+  }
+
+  relayInfo.userQuota = userQuota;
+  const funding = new WalletFunding(relayInfo.userId, deps.store);
+  const session = new BillingSession(relayInfo, funding, deps);
+  await session.executeInitialPreConsume(preConsumedQuota);
+  return session;
 }
 
 /**
@@ -1071,42 +633,16 @@ export async function settleBilling(
   deps: BillingSessionDeps,
 ): Promise<void> {
   if (relayInfo.billing !== null) {
-    const preConsumed = relayInfo.billing.getPreConsumedQuota();
     await relayInfo.billing.settle(actualQuota);
 
     if (actualQuota !== 0 && deps.notificationService) {
-      if (relayInfo.billingSource === BILLING_SOURCE_SUBSCRIPTION) {
-        if (
-          relayInfo.subscriptionId > 0 &&
-          relayInfo.subscriptionAmountTotal > 0
-        ) {
-          const usedBefore =
-            relayInfo.subscriptionAmountUsedAfterPreConsume -
-            relayInfo.subscriptionPreConsumed;
-          const usedAfter =
-            relayInfo.subscriptionAmountUsedAfterPreConsume +
-            relayInfo.subscriptionPostDelta;
-          await deps.notificationService.checkAndSendQuotaNotify({
-            userId: relayInfo.userId,
-            userEmail: relayInfo.userEmail,
-            userSetting: relayInfo.userSetting,
-            beforeQuota: relayInfo.subscriptionAmountTotal - usedBefore,
-            afterQuota: relayInfo.subscriptionAmountTotal - usedAfter,
-            isSubscription: true,
-          });
-        }
-      } else {
-        const delta = actualQuota - preConsumed;
-        const afterQuota = relayInfo.userQuota - (delta + preConsumed);
-        await deps.notificationService.checkAndSendQuotaNotify({
-          userId: relayInfo.userId,
-          userEmail: relayInfo.userEmail,
-          userSetting: relayInfo.userSetting,
-          beforeQuota: relayInfo.userQuota,
-          afterQuota,
-          isSubscription: false,
-        });
-      }
+      await deps.notificationService.checkAndSendQuotaNotify({
+        userId: relayInfo.userId,
+        userEmail: relayInfo.userEmail,
+        userSetting: relayInfo.userSetting,
+        beforeQuota: relayInfo.userQuota,
+        afterQuota: relayInfo.userQuota - actualQuota,
+      });
     }
     return;
   }

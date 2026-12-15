@@ -33,24 +33,24 @@ if redis.call('EXISTS', KEYS[2]) == 1 then
   return 0
 end
 local exists = redis.call('EXISTS', KEYS[1])
-if exists == 1 and (ARGV[21] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[22]) then
-  redis.call('EXPIRE', KEYS[1], ARGV[18])
+if exists == 1 and (ARGV[18] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[19]) then
+  redis.call('EXPIRE', KEYS[1], ARGV[15])
   return 2
 end
-redis.call('HDEL', KEYS[1], 'DeletedAt')
+redis.call('HDEL', KEYS[1], 'DeletedAt', 'Group', 'AutoGroups', 'CrossGroupRetry')
 redis.call('HSET', KEYS[1],
   'Id', ARGV[1], 'UserId', ARGV[2], 'Status', ARGV[3], 'Name', ARGV[4],
   'CreatedTime', ARGV[5], 'ExpiredTime', ARGV[7],
   'UnlimitedQuota', ARGV[8], 'ModelLimitsEnabled', ARGV[9], 'ModelLimits', ARGV[10],
-  'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
-  'AutoGroups', ARGV[14], 'AllowUserQuotaQuery', ARGV[17],
-  'CacheExpiresAt', ARGV[19], 'CacheMAC', ARGV[20])
-for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[15]}, {'UsedQuota', ARGV[16]}}) do
+  'AllowIps', ARGV[11],
+  'AllowUserQuotaQuery', ARGV[14],
+  'CacheExpiresAt', ARGV[16], 'CacheMAC', ARGV[17])
+for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[12]}, {'UsedQuota', ARGV[13]}}) do
   if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
     redis.call('HSET', KEYS[1], counter[1], counter[2])
   end
 end
-redis.call('EXPIRE', KEYS[1], ARGV[18])
+redis.call('EXPIRE', KEYS[1], ARGV[15])
 if exists == 1 then
   return 2
 end
@@ -128,12 +128,8 @@ export function computeTokenCacheMac(params: {
       ModelLimits: params.token.modelLimits,
       AllowIps: normalizedAllowIps,
       UsedQuota: 0,
-      Group: params.token.group,
-      CrossGroupRetry: params.token.crossGroupRetry,
-      AutoGroups: params.token.autoGroups,
       AllowUserQuotaQuery: params.token.allowUserQuotaQuery,
     },
-    AutoGroups: params.token.autoGroups,
     CacheExpiresAt: params.cacheExpiresAtMs,
   });
   return computeAuthCacheMac(
@@ -263,7 +259,6 @@ export class TokenCacheManager {
     const usedQuota = parseStrictInt(hash.UsedQuota);
     const unlimitedQuota = parseBoolField(hash.UnlimitedQuota);
     const modelLimitsEnabled = parseBoolField(hash.ModelLimitsEnabled);
-    const crossGroupRetry = parseBoolField(hash.CrossGroupRetry);
     const allowUserQuotaQuery = parseBoolField(hash.AllowUserQuotaQuery);
     const cacheExpiresAtMs = parseStrictInt(hash.CacheExpiresAt);
 
@@ -279,7 +274,6 @@ export class TokenCacheManager {
       usedQuota === undefined ||
       unlimitedQuota === undefined ||
       modelLimitsEnabled === undefined ||
-      crossGroupRetry === undefined ||
       allowUserQuotaQuery === undefined ||
       cacheExpiresAtMs === undefined
     ) {
@@ -301,9 +295,6 @@ export class TokenCacheManager {
       modelLimits: hash.ModelLimits ?? '',
       allowIps: hash.AllowIps ?? '',
       usedQuota,
-      group: hash.Group ?? '',
-      crossGroupRetry,
-      autoGroups: hash.AutoGroups ?? '',
       allowUserQuotaQuery,
       deletedAt: null,
     };
@@ -402,9 +393,6 @@ export class TokenCacheManager {
       String(token.modelLimitsEnabled),
       token.modelLimits,
       token.allowIps ?? '',
-      token.group,
-      String(token.crossGroupRetry),
-      token.autoGroups,
       String(token.remainQuota),
       String(token.usedQuota),
       String(token.allowUserQuotaQuery),

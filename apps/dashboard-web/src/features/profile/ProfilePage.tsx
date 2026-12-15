@@ -207,9 +207,6 @@ export function ProfilePage() {
               <Text size="small" className="block text-ink-muted">
                 @{activeUser.username}
                 {activeUser.email ? ` · ${activeUser.email}` : ''}
-                {activeUser.group
-                  ? ` · ${t('Group')}: ${activeUser.group}`
-                  : ''}
               </Text>
             </div>
           </div>
@@ -370,7 +367,7 @@ export function ProfilePage() {
           {settingsForm.notify_type === 'webhook' && (
             <div className="grid gap-4 sm:grid-cols-2">
               <FormControl id="profile-webhook-url" required>
-                <FormControl.Label>Webhook URL</FormControl.Label>
+                <FormControl.Label>{t('Webhook URL')}</FormControl.Label>
                 <TextInput
                   id="profile-webhook-url"
                   placeholder="https://hooks.example.com/notify"
@@ -403,7 +400,7 @@ export function ProfilePage() {
 
           {settingsForm.notify_type === 'bark' && (
             <FormControl id="profile-bark-url" required>
-              <FormControl.Label>Bark URL</FormControl.Label>
+              <FormControl.Label>{t('Bark URL')}</FormControl.Label>
               <TextInput
                 id="profile-bark-url"
                 placeholder="https://api.day.app/your-key"
@@ -422,7 +419,7 @@ export function ProfilePage() {
           {settingsForm.notify_type === 'gotify' && (
             <div className="grid gap-4 sm:grid-cols-2">
               <FormControl id="profile-gotify-url" required>
-                <FormControl.Label>Gotify URL</FormControl.Label>
+                <FormControl.Label>{t('Gotify URL')}</FormControl.Label>
                 <TextInput
                   id="profile-gotify-url"
                   placeholder="https://gotify.example.com"
@@ -437,7 +434,7 @@ export function ProfilePage() {
                 />
               </FormControl>
               <FormControl id="profile-gotify-token" required>
-                <FormControl.Label>Gotify Token</FormControl.Label>
+                <FormControl.Label>{t('Gotify Token')}</FormControl.Label>
                 <TextInput
                   id="profile-gotify-token"
                   value={settingsForm.gotify_token}

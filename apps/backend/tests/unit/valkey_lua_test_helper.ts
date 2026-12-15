@@ -134,29 +134,29 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
           strings.delete(fenceKey);
           expiresAtMs.delete(fenceKey);
         }
-        if (argv[9] === '0' && !hashes.has(userKey)) {
+        if (argv[8] === '0' && !hashes.has(userKey)) {
           return 1;
         }
         const existingHash = hashes.get(userKey) ?? {};
         const nextHash: Record<string, string> = {
           ...existingHash,
           Id: argv[1],
-          Group: argv[2],
-          Email: argv[3],
-          Status: argv[4],
-          Role: argv[5],
-          Username: argv[6],
-          Setting: argv[7],
+          Email: argv[2],
+          Status: argv[3],
+          Role: argv[4],
+          Username: argv[5],
+          Setting: argv[6],
           AuthVersion: argv[0],
-          CacheSchema: argv[8],
-          CacheExpiresAt: argv[12],
-          CacheMAC: argv[13],
+          CacheSchema: argv[7],
+          CacheExpiresAt: argv[11],
+          CacheMAC: argv[12],
         };
-        if (argv[9] === '1' && !/^-?\d+$/.test(existingHash.Quota ?? '')) {
-          nextHash.Quota = argv[10];
+        delete nextHash.Group;
+        if (argv[8] === '1' && !/^-?\d+$/.test(existingHash.Quota ?? '')) {
+          nextHash.Quota = argv[9];
         }
         hashes.set(userKey, nextHash);
-        expiresAtMs.set(userKey, nowMs() + Number(argv[11]) * 1000);
+        expiresAtMs.set(userKey, nowMs() + Number(argv[10]) * 1000);
         return 1;
       }
 
@@ -275,9 +275,9 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
         const existingHash = hashes.get(cacheKey) ?? {};
         if (
           exists &&
-          (argv[20] !== 'true' || (existingHash.CacheMAC ?? '') !== argv[21])
+          (argv[17] !== 'true' || (existingHash.CacheMAC ?? '') !== argv[18])
         ) {
-          expiresAtMs.set(cacheKey, nowMs() + Number(argv[17]) * 1000);
+          expiresAtMs.set(cacheKey, nowMs() + Number(argv[14]) * 1000);
           return 2;
         }
         const nextHash: Record<string, string> = {
@@ -292,25 +292,25 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
           ModelLimitsEnabled: argv[8],
           ModelLimits: argv[9],
           AllowIps: argv[10],
-          Group: argv[11],
-          CrossGroupRetry: argv[12],
-          AutoGroups: argv[13],
-          AllowUserQuotaQuery: argv[16],
-          CacheExpiresAt: argv[18],
-          CacheMAC: argv[19],
+          AllowUserQuotaQuery: argv[13],
+          CacheExpiresAt: argv[15],
+          CacheMAC: argv[16],
         };
         delete nextHash.DeletedAt;
+        delete nextHash.Group;
+        delete nextHash.CrossGroupRetry;
+        delete nextHash.AutoGroups;
         if (!/^-?\d+$/.test(nextHash.AccessedTime ?? '')) {
           nextHash.AccessedTime = argv[5];
         }
         if (!/^-?\d+$/.test(nextHash.RemainQuota ?? '')) {
-          nextHash.RemainQuota = argv[14];
+          nextHash.RemainQuota = argv[11];
         }
         if (!/^-?\d+$/.test(nextHash.UsedQuota ?? '')) {
-          nextHash.UsedQuota = argv[15];
+          nextHash.UsedQuota = argv[12];
         }
         hashes.set(cacheKey, nextHash);
-        expiresAtMs.set(cacheKey, nowMs() + Number(argv[17]) * 1000);
+        expiresAtMs.set(cacheKey, nowMs() + Number(argv[14]) * 1000);
         return exists ? 2 : 1;
       }
 

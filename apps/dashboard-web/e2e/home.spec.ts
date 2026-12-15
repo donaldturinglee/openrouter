@@ -112,6 +112,39 @@ test.describe('Home, Sign-In, 404, and Loading', () => {
     expect(themeUnoccluded).toBe(true);
   });
 
+  test('keeps Chinese on direct auth visits and passes the locale to password recovery', async ({
+    page,
+  }) => {
+    await page.route('**/api/status', (route) =>
+      route.fulfill({
+        json: {success: true, data: {password_login_enabled: true}},
+      }),
+    );
+    await page.route('**/api/reset_password*', (route) =>
+      route.fulfill({json: {success: true}}),
+    );
+    await page.goto('/');
+    await page
+      .getByRole('button', {name: /Change language|切换语言/})
+      .first()
+      .click();
+    await page.getByRole('menuitemradio', {name: '简体中文'}).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+
+    await page.goto('/signin');
+    await expect(page.getByTestId('signin-card')).toBeVisible();
+    await expect(page.getByText('创建新账户')).toHaveCount(0);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await page.goto('/forgot-password');
+    await expect(
+      page.getByText('请输入绑定的邮箱地址以接收密码重置链接'),
+    ).toBeVisible();
+    await page.locator('input[type=email]').fill('test@example.com');
+    const request = page.waitForRequest('**/api/reset_password*');
+    await page.getByRole('button', {name: '发送重置链接'}).click();
+    expect(await (await request).headerValue('accept-language')).toBe('zh-CN');
+  });
+
   test('renders OpenRouter-style split hero, featured models routing, 3-step SDK quickstart, and leaderboard filters', async ({
     page,
   }) => {

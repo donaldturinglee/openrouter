@@ -135,7 +135,7 @@ export function SystemInfoPage() {
             data-testid="system-runtime-health-card"
           >
             <div>
-              <span className="text-ink-muted">CPU / Mem / Disk: </span>
+              <span className="text-ink-muted">{t('CPU / Mem / Disk')}: </span>
               <strong>
                 {perfStats?.sample?.cpuPercent ?? 0}% /{' '}
                 {perfStats?.sample?.memoryPercent ?? 0}% /{' '}
@@ -154,7 +154,7 @@ export function SystemInfoPage() {
                   </strong>
                 </div>
                 <div>
-                  <span className="text-ink-muted">Heap: </span>
+                  <span className="text-ink-muted">{t('Heap')}: </span>
                   <strong>
                     {formatBytes(
                       perfStats.process_memory.heap_used_bytes ?? 0,
@@ -188,7 +188,7 @@ export function SystemInfoPage() {
                     {t('Log retention days')}
                   </FormControl.Label>
                   <TextInput
-                    aria-label="Log retention days"
+                    aria-label={t('Log retention days')}
                     value={retentionDays}
                     onChange={(e) => setRetentionDays(e.target.value)}
                   />
@@ -334,7 +334,7 @@ export function Chat2LinkPage() {
     useSystemConfigStore((s) => s.serverAddress) ||
     (typeof window !== 'undefined'
       ? window.location.origin
-      : 'http://localhost:3000');
+      : 'http://localhost:8000');
   const [selectedId, setSelectedId] = useState<number>(0);
   const [resolvedUrl, setResolvedUrl] = useState('');
 
@@ -380,7 +380,7 @@ export function Chat2LinkPage() {
         <FormControl>
           <FormControl.Label>{t('Select API Key')}</FormControl.Label>
           <NativeSelect
-            aria-label="Select API Key"
+            aria-label={t('Select API Key')}
             value={String(selectedId || tokens?.[0]?.id || '')}
             onChange={(e) => setSelectedId(Number(e.target.value))}
           >

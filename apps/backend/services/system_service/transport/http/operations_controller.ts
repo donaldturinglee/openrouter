@@ -210,9 +210,6 @@ export function createOperationsRouter(deps: {
       ...(typeof req.query.model_name === 'string' && req.query.model_name
         ? {modelName: req.query.model_name}
         : {}),
-      ...(typeof req.query.group === 'string' && req.query.group
-        ? {group: req.query.group}
-        : {}),
       ...(startTs !== undefined ? {startTimestamp: startTs} : {}),
       ...(endTs !== undefined ? {endTimestamp: endTs} : {}),
     });
@@ -235,9 +232,6 @@ export function createOperationsRouter(deps: {
         ...(typeof req.query.model_name === 'string' && req.query.model_name
           ? {modelName: req.query.model_name}
           : {}),
-        ...(typeof req.query.group === 'string' && req.query.group
-          ? {group: req.query.group}
-          : {}),
         ...(startTs !== undefined ? {startTimestamp: startTs} : {}),
         ...(endTs !== undefined ? {endTimestamp: endTs} : {}),
       });
@@ -254,14 +248,14 @@ export function createOperationsRouter(deps: {
   router.get('/data/perf-metrics/summary', adminAuth, async (req, res) => {
     const startTs = parseOptionalInt(req.query.start_timestamp);
     const endTs = parseOptionalInt(req.query.end_timestamp);
-    const data = await deps.perfMetricsService.queryAdminMultiGroupSummary({
+    const items = await deps.perfMetricsService.querySummary({
       ...(typeof req.query.model_name === 'string' && req.query.model_name
         ? {modelName: req.query.model_name}
         : {}),
       ...(startTs !== undefined ? {startTimestamp: startTs} : {}),
       ...(endTs !== undefined ? {endTimestamp: endTs} : {}),
     });
-    sendApiSuccess(res, data);
+    sendApiSuccess(res, {items});
   });
 
   // ==========================================================================

@@ -484,7 +484,7 @@ describe('Phase 1 unit security, crypto, cache fencing, email, and rate-limiting
         }),
     });
 
-    await emailSvc.sendRegistrationVerificationEmail(
+    await emailSvc.sendPasswordResetEmail(
       'cleanuser@allowed.org',
       'a1b2c3',
       'zh-CN',
@@ -500,7 +500,7 @@ describe('Phase 1 unit security, crypto, cache fencing, email, and rate-limiting
       {key: 'EmailProvider', value: 'resend'},
     ]);
     await expect(
-      emailSvc.sendRegistrationVerificationEmail(
+      emailSvc.sendPasswordResetEmail(
         'cleanuser@allowed.org',
         '123456',
         'en-US',

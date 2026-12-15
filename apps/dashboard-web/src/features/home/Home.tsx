@@ -317,7 +317,9 @@ export function Home(props: {overrideContent?: string} = {}) {
               <div className="lg:col-span-7">
                 <div className="inline-flex items-center gap-2 rounded-full border border-line bg-canvas px-3 py-1 font-mono text-[11.5px] tracking-[0.03em] text-ink-muted">
                   <SparkIcon className="h-3 w-3 text-gc-clay" />
-                  <span>{systemName} · LLM Router</span>
+                  <span>
+                    {systemName} · {t('LLM Router')}
+                  </span>
                 </div>
 
                 <h1
@@ -338,7 +340,7 @@ export function Home(props: {overrideContent?: string} = {}) {
                   >
                     {t('better uptime')}
                   </AppLink>
-                  , {t('no subscription.')}
+                  .
                 </p>
 
                 {/* OpenRouter.ai Signature Interactive Message / Routing Input Card */}
@@ -402,7 +404,7 @@ export function Home(props: {overrideContent?: string} = {}) {
                 {/* Primary Hero CTAs */}
                 <div className="mt-6 flex flex-wrap items-center gap-3">
                   <AppLink
-                    to={isAuthenticated ? '/keys' : '/sign-up'}
+                    to={isAuthenticated ? '/keys' : '/signin'}
                     className="gc-btn-primary"
                   >
                     <span>
@@ -644,12 +646,12 @@ export function Home(props: {overrideContent?: string} = {}) {
                       1
                     </span>
                     <h3 className="font-sans text-[18.5px] font-bold text-ink">
-                      {t('Signup')}
+                      {t('Sign in')}
                     </h3>
                   </div>
                   <p className="mt-3 text-[14.5px] leading-relaxed text-ink-muted">
                     {t(
-                      'Create an account to get started. Configure team groups, WebAuthn Passkeys, or Bring Your Own Key (BYOK) channels.',
+                      'Sign in with your email and password, a passkey, or a linked account. Contact your administrator if you need access.',
                     )}
                   </p>
                 </div>
@@ -659,10 +661,10 @@ export function Home(props: {overrideContent?: string} = {}) {
                     OAuth / SSO
                   </span>
                   <span className="rounded-md bg-canvas px-2 py-1 text-ink">
-                    Passkey
+                    {t('Passkey')}
                   </span>
                   <span className="rounded-md bg-canvas px-2 py-1 text-ink">
-                    Email
+                    {t('Email')}
                   </span>
                 </div>
               </article>
@@ -679,7 +681,7 @@ export function Home(props: {overrideContent?: string} = {}) {
                   </div>
                   <p className="mt-3 text-[14.5px] leading-relaxed text-ink-muted">
                     {t(
-                      'Top up credits, redeem quota codes, or assign per-group billing ratios—use them across every model and upstream provider.',
+                      'Administrators assign user quotas and set billing ratios by model and provider.',
                     )}
                   </p>
                 </div>
@@ -689,7 +691,7 @@ export function Home(props: {overrideContent?: string} = {}) {
                     {t('Atomic Pre-Consume')}
                   </span>
                   <span className="font-mono font-semibold text-ink">
-                    USD · CNY · Quota
+                    USD · CNY · {t('Quota')}
                   </span>
                 </div>
               </article>
@@ -1092,11 +1094,11 @@ export function Home(props: {overrideContent?: string} = {}) {
               </p>
               <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
                 <AppLink
-                  to={isAuthenticated ? '/keys' : '/sign-up'}
+                  to={isAuthenticated ? '/keys' : '/signin'}
                   className="gc-btn-primary"
                 >
                   <span>
-                    {isAuthenticated ? t('Get API Key') : t('Create Account')}
+                    {isAuthenticated ? t('Get API Key') : t('Sign in')}
                   </span>
                   <ArrowRightIcon className="h-4 w-4" />
                 </AppLink>

@@ -56,9 +56,9 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
     groupKey: 'Console',
     items: [
       {
-        key: 'dashboard',
+        key: 'overview',
         labelKey: 'Dashboard',
-        to: '/dashboard',
+        to: '/overview',
         icon: GaugeRegular,
       },
       {
@@ -136,24 +136,6 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
       },
       {key: 'users', labelKey: 'Users', to: '/users', icon: PeopleRegular},
       {
-        key: 'redemption-codes',
-        labelKey: 'Redemption Codes',
-        to: '/redemption-codes',
-        icon: KeyRegular,
-      },
-      {
-        key: 'subscriptions',
-        labelKey: 'Subscriptions',
-        to: '/subscriptions',
-        icon: WalletRegular,
-      },
-      {
-        key: 'task-plugins',
-        labelKey: 'Task Plugins',
-        to: '/task-plugins',
-        icon: AppsRegular,
-      },
-      {
         key: 'request-processing',
         labelKey: 'Request Processing',
         to: '/request-processing',
@@ -181,7 +163,11 @@ function SidebarMenuContent(props: {
   onNavigate?: () => void;
 }) {
   const {t} = useTranslation();
-  const location = useLocation();
+  const {pathname} = useLocation();
+  const isActive = (item: SidebarNavEntry) =>
+    pathname === item.to ||
+    pathname.startsWith(`${item.to}/`) ||
+    (item.key === 'overview' && pathname.startsWith('/dashboard/'));
   const visibleGroups = SIDEBAR_GROUPS.filter(
     (g) => !g.adminOnly || props.isAdmin,
   );
@@ -192,9 +178,7 @@ function SidebarMenuContent(props: {
         {visibleGroups
           .flatMap((group) => group.items)
           .map((item) => {
-            const active =
-              location.pathname === item.to ||
-              location.pathname.startsWith(`${item.to}/`);
+            const active = isActive(item);
             return (
               <Tooltip key={item.key} text={t(item.labelKey)} direction="e">
                 <IconButton
@@ -221,9 +205,7 @@ function SidebarMenuContent(props: {
           </ActionList.GroupHeading>
           {group.items.map((item) => {
             const Icon = item.icon as ElementType;
-            const active =
-              location.pathname === item.to ||
-              location.pathname.startsWith(`${item.to}/`);
+            const active = isActive(item);
             return (
               <LinkItem
                 key={item.key}

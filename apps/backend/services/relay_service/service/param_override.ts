@@ -719,9 +719,6 @@ function buildOverrideContext(
   const upstreamModel = info.getUpstreamModelName();
   const ctx: Record<string, unknown> = {
     user_id: info.userId,
-    user_group: info.userGroup,
-    token_group: info.tokenGroup,
-    using_group: info.usingGroup,
     model: upstreamModel || info.originModelName,
     upstream_model: upstreamModel,
     original_model: info.originModelName,

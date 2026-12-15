@@ -46,7 +46,6 @@ export interface LogRecordItem {
   channel: number;
   channel_name: string;
   token_id: number;
-  group: string;
   ip: string;
   request_id: string;
   upstream_request_id: string;
@@ -70,7 +69,6 @@ interface ParsedLogOther {
   frt?: number;
   request_path?: string;
   model_ratio?: number;
-  group_ratio?: number;
   completion_ratio?: number;
   cache_tokens?: number;
   is_model_mapped?: boolean;
@@ -96,7 +94,6 @@ const FILTER_KEYS = [
   'scope',
   'type',
   'model_name',
-  'group',
   'token_name',
   'username',
   'channel',
@@ -123,17 +120,17 @@ function parseLogOtherSafe(raw: string): ParsedLogOther {
 function getLogTypeLabel(type: number, t: (k: string) => string): string {
   switch (type) {
     case 1:
-      return t('Top-up');
+      return t('Quota adjustment');
     case 2:
       return t('Consume');
     case 3:
       return t('Manage');
     case 4:
-      return t('System');
+      return t('System log');
     case 5:
       return t('Error');
     case 6:
-      return t('Refund');
+      return t('Quota refund');
     case 7:
       return t('Login');
     default:
@@ -170,9 +167,6 @@ export function UsageLogsPage() {
     }
     if (tableState.filters.model_name) {
       sp.set('model_name', tableState.filters.model_name);
-    }
-    if (tableState.filters.group) {
-      sp.set('group', tableState.filters.group);
     }
     if (tableState.filters.token_name) {
       sp.set('token_name', tableState.filters.token_name);
@@ -290,13 +284,10 @@ export function UsageLogsPage() {
         ] satisfies UrlDataTableColumn<LogRecordItem>[])
       : []),
     {
-      id: 'token_group',
-      header: `${t('API Keys')} / ${t('Group')}`,
+      id: 'token',
+      header: t('API Keys'),
       renderCell: (row) => (
-        <div className="space-y-0.5 text-xs">
-          <div>{maskValue(row.token_name) || '-'}</div>
-          {row.group && <Badge variant="default">{maskValue(row.group)}</Badge>}
-        </div>
+        <span className="text-xs">{maskValue(row.token_name) || '-'}</span>
       ),
     },
     {
@@ -341,7 +332,7 @@ export function UsageLogsPage() {
     },
     {
       id: 'tokens',
-      header: 'Tokens (In / Out)',
+      header: t('Tokens (In / Out)'),
       align: 'end',
       renderCell: (row) => {
         const other = parseLogOtherSafe(row.other);
@@ -353,7 +344,7 @@ export function UsageLogsPage() {
             </div>
             {(other.cache_tokens ?? 0) > 0 && (
               <div className="text-ink-muted">
-                Cache: {formatNumber(other.cache_tokens!, language)}
+                {t('Cache')}: {formatNumber(other.cache_tokens!, language)}
               </div>
             )}
           </div>
@@ -461,7 +452,7 @@ export function UsageLogsPage() {
         </Card>
         <Card className="p-3.5">
           <Text size="small" className="text-ink-muted">
-            RPM (60s)
+            {t('RPM (60s)')}
           </Text>
           <div className="mt-1 font-mono text-lg font-semibold">
             {formatNumber(statData?.rpm ?? 0, language)}
@@ -469,7 +460,7 @@ export function UsageLogsPage() {
         </Card>
         <Card className="p-3.5">
           <Text size="small" className="text-ink-muted">
-            TPM (60s)
+            {t('TPM (60s)')}
           </Text>
           <div className="mt-1 font-mono text-lg font-semibold">
             {formatNumber(statData?.tpm ?? 0, language)}
@@ -507,10 +498,16 @@ export function UsageLogsPage() {
                 {t('Consume')}
               </NativeSelect.Option>
               <NativeSelect.Option value="5">{t('Error')}</NativeSelect.Option>
-              <NativeSelect.Option value="1">{t('Top-up')}</NativeSelect.Option>
+              <NativeSelect.Option value="1">
+                {t('Quota adjustment')}
+              </NativeSelect.Option>
               <NativeSelect.Option value="3">{t('Manage')}</NativeSelect.Option>
-              <NativeSelect.Option value="4">{t('System')}</NativeSelect.Option>
-              <NativeSelect.Option value="6">{t('Refund')}</NativeSelect.Option>
+              <NativeSelect.Option value="4">
+                {t('System log')}
+              </NativeSelect.Option>
+              <NativeSelect.Option value="6">
+                {t('Quota refund')}
+              </NativeSelect.Option>
               <NativeSelect.Option value="7">{t('Login')}</NativeSelect.Option>
             </NativeSelect>
           </FormControl>
@@ -529,9 +526,9 @@ export function UsageLogsPage() {
           </FormControl>
 
           <FormControl>
-            <FormControl.Label>Request ID</FormControl.Label>
+            <FormControl.Label>{t('Request ID')}</FormControl.Label>
             <TextInput
-              aria-label="Filter by Request ID"
+              aria-label={t('Filter by Request ID')}
               value={tableState.filters.request_id}
               onChange={(e) =>
                 tableState.setFilter('request_id', e.target.value)
@@ -556,9 +553,9 @@ export function UsageLogsPage() {
                 />
               </FormControl>
               <FormControl>
-                <FormControl.Label>Channel ID</FormControl.Label>
+                <FormControl.Label>{t('Channel ID')}</FormControl.Label>
                 <TextInput
-                  aria-label="Filter by Channel ID"
+                  aria-label={t('Filter by Channel ID')}
                   value={tableState.filters.channel}
                   onChange={(e) =>
                     tableState.setFilter('channel', e.target.value)
@@ -642,13 +639,15 @@ export function UsageLogsPage() {
           <div className="space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <span className="text-ink-muted">Request ID:</span>{' '}
+                <span className="text-ink-muted">{t('Request ID')}:</span>{' '}
                 <span className="font-mono">
                   {selectedLog.request_id || '-'}
                 </span>
               </div>
               <div>
-                <span className="text-ink-muted">Upstream Request ID:</span>{' '}
+                <span className="text-ink-muted">
+                  {t('Upstream Request ID')}:
+                </span>{' '}
                 <span className="font-mono">
                   {selectedLog.upstream_request_id || '-'}
                 </span>
@@ -683,7 +682,7 @@ export function UsageLogsPage() {
 
             <div>
               <div className="mb-1 font-medium text-ink-muted">
-                Metadata (`other`):
+                {t('Metadata (`other`)')}:
               </div>
               <pre className="bg-surface-subtle max-h-60 overflow-auto rounded border border-line p-2.5 font-mono">
                 {selectedLog.other}

@@ -15,6 +15,7 @@ import {
   type DnsLookupAllFn,
 } from '../../../framework/security/ssrf_protection.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
+import {DEFAULT_SERVER_ADDRESS} from '../../../infrastructure/configuration/application.js';
 import {lookupGjsonPath} from '../../billing_service/service/tiered_expr_runtime.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {
@@ -50,7 +51,6 @@ export const RESERVED_OAUTH_PROVIDER_SLUGS = new Set<string>([
   'wechat',
   'email',
   'state',
-  'plugin',
 ]);
 
 export type OAuthFlowIntent = 'login' | 'bind' | 'verify';
@@ -309,7 +309,6 @@ export interface UpsertCustomOauthProviderInput {
   email_verified_path?: string;
   access_policy?: string;
   access_denied_message?: string;
-  auto_register?: boolean;
 }
 
 export type OauthCallbackOutcome =
@@ -388,7 +387,7 @@ export class OauthFederationService {
   private buildRedirectUri(providerSlug: string): string {
     const base = (
       this.deps.optionCenter.get('ServerAddress').trim() ||
-      'http://localhost:3000'
+      DEFAULT_SERVER_ADDRESS
     ).replace(/\/+$/, '');
     return `${base}/oauth/${encodeURIComponent(providerSlug)}`;
   }
@@ -551,7 +550,6 @@ export class OauthFederationService {
         'email_verified',
       accessPolicy,
       accessDeniedMessage: (input.access_denied_message ?? '').trim(),
-      autoRegister: input.auto_register !== false,
     };
   }
 
@@ -867,7 +865,7 @@ export class OauthFederationService {
         payload: JSON.stringify({
           code_verifier: codeVerifier,
           nonce,
-          redirect_path: params.redirectPath ?? '/dashboard',
+          redirect_path: params.redirectPath ?? '/overview',
         }),
         now: nowDate,
       },
@@ -1042,7 +1040,6 @@ export class OauthFederationService {
     // Resolve external identity & profile according to provider driver
     let externalId: string;
     let extUsername: string;
-    let extDisplayName: string;
     let extEmail = '';
     let githubAccessToken = '';
     let customProvider: CustomOauthProviderRow | null = null;
@@ -1083,7 +1080,6 @@ export class OauthFederationService {
       }
       externalId = String(ghProfile.id); // Permanent numeric ID (`ROADMAP.md:347`)!
       extUsername = String(ghProfile.login ?? '');
-      extDisplayName = String(ghProfile.name ?? extUsername);
       extEmail = String(ghProfile.email ?? '')
         .trim()
         .toLowerCase();
@@ -1118,7 +1114,6 @@ export class OauthFederationService {
       const profile = (await userResp.json()) as Record<string, unknown>;
       externalId = String(profile.id ?? '');
       extUsername = String(profile.username ?? '');
-      extDisplayName = String(profile.global_name ?? extUsername);
       extEmail =
         profile.verified === true
           ? String(profile.email ?? '')
@@ -1161,7 +1156,6 @@ export class OauthFederationService {
       }
       externalId = String(profile.id ?? '');
       extUsername = String(profile.username ?? '');
-      extDisplayName = String(profile.name ?? extUsername);
     } else if (slug === 'oidc') {
       const tokData = await this.exchangeOauthToken({
         tokenEndpoint:
@@ -1201,7 +1195,6 @@ export class OauthFederationService {
       }
       externalId = String(claims.sub ?? '');
       extUsername = String(claims.preferred_username ?? claims.sub ?? '');
-      extDisplayName = String(claims.name ?? extUsername);
       extEmail =
         claims.email_verified !== false
           ? String(claims.email ?? '')
@@ -1274,7 +1267,6 @@ export class OauthFederationService {
           verifiedIdToken.payload.name ??
           externalId,
       );
-      extDisplayName = String(verifiedIdToken.payload.name ?? extUsername);
     } else {
       // Custom OAuth/OIDC provider (`ROADMAP.md:351`)
       const [foundCustom] = await this.deps.db
@@ -1363,10 +1355,6 @@ export class OauthFederationService {
         lookupGjsonPath(mergedClaims, customProvider.usernamePath) ||
           externalId,
       ).trim();
-      extDisplayName = String(
-        lookupGjsonPath(mergedClaims, customProvider.displayNamePath) ||
-          extUsername,
-      ).trim();
       const rawEmail = String(
         lookupGjsonPath(mergedClaims, customProvider.emailPath) ?? '',
       )
@@ -1446,11 +1434,9 @@ export class OauthFederationService {
       slug,
       externalId,
       extUsername,
-      extDisplayName,
-      extEmail,
       githubAccessToken,
       customProvider,
-      redirectPath: consumedState.redirect_path || '/dashboard',
+      redirectPath: consumedState.redirect_path || '/overview',
       ip: params.ip,
       userAgent: params.userAgent,
     });
@@ -1605,8 +1591,6 @@ export class OauthFederationService {
     slug: string;
     externalId: string;
     extUsername: string;
-    extDisplayName: string;
-    extEmail: string;
     githubAccessToken: string;
     customProvider: CustomOauthProviderRow | null;
     redirectPath: string;
@@ -1630,27 +1614,6 @@ export class OauthFederationService {
         )
         .limit(1);
       user = rows[0]?.user;
-
-      if (!user) {
-        if (
-          !params.customProvider.autoRegister ||
-          !this.deps.optionCenter.getBool('RegisterEnabled', true)
-        ) {
-          throw new ResponseError({
-            statusCode: 403,
-            code: 'OAUTH_ACCOUNT_NOT_BOUND',
-            message: 'Account is not bound and auto-registration is disabled',
-          });
-        }
-        user = await this.autoRegisterOauthUser({
-          slug: params.slug,
-          externalId: params.externalId,
-          extUsername: params.extUsername,
-          extDisplayName: params.extDisplayName,
-          extEmail: params.extEmail,
-          customProvider: params.customProvider,
-        });
-      }
     } else if (params.slug === 'github') {
       // 1. Primary lookup by permanent numeric ID (`ROADMAP.md:347`)
       const [exactNumeric] = await this.deps.db
@@ -1758,25 +1721,7 @@ export class OauthFederationService {
           user = {...legacyUser, githubId: params.externalId};
         }
       }
-
-      if (!user) {
-        if (!this.deps.optionCenter.getBool('RegisterEnabled', true)) {
-          throw new ResponseError({
-            statusCode: 403,
-            message: 'New user registration is disabled',
-          });
-        }
-        user = await this.autoRegisterOauthUser({
-          slug: 'github',
-          externalId: params.externalId,
-          extUsername: params.extUsername,
-          extDisplayName: params.extDisplayName,
-          extEmail: params.extEmail,
-          customProvider: null,
-        });
-      }
     } else if (params.slug === 'telegram') {
-      // Telegram ONLY allows already-bound accounts (`TELEGRAM_ACCOUNT_NOT_BOUND`, NO auto-registration! `ROADMAP.md:349`)
       const [tgUser] = await this.deps.db
         .select()
         .from(users)
@@ -1788,8 +1733,7 @@ export class OauthFederationService {
         throw new ResponseError({
           statusCode: 403,
           code: 'TELEGRAM_ACCOUNT_NOT_BOUND',
-          message:
-            'Telegram account is not bound to any existing user (auto-registration is disabled for Telegram)',
+          message: 'Telegram account is not bound to any existing user',
         });
       }
       user = tgUser;
@@ -1806,24 +1750,15 @@ export class OauthFederationService {
         .where(and(colPred, isNull(users.deletedAt)))
         .limit(1);
       user = found;
-      if (!user) {
-        if (!this.deps.optionCenter.getBool('RegisterEnabled', true)) {
-          throw new ResponseError({
-            statusCode: 403,
-            message: 'New user registration is disabled',
-          });
-        }
-        user = await this.autoRegisterOauthUser({
-          slug: params.slug,
-          externalId: params.externalId,
-          extUsername: params.extUsername,
-          extDisplayName: params.extDisplayName,
-          extEmail: params.extEmail,
-          customProvider: null,
-        });
-      }
     }
 
+    if (!user) {
+      throw new ResponseError({
+        statusCode: 403,
+        code: 'OAUTH_ACCOUNT_NOT_BOUND',
+        message: 'This sign-in method is not linked to an existing account',
+      });
+    }
     if (user.status !== 1) {
       throw new ResponseError({
         statusCode: 403,
@@ -1870,69 +1805,6 @@ export class OauthFederationService {
       bundle,
       redirectPath: params.redirectPath,
     };
-  }
-
-  private async autoRegisterOauthUser(params: {
-    slug: string;
-    externalId: string;
-    extUsername: string;
-    extDisplayName: string;
-    extEmail: string;
-    customProvider: CustomOauthProviderRow | null;
-  }): Promise<UserRow> {
-    const nowSec = this.nowSeconds();
-    const baseUsername =
-      params.extUsername.replace(/[^A-Za-z0-9_]/g, '').slice(0, 16) || 'user';
-    const candidateUsername = `${baseUsername}_${crypto.randomBytes(3).toString('hex')}`;
-    const newUserQuota = this.deps.optionCenter.isPaymentComplianceConfirmed()
-      ? Math.max(0, this.deps.optionCenter.getInt('QuotaForNewUser', 0))
-      : 0;
-
-    return this.deps.db.transaction(async (tx) => {
-      const [created] = await tx
-        .insert(users)
-        .values({
-          username: candidateUsername,
-          password: '', // Passwordless OAuth account!
-          displayName: (params.extDisplayName || candidateUsername).slice(
-            0,
-            255,
-          ),
-          role: USER_ROLE.COMMON,
-          status: 1,
-          email: '',
-          githubId: params.slug === 'github' ? params.externalId : '',
-          discordId: params.slug === 'discord' ? params.externalId : '',
-          linuxDoId: params.slug === 'linuxdo' ? params.externalId : '',
-          oidcId: params.slug === 'oidc' ? params.externalId : '',
-          quota: newUserQuota,
-          createdAt: nowSec,
-          authVersion: 1,
-        })
-        .returning();
-
-      await this.claimExternalIdentityInTx(tx, {
-        providerType: params.customProvider ? 'custom' : 'builtin',
-        providerKey: params.slug,
-        externalId: params.externalId,
-        userId: created!.id,
-        nowSec,
-      });
-
-      if (params.customProvider) {
-        await tx.insert(userOauthBindings).values({
-          userId: created!.id,
-          providerId: params.customProvider.id,
-          externalId: params.externalId,
-          externalUsername: params.extUsername.slice(0, 255),
-          externalEmail: params.extEmail.slice(0, 255),
-          createdAt: nowSec,
-          updatedAt: nowSec,
-        });
-      }
-
-      return created!;
-    });
   }
 
   // ==========================================================================
@@ -1992,56 +1864,19 @@ export class OauthFederationService {
     userAgent: string;
   }): Promise<OauthCallbackOutcome> {
     const wechatId = await this.resolveWeChatExternalId(params.code);
-    let [user] = await this.deps.db
+    const [user] = await this.deps.db
       .select()
       .from(users)
       .where(and(eq(users.wechatId, wechatId), isNull(users.deletedAt)))
       .limit(1);
 
     if (!user) {
-      if (!this.deps.optionCenter.getBool('RegisterEnabled', true)) {
-        throw new ResponseError({
-          statusCode: 403,
-          message: 'New user registration is disabled',
-        });
-      }
-      const nowSec = this.nowSeconds();
-      const uname = `wx_${crypto.randomBytes(4).toString('hex')}`;
-      user = await this.deps.db.transaction(async (tx) => {
-        await this.claimExternalIdentityInTx(tx, {
-          providerType: 'builtin',
-          providerKey: 'wechat',
-          externalId: wechatId,
-          userId: 0, // updated immediately below
-          nowSec,
-        });
-        const [created] = await tx
-          .insert(users)
-          .values({
-            username: uname,
-            password: '',
-            displayName: uname,
-            wechatId,
-            role: USER_ROLE.COMMON,
-            status: 1,
-            createdAt: nowSec,
-            authVersion: 1,
-          })
-          .returning();
-        await tx
-          .update(externalIdentityClaims)
-          .set({userId: created!.id})
-          .where(
-            and(
-              eq(externalIdentityClaims.providerType, 'builtin'),
-              eq(externalIdentityClaims.providerKey, 'wechat'),
-              eq(externalIdentityClaims.externalId, wechatId),
-            ),
-          );
-        return created!;
+      throw new ResponseError({
+        statusCode: 403,
+        code: 'OAUTH_ACCOUNT_NOT_BOUND',
+        message: 'This sign-in method is not linked to an existing account',
       });
     }
-
     if (user.status !== 1) {
       throw new ResponseError({
         statusCode: 403,
@@ -2069,7 +1904,7 @@ export class OauthFederationService {
     return {
       kind: 'login_success',
       bundle,
-      redirectPath: '/dashboard',
+      redirectPath: '/overview',
     };
   }
 

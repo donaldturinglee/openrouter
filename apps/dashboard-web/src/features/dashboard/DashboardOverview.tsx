@@ -1,6 +1,6 @@
 import {DashboardOverviewPage} from '@/features/dashboard/DashboardPages';
 
-/** Console overview view served at `/dashboard` and `/dashboard/overview`. */
+/** Console overview view served at `/overview`. */
 export function DashboardOverview() {
   return <DashboardOverviewPage />;
 }

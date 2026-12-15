@@ -11,9 +11,8 @@ import {
   CHANNEL_STATUS_MANUALLY_DISABLED,
   CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED,
   ChannelType,
-  channelSettingBindsTaskPlugin,
+  isSupportedChannelType,
   normalizeChannelInfo,
-  parseChannelGroups,
   parseChannelKeys,
   parseChannelModelMapping,
   parseChannelModels,
@@ -28,8 +27,7 @@ import {
 import {
   deleteChannelAbilitiesBatch,
   insertChannelAbilities,
-  listAllAbilities,
-  listEnabledAbilitiesByGroupAndModel,
+  listEnabledAbilitiesByModel,
   truncateAbilitiesTable,
   updateAbilityStatus,
 } from '../repository/ability_repository.js';
@@ -40,17 +38,11 @@ import {
   updateChannelById,
 } from '../repository/channel_repository.js';
 
-/** Fixed 4-stage filter evaluation order (`filterEvalOrder` in `new-api/model/channel_constraint.go`). */
-export type ChannelFilterKind =
-  | 'request_path'
-  | 'task_plugin_endpoint'
-  | 'task_plugin_identity'
-  | 'responses_websocket';
+/** Fixed filter evaluation order (`filterEvalOrder` in `new-api/model/channel_constraint.go`). */
+export type ChannelFilterKind = 'request_path' | 'responses_websocket';
 
 export const CHANNEL_FILTER_EVAL_ORDER: readonly ChannelFilterKind[] = [
   'request_path',
-  'task_plugin_endpoint',
-  'task_plugin_identity',
   'responses_websocket',
 ] as const;
 
@@ -58,10 +50,6 @@ export const CHANNEL_FILTER_EVAL_ORDER: readonly ChannelFilterKind[] = [
 export interface ChannelFilter {
   readonly kind: ChannelFilterKind;
   readonly requestPath?: string;
-  readonly taskPluginKey?: string;
-  readonly taskPluginKeys?: readonly string[];
-  readonly taskPluginChannelTypes?: readonly number[];
-  readonly taskPluginRelayOnly?: boolean;
 }
 
 /** Pre-parsed channel snapshot stored inside `ChannelCacheManager.channelsIDM`. */
@@ -69,7 +57,6 @@ export interface CachedChannelEntry {
   row: ChannelRow;
   keys: string[];
   models: string[];
-  groups: string[];
   parsedSetting: ChannelSettingsJson;
   parsedOtherSettings: ChannelOtherSettingsJson;
   modelMapping: Record<string, string>;
@@ -89,7 +76,6 @@ export function buildCachedChannelEntry(row: ChannelRow): CachedChannelEntry {
     },
     keys,
     models: parseChannelModels(row.models),
-    groups: parseChannelGroups(row.group),
     parsedSetting: parseChannelSettings(row.setting),
     parsedOtherSettings: parseChannelOtherSettings(row.settings),
     modelMapping: parseChannelModelMapping(row.modelMapping),
@@ -198,46 +184,6 @@ export function channelMatchesSingleFilter(
       return advancedCustomSupportsPath(advConfig, filter.requestPath)
         .supported;
     }
-    case 'task_plugin_identity': {
-      if (!filter.taskPluginKey) {
-        return ch.type !== ChannelType.TaskPlugin;
-      }
-      if (
-        ch.type === ChannelType.TaskPlugin ||
-        ch.type === ChannelType.NewAPI
-      ) {
-        if (
-          channelSettingBindsTaskPlugin(
-            entry.parsedSetting,
-            filter.taskPluginKey,
-          )
-        ) {
-          return true;
-        }
-        return (filter.taskPluginKeys ?? []).some((key) =>
-          channelSettingBindsTaskPlugin(entry.parsedSetting, key),
-        );
-      }
-      return (filter.taskPluginChannelTypes ?? []).includes(ch.type);
-    }
-    case 'task_plugin_endpoint': {
-      let pluginChannel = (filter.taskPluginChannelTypes ?? []).includes(
-        ch.type,
-      );
-      if (
-        ch.type === ChannelType.TaskPlugin ||
-        ch.type === ChannelType.NewAPI
-      ) {
-        pluginChannel = (filter.taskPluginKeys ?? []).some((key) =>
-          channelSettingBindsTaskPlugin(entry.parsedSetting, key),
-        );
-      }
-      const relayChannel = ch.type !== ChannelType.TaskPlugin;
-      if (filter.taskPluginRelayOnly) {
-        return relayChannel && !pluginChannel;
-      }
-      return relayChannel || pluginChannel;
-    }
     case 'responses_websocket': {
       if (!entry.parsedSetting.responses_websocket_enabled) {
         return false;
@@ -264,17 +210,13 @@ export function channelMatchesSingleFilter(
   }
 }
 
-/**
- * Evaluates all `filters` in strict 4-stage order (`request_path` -> `task_plugin_endpoint` ->
- * `task_plugin_identity` -> `responses_websocket`).
- */
 export function channelSatisfiesFilters(
   entry: CachedChannelEntry | undefined,
   modelName: string,
   filters: readonly ChannelFilter[],
   advancedConfigOverride?: AdvancedCustomConfigJson,
 ): {satisfied: boolean; failedKind?: ChannelFilterKind} {
-  if (!entry) {
+  if (!entry || !isSupportedChannelType(entry.row.type)) {
     return {satisfied: false};
   }
   for (const kind of CHANNEL_FILTER_EVAL_ORDER) {
@@ -325,17 +267,16 @@ export interface ChannelCacheManagerOptions {
   randomIntFn?: (maxExclusive: number) => number;
   nowSeconds?: () => number;
   onInvalidatePricingCache?: () => void;
-  onRebuildTaskAliasView?: () => void;
   onBumpSyncTopicChannels?: () => void;
   onChannelClosed?: (channelId: number, reason: string) => void;
   onLog?: (message: string) => void;
 }
 
 /**
- * In-process channel routing index (`group2model2channels`, `channelsIDM`, `channel2advancedCustomConfig`)
+ * In-process channel routing index (`channelsByModel`, `channelsIDM`, `channel2advancedCustomConfig`)
  * with serialized reloads (`channelCacheReloadLock`), multi-key polling cursor preservation across reloads,
  * startup panic self-healing (`FixAbility` one-time retry), and strict lock ordering (`channelSyncLock` released
- * BEFORE `onInvalidatePricingCache` and `onRebuildTaskAliasView` run).
+ * BEFORE `onInvalidatePricingCache` runs).
  */
 export class ChannelCacheManager {
   private readonly db: DatabaseClient;
@@ -344,12 +285,11 @@ export class ChannelCacheManager {
   private readonly randomIntFn: (maxExclusive: number) => number;
   private readonly nowSeconds: () => number;
   private readonly onInvalidatePricingCache?: () => void;
-  private readonly onRebuildTaskAliasView?: () => void;
   private readonly onBumpSyncTopicChannels?: () => void;
   private onChannelClosed?: (channelId: number, reason: string) => void;
   private readonly onLog?: (message: string) => void;
 
-  private group2model2channels = new Map<string, Map<string, number[]>>();
+  private channelsByModel = new Map<string, number[]>();
   private channelsIDM = new Map<number, CachedChannelEntry>();
   private channel2advancedCustomConfig = new Map<
     number,
@@ -374,7 +314,6 @@ export class ChannelCacheManager {
     this.nowSeconds =
       options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
     this.onInvalidatePricingCache = options.onInvalidatePricingCache;
-    this.onRebuildTaskAliasView = options.onRebuildTaskAliasView;
     this.onBumpSyncTopicChannels = options.onBumpSyncTopicChannels;
     this.onChannelClosed = options.onChannelClosed;
     this.onLog = options.onLog;
@@ -433,26 +372,23 @@ export class ChannelCacheManager {
   }
 
   /**
-   * Reloads `group2model2channels`, `channelsIDM`, and `channel2advancedCustomConfig` under `channelCacheReloadLock`.
-   * Preserves `multi_key_polling_index` for polling multi-key channels and invokes pricing/alias hooks AFTER swap.
+   * Reloads `channelsByModel`, `channelsIDM`, and `channel2advancedCustomConfig` under `channelCacheReloadLock`.
+   * Preserves `multi_key_polling_index` for polling multi-key channels and invokes pricing invalidation AFTER swap.
    */
   async initChannelCache(): Promise<void> {
     await this.channelCacheReloadLock.runExclusive(async () => {
       if (!this.memoryCacheEnabled) {
         this.onInvalidatePricingCache?.();
-        this.onRebuildTaskAliasView?.();
         return;
       }
 
-      const [allChannels, allAbilities] = await Promise.all([
-        findAllChannels(this.db),
-        listAllAbilities(this.db),
-      ]);
+      const allChannels = await findAllChannels(this.db);
 
       const nextChannelsIDM = new Map<number, CachedChannelEntry>();
       const nextAdvancedConfigs = new Map<number, AdvancedCustomConfigJson>();
 
       for (const row of allChannels) {
+        if (!isSupportedChannelType(row.type)) continue;
         const entry = buildCachedChannelEntry(row);
         nextChannelsIDM.set(row.id, entry);
         if (
@@ -466,44 +402,28 @@ export class ChannelCacheManager {
         }
       }
 
-      const nextGroup2Model = new Map<string, Map<string, number[]>>();
-      for (const ability of allAbilities) {
-        if (!nextGroup2Model.has(ability.group)) {
-          nextGroup2Model.set(ability.group, new Map<string, number[]>());
-        }
-      }
-
+      const modelMap = new Map<string, number[]>();
       for (const entry of nextChannelsIDM.values()) {
         if (entry.row.status !== CHANNEL_STATUS_ENABLED) {
           continue;
         }
-        for (const group of entry.groups) {
-          let modelMap = nextGroup2Model.get(group);
-          if (!modelMap) {
-            modelMap = new Map<string, number[]>();
-            nextGroup2Model.set(group, modelMap);
+        for (const modelName of entry.models) {
+          let list = modelMap.get(modelName);
+          if (!list) {
+            list = [];
+            modelMap.set(modelName, list);
           }
-          for (const modelName of entry.models) {
-            let list = modelMap.get(modelName);
-            if (!list) {
-              list = [];
-              modelMap.set(modelName, list);
-            }
-            list.push(entry.row.id);
-          }
+          list.push(entry.row.id);
         }
       }
 
-      // Pre-sort every `(group, model)` candidate list by `priority DESC`.
-      for (const modelMap of nextGroup2Model.values()) {
-        for (const [modelName, ids] of modelMap.entries()) {
-          ids.sort((idA, idB) => {
-            const pA = nextChannelsIDM.get(idA)?.row.priority ?? 0;
-            const pB = nextChannelsIDM.get(idB)?.row.priority ?? 0;
-            return pB - pA;
-          });
-          modelMap.set(modelName, ids);
-        }
+      // Pre-sort every model candidate list by `priority DESC`.
+      for (const ids of modelMap.values()) {
+        ids.sort((idA, idB) => {
+          const pA = nextChannelsIDM.get(idA)?.row.priority ?? 0;
+          const pB = nextChannelsIDM.get(idB)?.row.priority ?? 0;
+          return pB - pA;
+        });
       }
 
       // Atomic state swap (`channelSyncLock` section): preserve polling cursors from previous `channelsIDM`.
@@ -525,14 +445,13 @@ export class ChannelCacheManager {
         }
       }
 
-      this.group2model2channels = nextGroup2Model;
+      this.channelsByModel = modelMap;
       this.channelsIDM = nextChannelsIDM;
       this.channel2advancedCustomConfig = nextAdvancedConfigs;
     });
 
     // Strictly AFTER `channelSyncLock` / reload swap completes:
     this.onInvalidatePricingCache?.();
-    this.onRebuildTaskAliasView?.();
     this.onLog?.('[SYS] channels synced from database');
   }
 
@@ -625,19 +544,12 @@ export class ChannelCacheManager {
     return this.channelsIDM.get(id);
   }
 
-  /** Checks whether `channelId` is enabled for `(group, modelName)` (including normalized model fallback). */
-  isChannelEnabledForGroupModel(
-    group: string,
-    modelName: string,
-    channelId: number,
-  ): boolean {
+  /** Checks whether `channelId` is enabled for `modelName` (including normalized model fallback). */
+  isChannelEnabledForModel(modelName: string, channelId: number): boolean {
     if (!this.memoryCacheEnabled) {
       return false;
     }
-    const modelMap = this.group2model2channels.get(group);
-    if (!modelMap) {
-      return false;
-    }
+    const modelMap = this.channelsByModel;
     if (modelMap.get(modelName)?.includes(channelId)) {
       return true;
     }
@@ -648,7 +560,7 @@ export class ChannelCacheManager {
     return false;
   }
 
-  /** Updates in-memory channel status and evicts disabled channels from `group2model2channels`. */
+  /** Updates in-memory channel status and evicts disabled channels from `channelsByModel`. */
   cacheUpdateChannelStatus(id: number, status: number): void {
     if (!this.memoryCacheEnabled) {
       return;
@@ -658,14 +570,12 @@ export class ChannelCacheManager {
       entry.row.status = status;
     }
     if (status !== CHANNEL_STATUS_ENABLED) {
-      for (const modelMap of this.group2model2channels.values()) {
-        for (const [modelName, channelIds] of modelMap.entries()) {
-          const idx = channelIds.indexOf(id);
-          if (idx >= 0) {
-            const nextIds = [...channelIds];
-            nextIds.splice(idx, 1);
-            modelMap.set(modelName, nextIds);
-          }
+      for (const [modelName, channelIds] of this.channelsByModel) {
+        const idx = channelIds.indexOf(id);
+        if (idx >= 0) {
+          const nextIds = [...channelIds];
+          nextIds.splice(idx, 1);
+          this.channelsByModel.set(modelName, nextIds);
         }
       }
     }
@@ -711,28 +621,22 @@ export class ChannelCacheManager {
   }
 
   /**
-   * Selects a channel for `(group, modelName, retry)` applying 4-stage constraint filters,
+   * Selects a channel for `(modelName, retry)` applying constraint filters,
    * exact -> normalized model fallback, priority tier `min(max(retry, 0), tiers.length - 1)`,
    * and `new-api`'s exact memory-cache vs DB-fallback weight formula.
    */
   async getRandomSatisfiedChannel(
-    group: string,
     modelName: string,
     retry: number,
     filters: readonly ChannelFilter[] = [],
   ): Promise<CachedChannelEntry | undefined> {
     if (!this.memoryCacheEnabled) {
-      return this.getRandomSatisfiedChannelFromDb(
-        group,
-        modelName,
-        retry,
-        filters,
-      );
+      return this.getRandomSatisfiedChannelFromDb(modelName, retry, filters);
     }
 
-    const modelMap = this.group2model2channels.get(group);
+    const modelMap = this.channelsByModel;
     let {kept: candidates} = this.filterCandidateIds(
-      modelMap?.get(modelName),
+      modelMap.get(modelName),
       modelName,
       filters,
     );
@@ -741,7 +645,7 @@ export class ChannelCacheManager {
       const normalized = routingMatchModelName(modelName);
       if (normalized && normalized !== modelName) {
         candidates = this.filterCandidateIds(
-          modelMap?.get(normalized),
+          modelMap.get(normalized),
           modelName,
           filters,
         ).kept;
@@ -820,16 +724,11 @@ export class ChannelCacheManager {
   }
 
   private async getRandomSatisfiedChannelFromDb(
-    group: string,
     modelName: string,
     retry: number,
     filters: readonly ChannelFilter[],
   ): Promise<CachedChannelEntry | undefined> {
-    let rawAbilities = await listEnabledAbilitiesByGroupAndModel(
-      this.db,
-      group,
-      modelName,
-    );
+    let rawAbilities = await listEnabledAbilitiesByModel(this.db, modelName);
     let filtered = await this.filterDbAbilities(
       rawAbilities,
       modelName,
@@ -838,11 +737,7 @@ export class ChannelCacheManager {
 
     const normalized = routingMatchModelName(modelName);
     if (filtered.length === 0 && normalized && normalized !== modelName) {
-      rawAbilities = await listEnabledAbilitiesByGroupAndModel(
-        this.db,
-        group,
-        normalized,
-      );
+      rawAbilities = await listEnabledAbilitiesByModel(this.db, normalized);
       filtered = await this.filterDbAbilities(rawAbilities, modelName, filters);
     }
 
@@ -876,9 +771,7 @@ export class ChannelCacheManager {
   }
 
   private async filterDbAbilities(
-    abilityRows: Awaited<
-      ReturnType<typeof listEnabledAbilitiesByGroupAndModel>
-    >,
+    abilityRows: Awaited<ReturnType<typeof listEnabledAbilitiesByModel>>,
     modelName: string,
     filters: readonly ChannelFilter[],
   ): Promise<

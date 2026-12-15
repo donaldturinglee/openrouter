@@ -375,6 +375,7 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     expect(statusRes.body.data).toMatchObject({
       system_name: 'OpenRouter',
       passkey_display_name: 'OpenRouter',
+      server_address: 'http://localhost:8000',
     });
 
     await optionCenter.updateSingleOption(db, 'SystemName', 'Example Console');

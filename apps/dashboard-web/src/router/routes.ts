@@ -21,11 +21,6 @@ const LazySignIn = lazy(async () => {
   return {default: SignInPage};
 });
 
-const LazySignUp = lazy(async () => {
-  const {SignUpPage} = await import('@/features/auth/SignUpPage');
-  return {default: SignUpPage};
-});
-
 const LazyForgotPassword = lazy(async () => {
   const {ForgotPasswordPage} =
     await import('@/features/auth/ForgotPasswordPage');
@@ -183,21 +178,10 @@ const LazyDrawingLogs = lazy(async () => {
   return {default: DrawingLogsPage};
 });
 
-const LazyTaskPlugins = lazy(async () => {
-  const {TaskPluginsPage} = await import('@/features/plugins/TaskPluginsPage');
-  return {default: TaskPluginsPage};
-});
-
 const LazyRequestProcessing = lazy(async () => {
   const {RequestProcessingPage} =
     await import('@/features/plugins/RequestProcessingPage');
   return {default: RequestProcessingPage};
-});
-
-const LazyPluginOauthCallback = lazy(async () => {
-  const {PluginOauthCallbackPage} =
-    await import('@/features/plugins/PluginOauthCallbackPage');
-  return {default: PluginOauthCallbackPage};
 });
 
 const LazyPricing = lazy(async () => {
@@ -214,18 +198,6 @@ const LazySystemSettings = lazy(async () => {
 const LazyWallet = lazy(async () => {
   const {WalletPage} = await import('@/features/wallet/WalletPage');
   return {default: WalletPage};
-});
-
-const LazyRedemptionCodes = lazy(async () => {
-  const {RedemptionCodesPage} =
-    await import('@/features/redemptions/RedemptionCodesPage');
-  return {default: RedemptionCodesPage};
-});
-
-const LazySubscriptionsAdmin = lazy(async () => {
-  const {SubscriptionsAdminPage} =
-    await import('@/features/subscriptions/SubscriptionsAdminPage');
-  return {default: SubscriptionsAdminPage};
 });
 
 const LazyUnauthorized = lazy(async () => {
@@ -312,12 +284,6 @@ export const ROUTES = [
     layout: 'root',
   },
   {
-    key: 'sign-up',
-    path: '/sign-up',
-    component: LazySignUp,
-    layout: 'root',
-  },
-  {
     key: 'forgot-password',
     path: '/forgot-password',
     component: LazyForgotPassword,
@@ -340,13 +306,6 @@ export const ROUTES = [
     path: '/oauth',
     component: LazyOauthCallback,
     layout: 'root',
-  },
-  {
-    key: 'oauth-plugin-callback',
-    path: '/oauth/plugin/:key/callback',
-    component: LazyPluginOauthCallback,
-    layout: 'authenticated',
-    minRole: 10,
   },
   {
     key: 'oauth-provider',
@@ -391,14 +350,8 @@ export const ROUTES = [
     layout: 'root',
   },
   {
-    key: 'dashboard',
-    path: '/dashboard',
-    component: LazyDashboardOverview,
-    layout: 'authenticated',
-  },
-  {
-    key: 'dashboard-overview',
-    path: '/dashboard/overview',
+    key: 'overview',
+    path: '/overview',
     component: LazyDashboardOverview,
     layout: 'authenticated',
   },
@@ -508,27 +461,6 @@ export const ROUTES = [
     component: LazyUsers,
     layout: 'authenticated',
     minRole: 10,
-  },
-  {
-    key: 'redemption-codes',
-    path: '/redemption-codes',
-    component: LazyRedemptionCodes,
-    layout: 'authenticated',
-    minRole: 10,
-  },
-  {
-    key: 'subscriptions',
-    path: '/subscriptions',
-    component: LazySubscriptionsAdmin,
-    layout: 'authenticated',
-    minRole: 10,
-  },
-  {
-    key: 'task-plugins',
-    path: '/task-plugins',
-    component: LazyTaskPlugins,
-    layout: 'authenticated',
-    minRole: 100,
   },
   {
     key: 'request-processing',

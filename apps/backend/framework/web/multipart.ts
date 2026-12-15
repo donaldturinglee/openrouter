@@ -232,7 +232,7 @@ export function getFirstMultipartField(
 
 /**
  * Re-serializes a parsed `multipart/form-data` form while overriding or deleting specific text fields
- * (for example replacing `model` with the mapped upstream model or removing `group`).
+ * (for example replacing `model` with the mapped upstream model).
  */
 export function rebuildMultipartWithFieldOverrides(
   form: ParsedMultipartForm,

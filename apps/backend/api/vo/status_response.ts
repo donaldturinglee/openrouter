@@ -2,7 +2,6 @@
 export interface PublicStatusVo {
   version: string;
   start_time: number;
-  email_verification: boolean;
   github_oauth: boolean;
   github_client_id: string;
   discord_oauth: boolean;
@@ -36,14 +35,9 @@ export interface PublicStatusVo {
   default_collapse_sidebar: boolean;
   mj_notify_enabled: boolean;
   chats: Array<Record<string, string>>;
-  register_enabled: boolean;
   password_login_enabled: boolean;
-  password_register_enabled: boolean;
-  default_use_auto_group: boolean;
   password_login_encryption_enabled: boolean;
   usd_exchange_rate: number;
-  price: number;
-  stripe_unit_price: number;
   api_info_enabled: boolean;
   uptime_kuma_enabled: boolean;
   announcements_enabled: boolean;

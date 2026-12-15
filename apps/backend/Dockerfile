@@ -63,12 +63,12 @@ RUN mkdir -p /app/apps/backend/logs \
     && chown -R appuser:appuser /app/apps/backend/logs
 
 ENV NODE_ENV=production \
-    PORT=3000
+    PORT=8000
 
 # Use appuser's numeric IDs so orchestrators can verify it isn't root.
 USER 999:999
 WORKDIR /app/apps/backend
 
-EXPOSE 3000
+EXPOSE 8000
 
 CMD ["node", "build/main.js"]

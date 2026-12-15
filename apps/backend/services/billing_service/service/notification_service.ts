@@ -395,7 +395,6 @@ export class UserNotificationService {
     userSetting: UserSettingJson;
     beforeQuota: number;
     afterQuota: number;
-    isSubscription?: boolean;
   }): Promise<boolean> {
     if (
       !isQuotaReminderDue(
@@ -411,9 +410,7 @@ export class UserNotificationService {
       params.afterQuota,
       this.deps.optionCenter,
     );
-    const title = params.isSubscription
-      ? 'Subscription quota running low'
-      : 'Account balance running low';
+    const title = 'Account balance running low';
     const notifyType = params.userSetting.notify_type || 'email';
     const serverAddr =
       this.deps.optionCenter.get('ServerAddress').trim().replace(/\/+$/, '') ||
@@ -423,7 +420,7 @@ export class UserNotificationService {
     const content =
       notifyType === 'bark' || notifyType === 'gotify'
         ? `${title}: remaining quota ${formattedRemain}`
-        : `<p>${title}: your remaining quota is <strong>${formattedRemain}</strong>. Top up at <a href="${walletLink}">${walletLink}</a>.</p>`;
+        : `<p>${title}: your remaining quota is <strong>${formattedRemain}</strong>. View your balance at <a href="${walletLink}">${walletLink}</a>.</p>`;
     const values =
       notifyType === 'bark' || notifyType === 'gotify'
         ? [title, formattedRemain]

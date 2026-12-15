@@ -81,12 +81,9 @@ function makeRelayInfo(
     requestId: 'req-p5-unit',
     userId: 42,
     username: 'alice',
-    userGroup: 'vip',
-    usingGroup: 'vip',
     tokenId: 7,
     tokenKey: 'tok_abc',
     tokenName: 'prod',
-    tokenGroup: 'vip',
     tokenUnlimited: true,
     relayMode: RelayMode.ChatCompletions,
     relayFormat: overrides.relayFormat ?? RELAY_FORMAT_OPENAI,
@@ -99,7 +96,6 @@ function makeRelayInfo(
     channelName: 'test-channel',
     channelType: overrides.channelType ?? ChannelType.OpenAI,
     channelCreatedTime: 1_750_000_000,
-    selectedGroup: 'vip',
     originModelName,
     upstreamModelName: overrides.upstreamModelName ?? originModelName,
     isModelMapped: overrides.isModelMapped ?? false,
@@ -118,8 +114,6 @@ function makeRelayInfo(
     otherSettings: {},
     other: '',
     retryParam: new RetryParam({
-      tokenGroup: 'vip',
-      userGroup: 'vip',
       modelName: originModelName,
       requestPath: '/v1/chat/completions',
     }),
@@ -128,7 +122,7 @@ function makeRelayInfo(
 }
 
 describe('Phase 5 unit: 51 channel adaptors, 23 ParamOverride modes, 9 condition modes, HeaderOverride, removeDisabledFields, @ modifiers, and SigV4/TC3 signing', () => {
-  it('resolves all 51 text channel types and 38 active ApiType values while returning null only for AIProxyLibrary', () => {
+  it('resolves all 51 text channel types and excludes retired adaptors', () => {
     expect(TEXT_CHANNEL_TYPE_IDS).toHaveLength(51);
     const deps = makeDummyAdaptorDeps();
 
@@ -145,19 +139,19 @@ describe('Phase 5 unit: 51 channel adaptors, 23 ParamOverride modes, 9 condition
       }
     }
 
-    // Verify all 39 ApiType IDs (0..38): 38 active adaptors + 1 null (AIProxyLibrary = 7)
     let activeCount = 0;
-    for (let id = 0; id <= 38; id += 1) {
+    for (const id of Object.values(ApiType)) {
       const adaptor = getAdaptor(id, deps);
-      if (id === ApiType.AIProxyLibrary) {
+      if (id === ApiType.AIProxyLibrary || id === ApiType.Dummy) {
         expect(adaptor).toBeNull();
       } else {
         expect(adaptor).not.toBeNull();
         activeCount += 1;
       }
     }
-    expect(activeCount).toBe(38);
-    expect(getAdaptor(ApiType.Dummy, deps)).toBeNull();
+    expect(activeCount).toBe(37);
+    expect(getAdaptor(38, deps)).toBeNull();
+    expect(channelTypeToApiType(61).found).toBe(false);
 
     // SupportsResponsesCompact checks
     expect(supportsResponsesCompact(ChannelType.OpenAI, ApiType.OpenAI)).toBe(
@@ -393,7 +387,11 @@ describe('Phase 5 unit: 51 channel adaptors, 23 ParamOverride modes, 9 condition
             value: true,
             logic: 'AND',
             conditions: [
-              {path: 'user_group', mode: 'full', value: 'vip'},
+              {
+                path: 'request_path',
+                mode: 'full',
+                value: '/v1/chat/completions',
+              },
               {path: 'model', mode: 'prefix', value: 'claude-'},
               {path: 'tag', mode: 'suffix', value: '-west'},
               {path: 'tag', mode: 'contains', value: '-eu-'},
@@ -450,7 +448,7 @@ describe('Phase 5 unit: 51 channel adaptors, 23 ParamOverride modes, 9 condition
             value: 'ok',
             conditions: {
               model: 'other-model',
-              user_group: 'vip',
+              request_path: '/v1/chat/completions',
             },
           },
         ],

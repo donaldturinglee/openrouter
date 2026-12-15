@@ -29,7 +29,6 @@ import {
   quotaRoundChecked,
   quotaRoundStrict,
   walletQuotaFromDecimalStrict,
-  walletSubscriptionPurchaseQuotaStrict,
 } from '../../services/billing_service/domain/quota_math.js';
 import {QuotaAccountingStore} from '../../services/billing_service/repository/quota_reserve_repository.js';
 import {
@@ -38,10 +37,8 @@ import {
 } from '../../services/billing_service/service/batch_update_service.js';
 import {
   BillingSession,
-  SubscriptionFunding,
   WalletFunding,
   type BillingRelayContext,
-  type SubscriptionProviderHooks,
 } from '../../services/billing_service/service/billing_session.js';
 import {
   UserNotificationService,
@@ -125,7 +122,7 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     expect(decOver.quota).toBe(MAX_QUOTA);
     expect(decOver.clamp?.kind).toBe('overflow');
 
-    // 4. 64-bit safe wallet domain (`walletQuotaFromDecimalStrict` & subscription ceiling)
+    // 4. 64-bit safe wallet domain (`walletQuotaFromDecimalStrict`)
     expect(
       walletQuotaFromDecimalStrict(new Decimal(String(MAX_WALLET_QUOTA))),
     ).toBe(MAX_WALLET_QUOTA);
@@ -137,9 +134,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         new Decimal(String(MAX_WALLET_QUOTA)).add(1),
       ),
     ).toThrow(QuotaClamp);
-    expect(
-      walletSubscriptionPurchaseQuotaStrict(new Decimal('500000.0001')),
-    ).toBe(500_001);
   });
 
   it('encapsulates PriceData.otherRatios rejecting <= 0, NaN, and ±Infinity', () => {
@@ -286,8 +280,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       expect(() =>
         prepareModelPricing({
           originModelName: 'totally-unknown-llm',
-          userGroup: 'default',
-          usingGroup: 'default',
           promptTokens: 100,
           relayFormat: RELAY_FORMAT_OPENAI,
           optionCenter: oc,
@@ -358,8 +350,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     });
     const officialPrepared = prepareModelPricing({
       originModelName: 'gpt-5',
-      userGroup: 'default',
-      usingGroup: 'default',
       promptTokens: 100,
       relayFormat: RELAY_FORMAT_OPENAI,
       optionCenter: oc,
@@ -368,8 +358,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
 
     const thirdPartyPrepared = prepareModelPricing({
       originModelName: 'thirdparty/gpt-5',
-      userGroup: 'default',
-      usingGroup: 'default',
       promptTokens: 100,
       relayFormat: RELAY_FORMAT_OPENAI,
       optionCenter: oc,
@@ -385,11 +373,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       cacheCreation5mRatio: 1.25,
       cacheCreation1hRatio: 1.25 * 1.6,
       cacheCreation12hRatio: 1.25 * 2,
-      groupRatioInfo: {
-        groupRatio: 1,
-        groupSpecialRatio: -1,
-        hasSpecialRatio: false,
-      },
     });
     const claudeSum = calculateTextQuotaSummary({
       billingModelName: 'claude-sonnet-4-5-20250929',
@@ -463,11 +446,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       completionRatio: 4,
       audioRatio: 2,
       audioCompletionRatio: 3,
-      groupRatioInfo: {
-        groupRatio: 1,
-        groupSpecialRatio: -1,
-        hasSpecialRatio: false,
-      },
     });
     const geminiSum = calculateTextQuotaSummary({
       billingModelName: 'gemini-2.5-flash',
@@ -493,11 +471,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     const tinyPd = new PriceData({
       modelRatio: 0.0001,
       completionRatio: 1,
-      groupRatioInfo: {
-        groupRatio: 1,
-        groupSpecialRatio: -1,
-        hasSpecialRatio: false,
-      },
     });
     const legacyTiny = calculateTextQuotaSummary({
       billingModelName: 'tiny-legacy',
@@ -520,11 +493,8 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         exprString: 'tier("base", p * 0.00001)',
         exprHash: 'abc',
         quotaPerUnit: 500_000,
-        groupRatio: 1,
         preConsumeMultiplier: 1,
         estimatedPromptTokens: 1,
-        estimatedQuotaBeforeGroup: 0,
-        estimatedQuotaAfterGroup: 0,
         estimatedTier: 'base',
         estimatedBillingUnit: 'token',
       },
@@ -576,7 +546,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       builtInToolCounts: {},
       isResponsesMode: false,
       billingModelName: 'gpt-4o-search-preview',
-      groupRatio: 1,
       quotaPerUnit: 500_000,
     });
     // Built-in `web_search_preview:gpt-4o*` = $25/1K -> 1 call = $0.025 = 12,500 quota
@@ -589,11 +558,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     const fixedWithOther = new PriceData({
       modelPrice: 0.02, // 10,000 quota
       usePrice: true,
-      groupRatioInfo: {
-        groupRatio: 1,
-        groupSpecialRatio: -1,
-        hasSpecialRatio: false,
-      },
     });
     fixedWithOther.addOtherRatio('hd', 3); // Scales 10,000 -> 30,000, NOT the 5,000 tool surcharge!
     const fixedToolSum = calculateTextQuotaSummary({
@@ -630,8 +594,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
           quota: 100_000,
           usedQuota: 0,
           requestCount: 0,
-          group: 'default',
-          affCode: 'b123',
           setting: {},
         })
         .returning();
@@ -735,7 +697,7 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         await notifySvc.checkNotificationLimit(userId, 'quota_exceed'),
       ).toBe(false); // 3rd blocked!
 
-      // 3. BillingSession: wallet refund is NEVER retried on transient DB error; subscription refund retries 3x (`200ms`, `400ms`)
+      // Wallet credits must not be retried after a transient error.
       const authCache = new AuthCacheManager({
         db,
         sessionSecret: 's'.repeat(32),
@@ -767,43 +729,8 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       expect(increaseCalls).toBe(1); // Strictly 1 call, NEVER retried!
       vi.restoreAllMocks();
 
-      const sleepDelays: number[] = [];
-      let subRefundAttempts = 0;
-      const subHooks: SubscriptionProviderHooks = {
-        hasActiveUserSubscription: async () => true,
-        userActiveSubscriptionsAllowWalletOverflow: async () => false,
-        preConsumeUserSubscription: async () => ({
-          userSubscriptionId: 7,
-          preConsumed: 300,
-          amountTotal: 10_000,
-          amountUsedAfter: 300,
-        }),
-        postConsumeUserSubscriptionDelta: async () => undefined,
-        refundSubscriptionPreConsume: async () => {
-          subRefundAttempts += 1;
-          if (subRefundAttempts < 3) {
-            throw new Error('transient sub lock timeout');
-          }
-        },
-      };
-      const subFunding = new SubscriptionFunding({
-        requestId: 'req-sub-retry',
-        userId,
-        modelName: 'gpt-4o',
-        amount: 300,
-        hooks: subHooks,
-        sleepFn: async (ms) => {
-          sleepDelays.push(ms);
-        },
-      });
-      await subFunding.preConsume(300);
-      await subFunding.refund();
-      expect(subRefundAttempts).toBe(3);
-      expect(sleepDelays).toEqual([200, 400]);
-
       // Verify `fundingSettled = true` prevents double refund if token adjustment throws during `settle()`!
       const dummyCtx: BillingRelayContext = {
-        requestId: 'req-no-double-refund',
         userId,
         userEmail: 'batchu@example.com',
         userSetting: {},
@@ -816,17 +743,7 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         forcePreConsume: true,
         isImageRequest: false,
         imageRequestCount: 1,
-        originModelName: 'gpt-4o',
-        billingModelName: 'gpt-4o',
         finalPreConsumedQuota: 0,
-        billingSource: '',
-        subscriptionId: 0,
-        subscriptionPreConsumed: 0,
-        subscriptionPostDelta: 0,
-        subscriptionAmountTotal: 0,
-        subscriptionAmountUsedAfterPreConsume: 0,
-        subscriptionPlanId: 0,
-        subscriptionPlanTitle: '',
         quotaClamp: null,
         billing: null,
       };

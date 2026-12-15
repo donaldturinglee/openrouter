@@ -7,13 +7,3 @@ export function isValidAccountEmail(raw: string): boolean {
     /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)
   );
 }
-
-/** Pass the email between auth forms without putting it in the URL. */
-export function readCarriedEmail(state: unknown): string {
-  return state &&
-    typeof state === 'object' &&
-    'email' in state &&
-    typeof state.email === 'string'
-    ? state.email.trim()
-    : '';
-}

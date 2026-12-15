@@ -8,6 +8,9 @@ import {
   type TrustedProxiesPolicy,
 } from './trusted_proxies.js';
 
+export const DEFAULT_API_PORT = 8000;
+export const DEFAULT_SERVER_ADDRESS = `http://localhost:${DEFAULT_API_PORT}`;
+
 function formatUrlHost(rawHost: string): string {
   return rawHost.includes(':') && !rawHost.startsWith('[')
     ? `[${rawHost}]`
@@ -341,7 +344,7 @@ export function loadAppConfig(
   const debug = (env.DEBUG ?? '').trim().toLowerCase() === 'true';
   const host = (env.HOST ?? '').trim();
 
-  const cliPort = cliOverrides.port ?? 3000;
+  const cliPort = cliOverrides.port ?? DEFAULT_API_PORT;
   const port = parseIntOrDefault(env, 'PORT', cliPort, warnings);
   if (port < 0 || port > 65535) {
     throw new Error(`Invalid listening port: ${port}`);

@@ -12,7 +12,7 @@ import {
 /** Explicit `LogType` enum values (`new-api/model/log.go` — never reorder). */
 export const LogType = {
   Unknown: 0,
-  Topup: 1,
+  QuotaAdjustment: 1,
   Consume: 2,
   Manage: 3,
   System: 4,
@@ -45,7 +45,6 @@ export const logs = pgTable(
     isStream: boolean('is_stream').notNull().default(false),
     channelId: integer('channel_id').notNull().default(0),
     tokenId: integer('token_id').notNull().default(0),
-    group: varchar('group', {length: 64}).notNull().default(''),
     ip: varchar('ip', {length: 64}).notNull().default(''),
     requestId: varchar('request_id', {length: 64}).notNull().default(''),
     upstreamRequestId: varchar('upstream_request_id', {length: 128})
@@ -64,7 +63,6 @@ export const logs = pgTable(
     index('idx_logs_model_name').on(table.modelName),
     index('idx_logs_channel_id').on(table.channelId),
     index('idx_logs_token_id').on(table.tokenId),
-    index('idx_logs_group').on(table.group),
     index('idx_logs_ip').on(table.ip),
     index('idx_logs_request_id').on(table.requestId),
     index('idx_logs_upstream_request_id').on(table.upstreamRequestId),
@@ -92,7 +90,6 @@ export interface LogResponseDto {
   channel: number;
   channel_name: string;
   token_id: number;
-  group: string;
   ip: string;
   request_id: string;
   upstream_request_id: string;

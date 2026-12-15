@@ -79,36 +79,6 @@ export function formatFullTokenKey(rawKey: string): string {
   return rawKey.startsWith('sk-') ? rawKey : `sk-${rawKey}`;
 }
 
-/** Parses `tokens.auto_groups` JSON string into an ordered array of group names. */
-export function parseTokenAutoGroups(raw: string | null | undefined): string[] {
-  if (!raw || raw.trim() === '') {
-    return [];
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed
-      .filter((item): item is string => typeof item === 'string')
-      .map((item) => item.trim())
-      .filter((item) => item !== '');
-  } catch {
-    return [];
-  }
-}
-
-/** Serializes an ordered array of auto-group names for `tokens.auto_groups`. */
-export function serializeTokenAutoGroups(
-  groups: readonly string[] | null | undefined,
-): string {
-  if (!groups || groups.length === 0) {
-    return '';
-  }
-  const normalized = groups.map((g) => g.trim()).filter((g) => g !== '');
-  return normalized.length > 0 ? JSON.stringify(normalized) : '';
-}
-
 /** Parses comma-separated `tokens.model_limits` into a lookup map (`modelName -> true`). */
 export function parseTokenModelLimitsMap(
   raw: string | null | undefined,
@@ -165,9 +135,6 @@ export const tokens = pgTable(
     modelLimits: text('model_limits').notNull().default(''),
     allowIps: text('allow_ips').default(''),
     usedQuota: bigint('used_quota', {mode: 'number'}).notNull().default(0),
-    group: varchar('group', {length: 64}).notNull().default(''),
-    crossGroupRetry: boolean('cross_group_retry').notNull().default(false),
-    autoGroups: text('auto_groups').notNull().default(''),
     allowUserQuotaQuery: boolean('allow_user_quota_query')
       .notNull()
       .default(false),

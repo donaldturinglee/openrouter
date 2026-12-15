@@ -4,6 +4,7 @@ import type {Duplex} from 'node:stream';
 import * as tls from 'node:tls';
 
 import type {BackendLanguage} from '../../api/enums/language.js';
+import {DEFAULT_SERVER_ADDRESS} from '../../infrastructure/configuration/application.js';
 import type {HybridCache} from '../database/hybrid_cache.js';
 import {translateBackend} from '../i18n/translator.js';
 import {createMessage} from '../web/envelopes.js';
@@ -14,7 +15,7 @@ import {
   buildNtlmNegotiateMessage,
 } from './ntlm.js';
 
-/** Default 10-minute lifetime for registration verification and password-reset codes. */
+/** Default 10-minute lifetime for password-reset tokens. */
 export const VERIFICATION_VALID_MINUTES = 10;
 
 const VERIFICATION_TTL_MS = VERIFICATION_VALID_MINUTES * 60 * 1000;
@@ -123,7 +124,7 @@ export function validateResendConfiguration(
   return undefined;
 }
 
-/** Checks login email syntax without applying registration-only domain and alias rules. */
+/** Checks login email syntax without applying account creation domain and alias rules. */
 export function isValidAccountEmail(raw: string): boolean {
   const email = raw.trim();
   return (
@@ -360,7 +361,7 @@ export function generateVerificationHexCode(length = 6): string {
 }
 
 /**
- * Manages registration verification codes (`v:<email>`), password reset tokens (`r:<email>`),
+ * Manages password reset tokens (`r:<email>`)
  * and SMTP / Resend email delivery with strict provider isolation (never falling back between providers).
  */
 export class EmailService {
@@ -384,26 +385,15 @@ export class EmailService {
     this.onLogError = deps.onLogError;
   }
 
-  /** Registers a 10-minute verification or password-reset code (`purpose` = `'v'` | `'r'`). */
-  async registerCode(
-    purpose: 'v' | 'r',
-    rawEmail: string,
-    overrideCode?: string,
-  ): Promise<string> {
+  async issuePasswordResetToken(rawEmail: string): Promise<string> {
     const email = rawEmail.trim().toLowerCase();
-    const code =
-      overrideCode ?? generateVerificationHexCode(purpose === 'v' ? 6 : 0);
-    await this.codeCache.setWithTtl(
-      `${purpose}:${email}`,
-      code,
-      VERIFICATION_TTL_MS,
-    );
-    return code;
+    const token = generateVerificationHexCode(0);
+    await this.codeCache.setWithTtl(`r:${email}`, token, VERIFICATION_TTL_MS);
+    return token;
   }
 
-  /** Verifies a code in constant time without consuming it yet. */
-  async verifyCode(
-    purpose: 'v' | 'r',
+  /** Verifies a password reset token in constant time without consuming it yet. */
+  async verifyPasswordResetToken(
     rawEmail: string,
     candidate: string,
   ): Promise<boolean> {
@@ -412,7 +402,7 @@ export class EmailService {
     if (!email || !trimmedCandidate) {
       return false;
     }
-    const {value, found} = await this.codeCache.get(`${purpose}:${email}`);
+    const {value, found} = await this.codeCache.get(`r:${email}`);
     if (!found || !value) {
       return false;
     }
@@ -421,10 +411,10 @@ export class EmailService {
     return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
   }
 
-  /** Deletes a consumed verification or password-reset code. */
-  async deleteCode(purpose: 'v' | 'r', rawEmail: string): Promise<void> {
+  /** Deletes a consumed password reset token. */
+  async deletePasswordResetToken(rawEmail: string): Promise<void> {
     const email = rawEmail.trim().toLowerCase();
-    await this.codeCache.deleteMany([`${purpose}:${email}`]);
+    await this.codeCache.deleteMany([`r:${email}`]);
   }
 
   /** Sends an HTML email via the configured `EmailProvider` (`smtp` or `resend`, never falling back). */
@@ -769,33 +759,6 @@ export class EmailService {
     }
   }
 
-  /** Sends a localized registration verification code email (`GET /api/verification`). */
-  async sendRegistrationVerificationEmail(
-    email: string,
-    code: string,
-    language: BackendLanguage,
-  ): Promise<void> {
-    const systemName = this.optionCenter.getSystemName();
-    const subject = translateBackend(language, 'email.verification.subject', {
-      SystemName: systemName,
-    });
-    const greeting = escapeHtml(
-      translateBackend(language, 'email.verification.greeting', {
-        SystemName: systemName,
-      }),
-    );
-    const codeLine = translateBackend(language, 'email.verification.code', {
-      Code: `<strong>${escapeHtml(code)}</strong>`,
-    });
-    const validity = escapeHtml(
-      translateBackend(language, 'email.verification.validity', {
-        Minutes: VERIFICATION_VALID_MINUTES,
-      }),
-    );
-    const html = `<p>${greeting}</p><p>${codeLine}</p><p>${validity}</p>`;
-    await this.sendEmail({to: email, subject, html});
-  }
-
   /** Sends a localized password reset link email (`GET /api/reset_password`). */
   async sendPasswordResetEmail(
     email: string,
@@ -805,7 +768,7 @@ export class EmailService {
     const systemName = this.optionCenter.getSystemName();
     const rawServerAddress =
       this.optionCenter.get('ServerAddress').trim().replace(/\/+$/, '') ||
-      'http://localhost:3000';
+      DEFAULT_SERVER_ADDRESS;
     const resetUrl = `${rawServerAddress}/user/reset?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}`;
     const escapedUrl = escapeHtml(resetUrl);
 

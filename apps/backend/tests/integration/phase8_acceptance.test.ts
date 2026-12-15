@@ -20,6 +20,7 @@ import {createRootAccount} from '../../infrastructure/cli/main.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
 import {auditLogs} from '../../services/user_service/domain/audit_log.js';
 import {authFlows} from '../../services/user_service/domain/auth_flow.js';
+import {userOauthBindings} from '../../services/user_service/domain/oauth.js';
 import {users} from '../../services/user_service/domain/user.js';
 import {generateTotpCode} from '../../services/user_service/service/mfa_passkey_verify_service.js';
 
@@ -428,11 +429,14 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       expect(tgUnboundCb.body.code).toBe('TELEGRAM_ACCOUNT_NOT_BOUND');
 
       // 3. TOTP 2FA ceremony (`auth_flows` never stores plaintext secret!) + `X-Security-Proof` regression matrix!
-      await request(app).post('/api/user/register').send({
-        username: 'alice',
-        email: 'alice@openrouter.test',
-        password: 'AlicePassword123!',
-      });
+      await request(app)
+        .post('/api/user/')
+        .set('Authorization', rootBearer)
+        .send({
+          username: 'alice',
+          email: 'alice@openrouter.test',
+          password: 'AlicePassword123!',
+        });
       const aliceLoginA = await request(app).post('/api/user/login').send({
         email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
@@ -854,7 +858,6 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
             key: 'sk-rbac-upstream',
             base_url: 'https://upstream.openai.test',
             models: 'gpt-4o',
-            group: 'default',
           },
         })
         .expect(200);
@@ -1007,11 +1010,14 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       expect(aliceAfter2Fa?.githubId).toBe('555001');
 
       // Branch B: user without MFA (`nomfa_gh_user`) with `github_id = 'legacy_nomfa_octocat'` & matching verified email `'nomfa@github.test'`
-      await request(app).post('/api/user/register').send({
-        username: 'nomfa_gh',
-        email: 'nomfa@github.test',
-        password: 'NoMfaPassword123!',
-      });
+      await request(app)
+        .post('/api/user/')
+        .set('Authorization', rootBearer)
+        .send({
+          username: 'nomfa_gh',
+          email: 'nomfa@github.test',
+          password: 'NoMfaPassword123!',
+        });
       await db
         .update(users)
         .set({
@@ -1029,6 +1035,7 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
         });
       expect(ghCbNoMfa.status).toBe(200);
       expect(ghCbNoMfa.body.data.access_token).toBeTruthy();
+      expect(ghCbNoMfa.body.data.redirect_path).toBe('/overview');
       const [noMfaAfter] = await db
         .select()
         .from(users)
@@ -1060,6 +1067,32 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       expect(customProvRes.status).toBe(200);
       const corpProvId = customProvRes.body.data.id as number;
 
+      const firstState = await request(app)
+        .post('/api/oauth/state')
+        .send({provider: 'corp-sso', intent: 'login'});
+      const before = await db.select({id: users.id}).from(users);
+      const unbound = await request(app)
+        .get('/api/oauth/corp-sso')
+        .query({
+          code: 'corp_code_unbound',
+          state: firstState.body.data.state as string,
+        })
+        .expect(403);
+      expect(unbound.body.code).toBe('OAUTH_ACCOUNT_NOT_BOUND');
+      expect(await db.select({id: users.id}).from(users)).toHaveLength(
+        before.length,
+      );
+
+      // A previously linked passwordless account can still sign in.
+      const [corpUser] = await db
+        .insert(users)
+        .values({username: 'corpalice', password: ''})
+        .returning();
+      await db.insert(userOauthBindings).values({
+        userId: corpUser!.id,
+        providerId: corpProvId,
+        externalId: 'emp_42',
+      });
       const corpState = await request(app)
         .post('/api/oauth/state')
         .send({provider: 'corp-sso', intent: 'login'});

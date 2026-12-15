@@ -1,11 +1,6 @@
 import {describe, expect, it} from 'vitest';
 
 import {BUILTIN_BILLING_EXPR} from '../../services/system_service/service/default_ratios.js';
-import {
-  formatWaffoCurrencyAmount,
-  resolveTopUpCreditQuota,
-  validatePaymentRedirectUrl,
-} from '../../services/billing_service/service/monetization_service.js';
 import {parseUpstreamPricingPayload} from '../../services/billing_service/service/ratio_sync_service.js';
 import {
   SMOKE_TEST_SAMPLE_REQUESTS,
@@ -247,7 +242,6 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
     const tokenQuota = convertExprCostToQuotaChecked({
       rawCost: 500_000, // $0.50 per 1M -> $0.50 total
       quotaPerUnit: 500_000,
-      groupRatio: 1,
       mode: 'token',
     });
     expect(tokenQuota.quota).toBe(250_000);
@@ -255,7 +249,6 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
     const taskQuota = convertExprCostToQuotaChecked({
       rawCost: 0.5, // $0.50 USD directly
       quotaPerUnit: 500_000,
-      groupRatio: 1,
       mode: 'task_usd',
     });
     expect(taskQuota.quota).toBe(250_000);
@@ -363,33 +356,5 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
     );
     expect(md.models.get('deepseek-v3')?.model_ratio).toBe(0.1); // $0.20 / 1M * 500,000 / 1M = 0.1
     expect(md.models.get('deepseek-v3')?.completion_ratio).toBe(4);
-
-    // Gateway crediting unit helpers & Waffo zero-decimal formatting
-    expect(formatWaffoCurrencyAmount(1234.56, 'JPY')).toBe('1235');
-    expect(formatWaffoCurrencyAmount(12.3, 'USD')).toBe('12.30');
-    expect(formatWaffoCurrencyAmount(5.5, 'KWD')).toBe('5.500');
-
-    expect(
-      resolveTopUpCreditQuota(
-        {paymentMethod: 'creem', amount: 2_500_000, money: 5},
-        500_000,
-      ),
-    ).toBe(2_500_000); // Raw quota NOT multiplied by 500,000!
-    expect(
-      resolveTopUpCreditQuota(
-        {paymentMethod: 'stripe', amount: 10, money: 10},
-        500_000,
-      ),
-    ).toBe(5_000_000);
-
-    expect(
-      validatePaymentRedirectUrl('/wallet?ok=1', 'https://api.example.com'),
-    ).toBe('https://api.example.com/wallet?ok=1');
-    expect(() =>
-      validatePaymentRedirectUrl(
-        'https://evil.attacker.test/steal',
-        'https://api.example.com',
-      ),
-    ).toThrow(/origin must match ServerAddress/);
   });
 });

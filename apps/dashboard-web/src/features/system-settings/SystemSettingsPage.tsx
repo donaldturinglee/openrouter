@@ -110,7 +110,7 @@ function parseToolPricesMap(raw: string | undefined): Record<string, number> {
 
 /**
  * Root-accessible System Settings workbench (`/system-settings`) managing
- * base quota & pre-consume rules, group pricing, optimistic-locked model pricing (`ExpectedVersion`),
+ * base quota & pre-consume rules, optimistic-locked model pricing (`ExpectedVersion`),
  * legacy ratio reset, and custom/built-in tool call price overrides.
  */
 export function SystemSettingsPage() {
@@ -277,21 +277,7 @@ function SystemSettingsWorkbench(props: {
   );
   const [savingBase, setSavingBase] = useState(false);
 
-  // 2. Group ratio settings state
-  const [groupRatioJson, setGroupRatioJson] = useState(
-    () => optionMap.GroupRatio || '{"default":1,"vip":1,"svip":1}',
-  );
-  const [groupGroupRatioJson, setGroupGroupRatioJson] = useState(
-    () => optionMap.GroupGroupRatio || '{"vip":{"edit_this":0.9}}',
-  );
-  const [usableGroupsJson, setUsableGroupsJson] = useState(
-    () =>
-      optionMap.UserUsableGroups ||
-      '{"default":"Default group","vip":"VIP group"}',
-  );
-  const [savingGroups, setSavingGroups] = useState(false);
-
-  // 3. Model pricing editor state
+  // 2. Model pricing editor state
   const initialModel = pricingSnapshot.entries[0]?.model_name ?? 'gpt-4o';
   const initialFields = readConfiguredFields(
     entryByModelName.get(initialModel),
@@ -349,7 +335,7 @@ function SystemSettingsWorkbench(props: {
     syncModelFieldsFromSnapshot(nextName, pricingSnapshot);
   };
 
-  // 4. Tool price overrides state
+  // 3. Tool price overrides state
   const [toolPrices, setToolPrices] = useState<Record<string, number>>(() =>
     parseToolPricesMap(optionMap['tool_price_setting.prices']),
   );
@@ -357,7 +343,7 @@ function SystemSettingsWorkbench(props: {
   const [newToolPrice, setNewToolPrice] = useState('');
   const [savingTools, setSavingTools] = useState(false);
 
-  // 5. Phase 5 Model & Protocol Settings (`global`, `claude`, `gemini`, `grok`)
+  // 4. Phase 5 Model & Protocol Settings (`global`, `claude`, `gemini`, `grok`)
   const initialUpgradePolicy = useMemo(() => {
     try {
       const parsed = JSON.parse(
@@ -647,27 +633,6 @@ function SystemSettingsWorkbench(props: {
     }
   };
 
-  const handleSaveGroupSettings = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
-    setSavingGroups(true);
-    try {
-      const res = await api.post<ApiEnvelope<null>>('/api/option/', {
-        options: [
-          {key: 'GroupRatio', value: groupRatioJson},
-          {key: 'GroupGroupRatio', value: groupGroupRatioJson},
-          {key: 'UserUsableGroups', value: usableGroupsJson},
-        ],
-      });
-      requireServerSuccess(res.data);
-      await mutateOptions();
-      toast.success(t('Group pricing updated'));
-    } catch (err) {
-      handleServerError(err);
-    } finally {
-      setSavingGroups(false);
-    }
-  };
-
   const handlePreviewPricing = async (): Promise<void> => {
     try {
       const res = await api.post<ApiEnvelope<ModelPricingPreviewDto>>(
@@ -833,7 +798,7 @@ function SystemSettingsWorkbench(props: {
         </Heading>
         <Text className="text-ink-muted">
           {t(
-            'Configure base quota units, pre-consumption safety thresholds, group multipliers, optimistic-locked model pricing, and tool surcharges.',
+            'Configure quota units, pre-consumption limits, model prices, and tool surcharges.',
           )}
         </Text>
       </div>
@@ -873,10 +838,10 @@ function SystemSettingsWorkbench(props: {
                   )
                 }
               >
-                <option value="USD">USD</option>
-                <option value="CNY">CNY</option>
-                <option value="TOKENS">TOKENS</option>
-                <option value="CUSTOM">CUSTOM</option>
+                <option value="USD">{t('USD')}</option>
+                <option value="CNY">{t('CNY')}</option>
+                <option value="TOKENS">{t('TOKENS')}</option>
+                <option value="CUSTOM">{t('CUSTOM')}</option>
               </NativeSelect>
             </FormControl>
 
@@ -965,60 +930,7 @@ function SystemSettingsWorkbench(props: {
         </form>
       </Card>
 
-      {/* 2. Group Ratios */}
-      <Card className="p-5">
-        <form
-          onSubmit={(e) => void handleSaveGroupSettings(e)}
-          className="space-y-4"
-        >
-          <Heading as="h2" size="medium">
-            {t('Group Ratios & Usable Groups')}
-          </Heading>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <FormControl>
-              <FormControl.Label>GroupRatio (JSON)</FormControl.Label>
-              <Textarea
-                aria-label="GroupRatio"
-                rows={4}
-                value={groupRatioJson}
-                onChange={(e) => setGroupRatioJson(e.target.value)}
-              />
-            </FormControl>
-
-            <FormControl>
-              <FormControl.Label>GroupGroupRatio (JSON)</FormControl.Label>
-              <Textarea
-                aria-label="GroupGroupRatio"
-                rows={4}
-                value={groupGroupRatioJson}
-                onChange={(e) => setGroupGroupRatioJson(e.target.value)}
-              />
-            </FormControl>
-
-            <FormControl>
-              <FormControl.Label>UserUsableGroups (JSON)</FormControl.Label>
-              <Textarea
-                aria-label="UserUsableGroups"
-                rows={4}
-                value={usableGroupsJson}
-                onChange={(e) => setUsableGroupsJson(e.target.value)}
-              />
-            </FormControl>
-          </div>
-          <div className="flex justify-end">
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={savingGroups}
-              data-testid="save-group-ratios-btn"
-            >
-              {t('Save Group Settings')}
-            </Button>
-          </div>
-        </form>
-      </Card>
-
-      {/* 3. Optimistic-Locked Model Pricing Editor */}
+      {/* 2. Optimistic-Locked Model Pricing Editor */}
       <Card className="p-5">
         <form
           onSubmit={(e) => void handleSaveModelPricing(e)}
@@ -1123,52 +1035,52 @@ function SystemSettingsWorkbench(props: {
           {billingMode === 'ratio' ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <FormControl>
-                <FormControl.Label>ModelRatio</FormControl.Label>
+                <FormControl.Label>{t('ModelRatio')}</FormControl.Label>
                 <TextInput
                   aria-label="PricingModelRatio"
                   value={modelRatioInput}
                   onChange={(e) => setModelRatioInput(e.target.value)}
-                  placeholder="e.g. 1.25"
+                  placeholder={t('e.g. {{value}}', {value: '1.25'})}
                 />
               </FormControl>
 
               <FormControl>
-                <FormControl.Label>ModelPrice (USD)</FormControl.Label>
+                <FormControl.Label>{t('ModelPrice (USD)')}</FormControl.Label>
                 <TextInput
                   aria-label="PricingModelPrice"
                   value={modelPriceInput}
                   onChange={(e) => setModelPriceInput(e.target.value)}
-                  placeholder="Optional per-call"
+                  placeholder={t('Optional per-call')}
                 />
               </FormControl>
 
               <FormControl>
-                <FormControl.Label>CompletionRatio</FormControl.Label>
+                <FormControl.Label>{t('CompletionRatio')}</FormControl.Label>
                 <TextInput
                   aria-label="PricingCompletionRatio"
                   value={completionRatioInput}
                   onChange={(e) => setCompletionRatioInput(e.target.value)}
-                  placeholder="e.g. 4"
+                  placeholder={t('e.g. {{value}}', {value: '4'})}
                 />
               </FormControl>
 
               <FormControl>
-                <FormControl.Label>CacheRatio</FormControl.Label>
+                <FormControl.Label>{t('CacheRatio')}</FormControl.Label>
                 <TextInput
                   aria-label="PricingCacheRatio"
                   value={cacheRatioInput}
                   onChange={(e) => setCacheRatioInput(e.target.value)}
-                  placeholder="e.g. 0.5"
+                  placeholder={t('e.g. {{value}}', {value: '0.5'})}
                 />
               </FormControl>
 
               <FormControl>
-                <FormControl.Label>CreateCacheRatio</FormControl.Label>
+                <FormControl.Label>{t('CreateCacheRatio')}</FormControl.Label>
                 <TextInput
                   aria-label="PricingCreateCacheRatio"
                   value={createCacheRatioInput}
                   onChange={(e) => setCreateCacheRatioInput(e.target.value)}
-                  placeholder="e.g. 1.25"
+                  placeholder={t('e.g. {{value}}', {value: '1.25'})}
                 />
               </FormControl>
             </div>
@@ -1225,7 +1137,7 @@ function SystemSettingsWorkbench(props: {
         </form>
       </Card>
 
-      {/* 4. Tool Call Price Overrides */}
+      {/* 3. Tool Call Price Overrides */}
       <Card className="space-y-4 p-5">
         <Heading as="h2" size="medium">
           {t('Tool Call Price Overrides ($ / 1K Calls)')}
@@ -1241,7 +1153,7 @@ function SystemSettingsWorkbench(props: {
               aria-label="ToolPriceKey"
               value={newToolKey}
               onChange={(e) => setNewToolKey(e.target.value)}
-              placeholder="e.g. my_custom_tool or web_search:gpt-4o*"
+              placeholder={t('e.g. my_custom_tool or web_search:gpt-4o*')}
             />
           </FormControl>
 
@@ -1251,7 +1163,7 @@ function SystemSettingsWorkbench(props: {
               aria-label="ToolPriceValue"
               value={newToolPrice}
               onChange={(e) => setNewToolPrice(e.target.value)}
-              placeholder="e.g. 15"
+              placeholder={t('e.g. {{value}}', {value: '15'})}
             />
           </FormControl>
 
@@ -1304,7 +1216,7 @@ function SystemSettingsWorkbench(props: {
         </div>
       </Card>
 
-      {/* 5. Phase 5 Model & Protocol Settings (`model_setting.global`, `claude`, `gemini`, `grok`) */}
+      {/* 4. Phase 5 Model & Protocol Settings (`model_setting.global`, `claude`, `gemini`, `grok`) */}
       <Card className="space-y-4 p-5">
         <Heading as="h2" size="medium">
           {t('Model & Protocol Settings')}
@@ -1396,7 +1308,7 @@ function SystemSettingsWorkbench(props: {
                 />
               </FormControl>
               <FormControl>
-                <FormControl.Label>Channel IDs (CSV)</FormControl.Label>
+                <FormControl.Label>{t('Channel IDs (CSV)')}</FormControl.Label>
                 <TextInput
                   aria-label="ChatToResponsesChannelIds"
                   value={upgradeChannelIds}
@@ -1407,7 +1319,9 @@ function SystemSettingsWorkbench(props: {
                 />
               </FormControl>
               <FormControl>
-                <FormControl.Label>Channel Types (CSV)</FormControl.Label>
+                <FormControl.Label>
+                  {t('Channel Types (CSV)')}
+                </FormControl.Label>
                 <TextInput
                   aria-label="ChatToResponsesChannelTypes"
                   value={upgradeChannelTypes}
@@ -1567,14 +1481,12 @@ function SystemSettingsWorkbench(props: {
       </Card>
 
       <AdvancedPricingWorkbench
-        optionMap={optionMap}
         selectedModelName={selectedModelName}
         currentExpr={billingExprInput}
         onApplyComposedExpression={(composed) => {
           setBillingMode('tiered_expr');
           setBillingExprInput(composed);
         }}
-        onMutateOptions={mutateOptions}
         onMutateSnapshot={mutateSnapshot}
         entryVersionByModel={
           new Map(pricingSnapshot.entries.map((e) => [e.model_name, e.version]))

@@ -168,7 +168,6 @@ export interface ModelMetaVo {
   readonly created_time: number;
   readonly updated_time: number;
   readonly bound_channels: Array<{name: string; type: number}>;
-  readonly enable_groups: string[];
   readonly matched_models: string[];
   readonly matched_count: number;
   readonly has_metadata: boolean;
@@ -685,7 +684,6 @@ export class MetadataService {
     }
 
     const enabledModelSet = new Set<string>();
-    const groupsByModel = new Map<string, Set<string>>();
     const boundChannelsByModel = new Map<
       string,
       Map<number, {name: string; type: number}>
@@ -693,13 +691,6 @@ export class MetadataService {
 
     for (const conn of enabledConnections) {
       enabledModelSet.add(conn.model);
-      let gSet = groupsByModel.get(conn.model);
-      if (!gSet) {
-        gSet = new Set<string>();
-        groupsByModel.set(conn.model, gSet);
-      }
-      gSet.add(conn.group);
-
       let bMap = boundChannelsByModel.get(conn.model);
       if (!bMap) {
         bMap = new Map<number, {name: string; type: number}>();
@@ -743,9 +734,6 @@ export class MetadataService {
         const bound = Array.from(
           boundChannelsByModel.get(row.modelName)?.values() ?? [],
         );
-        const groups = Array.from(
-          groupsByModel.get(row.modelName) ?? [],
-        ).sort();
         const channelIds = configuredByModel.get(row.modelName) ?? [];
         return {
           id: row.id,
@@ -762,7 +750,6 @@ export class MetadataService {
           created_time: row.createdTime,
           updated_time: row.updatedTime,
           bound_channels: bound,
-          enable_groups: groups,
           matched_models: channelIds.length > 0 ? [row.modelName] : [],
           matched_count: channelIds.length > 0 ? 1 : 0,
           has_metadata: hasMetadata,
@@ -775,7 +762,6 @@ export class MetadataService {
       // Pattern rule (`prefix`, `suffix`, `contains`): aggregate matched concrete channel models.
       const matchedModels: string[] = [];
       const channelIdUnion = new Set<number>();
-      const groupUnion = new Set<string>();
       const boundUnion = new Map<number, {name: string; type: number}>();
       let visibleCount = 0;
       let hiddenCount = 0;
@@ -787,9 +773,6 @@ export class MetadataService {
         matchedModels.push(concreteName);
         for (const id of chIds) {
           channelIdUnion.add(id);
-        }
-        for (const g of groupsByModel.get(concreteName) ?? []) {
-          groupUnion.add(g);
         }
         for (const [cid, info] of boundChannelsByModel
           .get(concreteName)
@@ -833,7 +816,6 @@ export class MetadataService {
         created_time: row.createdTime,
         updated_time: row.updatedTime,
         bound_channels: Array.from(boundUnion.values()),
-        enable_groups: Array.from(groupUnion).sort(),
         matched_models: matchedModels.sort(),
         matched_count: totalMatched,
         has_metadata: hasMetadata,

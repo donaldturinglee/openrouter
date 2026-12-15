@@ -26,10 +26,7 @@ export interface SystemConfigState {
   footerHtml: string;
   docsLink: string;
   serverAddress: string;
-  registerEnabled: boolean;
   passwordLoginEnabled: boolean;
-  passwordRegisterEnabled: boolean;
-  emailVerificationEnabled: boolean;
   passwordLoginEncryptionEnabled: boolean;
   githubOauthEnabled: boolean;
   discordOauthEnabled: boolean;
@@ -75,10 +72,7 @@ export const useSystemConfigStore = create<SystemConfigState>()(
       footerHtml: '',
       docsLink: 'https://docs.newapi.pro',
       serverAddress: '',
-      registerEnabled: true,
       passwordLoginEnabled: true,
-      passwordRegisterEnabled: true,
-      emailVerificationEnabled: false,
       passwordLoginEncryptionEnabled: false,
       githubOauthEnabled: false,
       discordOauthEnabled: false,
@@ -127,22 +121,10 @@ export const useSystemConfigStore = create<SystemConfigState>()(
               typeof payload.server_address === 'string'
                 ? payload.server_address
                 : prev.serverAddress,
-            registerEnabled:
-              typeof payload.register_enabled === 'boolean'
-                ? payload.register_enabled
-                : prev.registerEnabled,
             passwordLoginEnabled:
               typeof payload.password_login_enabled === 'boolean'
                 ? payload.password_login_enabled
                 : prev.passwordLoginEnabled,
-            passwordRegisterEnabled:
-              typeof payload.password_register_enabled === 'boolean'
-                ? payload.password_register_enabled
-                : prev.passwordRegisterEnabled,
-            emailVerificationEnabled:
-              typeof payload.email_verification === 'boolean'
-                ? payload.email_verification
-                : prev.emailVerificationEnabled,
             passwordLoginEncryptionEnabled:
               typeof payload.password_login_encryption_enabled === 'boolean'
                 ? payload.password_login_encryption_enabled

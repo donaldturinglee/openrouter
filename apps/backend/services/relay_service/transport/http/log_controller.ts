@@ -51,7 +51,6 @@ function parseLogFilter(req: Request, isAdmin: boolean): LogQueryFilter {
         ? req.query.token_name
         : undefined,
     channelId: isAdmin ? parseOptionalInt(req.query.channel) : undefined,
-    group: typeof req.query.group === 'string' ? req.query.group : undefined,
     requestId:
       typeof req.query.request_id === 'string'
         ? req.query.request_id

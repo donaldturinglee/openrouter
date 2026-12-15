@@ -392,13 +392,9 @@ describe('Phase 3 unit tests: host token counting, OpenAIAdaptor, 9-step DecideR
     });
 
     const retryParam = new RetryParam({
-      tokenGroup: 'default',
-      userGroup: 'default',
       modelName: 'gpt-3.5-turbo',
       requestPath: '/v1/chat/completions',
       retry: 0,
-      tokenAutoGroups: [],
-      tokenCrossGroupRetry: false,
     });
 
     const makeInfo = (rawUrl: string) =>
@@ -406,12 +402,9 @@ describe('Phase 3 unit tests: host token counting, OpenAIAdaptor, 9-step DecideR
         requestId: 'req-1',
         userId: 1,
         username: 'root',
-        userGroup: 'default',
-        usingGroup: 'default',
         tokenId: 1,
         tokenKey: 'k',
         tokenName: 't',
-        tokenGroup: 'default',
         tokenUnlimited: true,
         relayMode: path2RelayMode(rawUrl),
         relayFormat: RELAY_FORMAT_OPENAI,
@@ -427,7 +420,6 @@ describe('Phase 3 unit tests: host token counting, OpenAIAdaptor, 9-step DecideR
       channelName: 'custom',
       channelType: ChannelType.Custom,
       channelCreatedTime: 1800000000,
-      selectedGroup: 'default',
       originModelName: 'gpt-3.5-turbo',
       upstreamModelName: 'my-model-v2',
       isModelMapped: true,
@@ -456,7 +448,6 @@ describe('Phase 3 unit tests: host token counting, OpenAIAdaptor, 9-step DecideR
       channelName: 'azure-old',
       channelType: ChannelType.Azure,
       channelCreatedTime: AZURE_NO_REMOVE_DOT_UNIX_SEC - 10,
-      selectedGroup: 'default',
       originModelName: 'gpt-3.5-turbo',
       upstreamModelName: 'gpt-3.5-turbo',
       isModelMapped: false,
@@ -491,7 +482,6 @@ describe('Phase 3 unit tests: host token counting, OpenAIAdaptor, 9-step DecideR
       channelName: 'openrouter',
       channelType: ChannelType.OpenRouter,
       channelCreatedTime: 1800000000,
-      selectedGroup: 'default',
       originModelName: 'gpt-4o',
       upstreamModelName: 'openai/gpt-4o',
       isModelMapped: true,

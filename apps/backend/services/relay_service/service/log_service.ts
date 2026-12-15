@@ -50,12 +50,10 @@ export interface RecordConsumeLogInput {
   readonly useTimeSeconds: number;
   readonly upstreamRequestId?: string;
   readonly modelRatio?: number;
-  readonly groupRatio?: number;
   readonly completionRatio?: number;
   readonly cacheTokens?: number;
   readonly cacheRatio?: number;
   readonly modelPrice?: number;
-  readonly userGroupRatio?: number;
   readonly quotaSummary?: TextQuotaSummary;
   readonly contentParts?: readonly LogContentPart[];
   readonly fallbackContent?: string;
@@ -66,7 +64,6 @@ export interface RecordViolationFeeLogInput {
   readonly channelId: number;
   readonly feeQuota: number;
   readonly baseAmount: number;
-  readonly groupRatio: number;
   readonly statusCode: number;
   readonly upstreamErrorType: string;
   readonly upstreamErrorCode: string;
@@ -112,7 +109,6 @@ function toLogResponseDto(
     channel: row.channelId,
     channel_name: opts.visibility === 'user' ? '' : (opts.channelName ?? ''),
     token_id: row.tokenId,
-    group: row.group,
     ip: row.ip,
     request_id: row.requestId,
     upstream_request_id: row.upstreamRequestId,
@@ -151,57 +147,8 @@ export class LogService {
   }
 
   private appendBillingInfo(info: RelayInfo, other: LogOther): void {
-    if (info.billingSource !== '') {
-      other.setPublic('billing_source', info.billingSource);
-    }
-    if (
-      typeof info.userSetting.billing_preference === 'string' &&
-      info.userSetting.billing_preference !== ''
-    ) {
-      other.setPublic(
-        'billing_preference',
-        info.userSetting.billing_preference,
-      );
-    }
-    if (info.billingSource === 'subscription') {
-      if (info.subscriptionId !== 0) {
-        other.setPublic('subscription_id', info.subscriptionId);
-      }
-      if (info.subscriptionPreConsumed > 0) {
-        other.setPublic(
-          'subscription_pre_consumed',
-          info.subscriptionPreConsumed,
-        );
-      }
-      if (info.subscriptionPostDelta !== 0) {
-        other.setPublic('subscription_post_delta', info.subscriptionPostDelta);
-      }
-      if (info.subscriptionPlanId !== 0) {
-        other.setPublic('subscription_plan_id', info.subscriptionPlanId);
-      }
-      if (info.subscriptionPlanTitle !== '') {
-        other.setPublic('subscription_plan_title', info.subscriptionPlanTitle);
-      }
-      const consumed = Math.max(
-        0,
-        info.subscriptionPreConsumed + info.subscriptionPostDelta,
-      );
-      const usedFinal = Math.max(
-        0,
-        info.subscriptionAmountUsedAfterPreConsume + info.subscriptionPostDelta,
-      );
-      if (info.subscriptionAmountTotal > 0) {
-        other.setPublic('subscription_total', info.subscriptionAmountTotal);
-        other.setPublic('subscription_used', usedFinal);
-        other.setPublic(
-          'subscription_remain',
-          Math.max(0, info.subscriptionAmountTotal - usedFinal),
-        );
-      }
-      if (consumed > 0) {
-        other.setPublic('subscription_consumed', consumed);
-      }
-      other.setPublic('wallet_quota_deducted', 0);
+    if (info.billing !== null) {
+      other.setPublic('billing_source', 'wallet');
     }
   }
 
@@ -229,10 +176,6 @@ export class LogService {
       quotaSummary?.modelRatio ?? input.modelRatio ?? 1,
     );
     other.setPublic(
-      'group_ratio',
-      quotaSummary?.groupRatio ?? input.groupRatio ?? 1,
-    );
-    other.setPublic(
       'completion_ratio',
       quotaSummary?.completionRatio ?? input.completionRatio ?? 1,
     );
@@ -248,7 +191,6 @@ export class LogService {
       'model_price',
       quotaSummary?.modelPrice ?? input.modelPrice ?? -1,
     );
-    other.setPublic('user_group_ratio', input.userGroupRatio ?? -1);
 
     if (quotaSummary) {
       if (quotaSummary.isClaudeUsageSemantic) {
@@ -378,7 +320,6 @@ export class LogService {
       isStream: info.isStream,
       channelId: input.channelId,
       tokenId: info.tokenId,
-      group: info.usingGroup,
       ip: info.recordIpLog ? info.clientIp : '',
       requestId: info.requestId || randomUUID().replaceAll('-', ''),
       upstreamRequestId: input.upstreamRequestId ?? '',
@@ -399,7 +340,6 @@ export class LogService {
     other.setPublic('violation_fee_code', 'violation_fee.grok.csam');
     other.setPublic('fee_quota', input.feeQuota);
     other.setPublic('base_amount', input.baseAmount);
-    other.setPublic('group_ratio', input.groupRatio);
     other.setPublic('status_code', input.statusCode);
     other.setPublic('upstream_error_type', input.upstreamErrorType);
     other.setPublic('upstream_error_code', input.upstreamErrorCode);
@@ -423,7 +363,6 @@ export class LogService {
       isStream: info.isStream,
       channelId: input.channelId,
       tokenId: info.tokenId,
-      group: info.usingGroup,
       ip: info.recordIpLog ? info.clientIp : '',
       requestId: info.requestId || randomUUID().replaceAll('-', ''),
       upstreamRequestId: input.upstreamRequestId ?? '',
@@ -461,7 +400,6 @@ export class LogService {
       isStream: info.isStream,
       channelId: input.channelId,
       tokenId: info.tokenId,
-      group: info.usingGroup,
       ip: info.recordIpLog ? info.clientIp : '',
       requestId: info.requestId || randomUUID().replaceAll('-', ''),
       upstreamRequestId: input.upstreamRequestId ?? '',
@@ -685,7 +623,6 @@ export class LogService {
             type: filter.type,
             modelName: filter.modelName,
             tokenName: filter.tokenName,
-            group: filter.group,
             requestId: filter.requestId,
             upstreamRequestId: filter.upstreamRequestId,
             userId: actor.userId,

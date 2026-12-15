@@ -46,7 +46,6 @@ export const customOauthProviders = pgTable(
       .default('email_verified'),
     accessPolicy: text('access_policy').notNull().default(''),
     accessDeniedMessage: text('access_denied_message').notNull().default(''),
-    autoRegister: boolean('auto_register').notNull().default(true),
     createdAt: bigint('created_at', {mode: 'number'}).notNull().default(0),
     updatedAt: bigint('updated_at', {mode: 'number'}).notNull().default(0),
   },

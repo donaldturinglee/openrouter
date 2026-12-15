@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {defineConfig} from 'vitest/config';
 
 // Where @openrouter/backend answers in local development.
-const BACKEND = 'http://127.0.0.1:3000';
+const BACKEND = 'http://127.0.0.1:8000';
 
 // Vite and Vitest read this file's default export.
 export default defineConfig({

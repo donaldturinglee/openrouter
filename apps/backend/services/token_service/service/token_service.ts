@@ -3,11 +3,6 @@ import type {AuthenticatedActor} from '../../../framework/security/auth_middlewa
 import {createMessage} from '../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
 import {listDistinctEnabledModels} from '../../channel_service/repository/ability_repository.js';
-import {
-  getUserAutoGroups,
-  getUserUsableGroups,
-  isUserSelectableAutoSubgroup,
-} from '../../channel_service/service/channel_select_service.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {findUserById} from '../../user_service/repository/user_repository.js';
 import {
@@ -18,9 +13,7 @@ import {
   formatFullTokenKey,
   generateTokenKey,
   maskTokenKey,
-  parseTokenAutoGroups,
   parseTokenModelLimitsMap,
-  serializeTokenAutoGroups,
   type TokenRow,
 } from '../domain/token.js';
 import {
@@ -53,15 +46,11 @@ export interface MaskedTokenVo {
   readonly model_limits: string;
   readonly allow_ips: string;
   readonly used_quota: number;
-  readonly group: string;
-  readonly cross_group_retry: boolean;
-  readonly auto_groups: string[] | null;
   readonly allow_user_quota_query: boolean;
 }
 
 /** Converts a `TokenRow` into a masked console response VO (never exposing plaintext `key`). */
 export function buildMaskedTokenVo(row: TokenRow): MaskedTokenVo {
-  const autoGroups = parseTokenAutoGroups(row.autoGroups);
   return {
     id: row.id,
     user_id: row.userId,
@@ -77,9 +66,6 @@ export function buildMaskedTokenVo(row: TokenRow): MaskedTokenVo {
     model_limits: row.modelLimits,
     allow_ips: row.allowIps ?? '',
     used_quota: row.usedQuota,
-    group: row.group,
-    cross_group_retry: row.crossGroupRetry,
-    auto_groups: autoGroups.length > 0 ? autoGroups : null,
     allow_user_quota_query: row.allowUserQuotaQuery,
   };
 }
@@ -95,9 +81,6 @@ export interface UpsertTokenRequestDto {
   model_limits_enabled?: boolean;
   model_limits?: string;
   allow_ips?: string | null;
-  group?: string;
-  cross_group_retry?: boolean;
-  auto_groups?: string[] | null;
   allow_user_quota_query?: boolean;
 }
 
@@ -132,63 +115,6 @@ export class TokenService {
   private getMaxUserTokens(): number {
     const val = this.optionCenter.getInt('token_setting.max_user_tokens', 1000);
     return val > 0 ? val : 1000;
-  }
-
-  private getMaxTokenAutoGroups(): number {
-    const val = this.optionCenter.getInt('MaxTokenAutoGroups', 5);
-    return val > 0 ? val : 5;
-  }
-
-  private async resolveActorUserGroup(
-    actor: AuthenticatedActor,
-  ): Promise<string> {
-    if (actor.group && actor.group.trim() !== '') {
-      return actor.group.trim();
-    }
-    const user = await findUserById(this.db, actor.userId);
-    return user?.group || 'default';
-  }
-
-  private validateAndSerializeAutoGroups(
-    userGroup: string,
-    groups: readonly string[] | null | undefined,
-  ): string {
-    if (!groups || groups.length === 0) {
-      return '';
-    }
-    const maxCount = this.getMaxTokenAutoGroups();
-    if (groups.length > maxCount) {
-      throw new ResponseError({
-        message: createMessage(
-          'A token can select at most {{max}} Auto groups',
-          {max: maxCount},
-        ),
-      });
-    }
-    const seen = new Set<string>();
-    const clean: string[] = [];
-    for (const rawGroup of groups) {
-      const group = typeof rawGroup === 'string' ? rawGroup.trim() : '';
-      if (!group) {
-        continue;
-      }
-      if (seen.has(group)) {
-        throw new ResponseError({
-          message: createMessage('Auto group {{group}} is duplicated', {group}),
-        });
-      }
-      seen.add(group);
-      if (!isUserSelectableAutoSubgroup(this.optionCenter, userGroup, group)) {
-        throw new ResponseError({
-          message: createMessage(
-            'Auto group {{group}} is unavailable or unauthorized',
-            {group},
-          ),
-        });
-      }
-      clean.push(group);
-    }
-    return serializeTokenAutoGroups(clean);
   }
 
   private validateTokenNameAndQuota(
@@ -278,18 +204,6 @@ export class TokenService {
     };
   }
 
-  /** `GET /api/token/auto_groups` — returns selectable auto-groups and `max_count` for the caller. */
-  async getAutoGroupOptions(actor: AuthenticatedActor): Promise<{
-    groups: string[];
-    max_count: number;
-  }> {
-    const userGroup = await this.resolveActorUserGroup(actor);
-    return {
-      groups: getUserAutoGroups(this.optionCenter, userGroup),
-      max_count: this.getMaxTokenAutoGroups(),
-    };
-  }
-
   /** `GET /api/token/:id` — returns a single masked token owned by the caller. */
   async getToken(
     actor: AuthenticatedActor,
@@ -370,30 +284,6 @@ export class TokenService {
       });
     }
 
-    const userGroup = await this.resolveActorUserGroup(actor);
-    const requestedGroup = (dto.group ?? '').trim();
-    if (requestedGroup !== '') {
-      const usable = getUserUsableGroups(this.optionCenter, userGroup);
-      if (!Object.prototype.hasOwnProperty.call(usable, requestedGroup)) {
-        throw new ResponseError({
-          message: createMessage('No permission to use group {{group}}', {
-            group: requestedGroup,
-          }),
-        });
-      }
-    }
-
-    let crossGroupRetry = Boolean(dto.cross_group_retry);
-    let autoGroupsSerialized = '';
-    if (requestedGroup === 'auto') {
-      autoGroupsSerialized = this.validateAndSerializeAutoGroups(
-        userGroup,
-        dto.auto_groups,
-      );
-    } else {
-      crossGroupRetry = false;
-    }
-
     const now = this.nowSeconds();
     const expiredTime =
       dto.expired_time === undefined ? -1 : Math.trunc(dto.expired_time);
@@ -416,9 +306,6 @@ export class TokenService {
       modelLimits: dto.model_limits ?? '',
       allowIps: dto.allow_ips ?? '',
       usedQuota: 0,
-      group: requestedGroup,
-      crossGroupRetry,
-      autoGroups: autoGroupsSerialized,
       allowUserQuotaQuery,
     });
   }
@@ -508,37 +395,6 @@ export class TokenService {
       nextStatus = TOKEN_STATUS_ENABLED;
     }
 
-    const userGroup = await this.resolveActorUserGroup(actor);
-    const nextGroup =
-      dto.group !== undefined ? dto.group.trim() : existing.group;
-    if (nextGroup !== '') {
-      const usable = getUserUsableGroups(this.optionCenter, userGroup);
-      if (!Object.prototype.hasOwnProperty.call(usable, nextGroup)) {
-        throw new ResponseError({
-          message: createMessage('No permission to use group {{group}}', {
-            group: nextGroup,
-          }),
-        });
-      }
-    }
-
-    let nextCrossGroupRetry =
-      dto.cross_group_retry !== undefined
-        ? Boolean(dto.cross_group_retry)
-        : existing.crossGroupRetry;
-    let nextAutoGroups = existing.autoGroups;
-    if (nextGroup === 'auto') {
-      if (dto.auto_groups !== undefined) {
-        nextAutoGroups = this.validateAndSerializeAutoGroups(
-          userGroup,
-          dto.auto_groups,
-        );
-      }
-    } else {
-      nextCrossGroupRetry = false;
-      nextAutoGroups = '';
-    }
-
     const nextAllowUserQuotaQuery =
       dto.allow_user_quota_query !== undefined
         ? Boolean(dto.allow_user_quota_query)
@@ -561,9 +417,6 @@ export class TokenService {
           : existing.modelLimits,
       allowIps:
         dto.allow_ips !== undefined ? (dto.allow_ips ?? '') : existing.allowIps,
-      group: nextGroup,
-      crossGroupRetry: nextCrossGroupRetry,
-      autoGroups: nextAutoGroups,
       allowUserQuotaQuery: nextAllowUserQuotaQuery,
     });
     if (!updated) {
@@ -617,35 +470,9 @@ export class TokenService {
     return deleted.length;
   }
 
-  /** `GET /api/user/models` — lists distinct enabled models across the caller's usable groups (`?group=` optional). */
-  async listUserAvailableModels(
-    actor: AuthenticatedActor,
-    groupFilter?: string,
-  ): Promise<string[]> {
-    const userGroup = await this.resolveActorUserGroup(actor);
-    const usable = getUserUsableGroups(this.optionCenter, userGroup);
-    const trimmedGroup = (groupFilter ?? '').trim();
-
-    if (trimmedGroup === '') {
-      const concreteGroups = Object.keys(usable).filter((g) => g !== 'auto');
-      return listDistinctEnabledModels(this.db, concreteGroups);
-    }
-
-    if (trimmedGroup === 'auto') {
-      if (!Object.prototype.hasOwnProperty.call(usable, 'auto')) {
-        return [];
-      }
-      const autoGroups = getUserAutoGroups(this.optionCenter, userGroup);
-      return listDistinctEnabledModels(this.db, autoGroups);
-    }
-
-    if (
-      !Object.prototype.hasOwnProperty.call(usable, trimmedGroup) &&
-      trimmedGroup !== userGroup
-    ) {
-      return [];
-    }
-    return listDistinctEnabledModels(this.db, [trimmedGroup]);
+  /** All enabled models exposed by the configured channels. */
+  async listUserAvailableModels(): Promise<string[]> {
+    return listDistinctEnabledModels(this.db);
   }
 
   /**
@@ -758,7 +585,7 @@ export class TokenService {
 
     return {
       object: 'billing_subscription',
-      has_payment_method: true,
+      has_payment_method: false,
       soft_limit_usd: amount,
       hard_limit_usd: amount,
       system_hard_limit_usd: amount,

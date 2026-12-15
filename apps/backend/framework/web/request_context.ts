@@ -24,7 +24,6 @@ export interface RequestContextState {
   relayAuth?: RelayAuthState;
   selectedChannel?: SelectedChannelState;
   affinitySession?: ActiveAffinitySessionContext;
-  expectedTaskPluginKey?: string;
   taskArtifactAccessToken?: string;
   bodyTempFiles: string[];
 }

@@ -39,19 +39,6 @@ export function sanitizeChannelForResponse(row: ChannelRow): ChannelRow {
   };
 }
 
-/** Normalizes a console `group` filter (`''`, `'all'`, or `'null'` -> `''`). */
-export function normalizeChannelGroupFilter(raw: string | undefined): string {
-  const trimmed = (raw ?? '').trim();
-  if (
-    trimmed === '' ||
-    trimmed.toLowerCase() === 'all' ||
-    trimmed.toLowerCase() === 'null'
-  ) {
-    return '';
-  }
-  return trimmed;
-}
-
 /** Parses console `status` filter (`'enabled'|'1'` -> `1`, `'disabled'|'0'` -> `0`, else `-1`). */
 export function parseChannelStatusFilter(raw: string | undefined): number {
   const lowered = (raw ?? '').trim().toLowerCase();
@@ -64,32 +51,11 @@ export function parseChannelStatusFilter(raw: string | undefined): number {
   return -1;
 }
 
-function buildGroupMembershipSql(
-  groupFilter: string,
-): SQL<unknown> | undefined {
-  if (!groupFilter) {
-    return undefined;
-  }
-  return or(
-    eq(channels.group, groupFilter),
-    ilike(channels.group, `${groupFilter},%`),
-    ilike(channels.group, `%,${groupFilter},%`),
-    ilike(channels.group, `%,${groupFilter}`),
-  );
-}
-
 function buildBaseChannelWhere(params: {
-  group?: string;
   statusFilter?: number;
   typeFilter?: number;
 }): SQL<unknown>[] {
   const predicates: SQL<unknown>[] = [];
-  const groupCond = buildGroupMembershipSql(
-    normalizeChannelGroupFilter(params.group),
-  );
-  if (groupCond) {
-    predicates.push(groupCond);
-  }
   if (params.statusFilter === CHANNEL_STATUS_ENABLED) {
     predicates.push(eq(channels.status, CHANNEL_STATUS_ENABLED));
   } else if (params.statusFilter === 0) {
@@ -199,7 +165,6 @@ export async function listChannelsPage(
   params: {
     page: number;
     pageSize: number;
-    group?: string;
     statusFilter?: number;
     typeFilter?: number;
     tagMode?: boolean;
@@ -266,9 +231,8 @@ export async function listChannelsPage(
     items.push(...rows.map(sanitizeChannelForResponse));
   }
 
-  // `type_counts` counts across all types matching `group` + `status` (unfiltered by `type`).
+  // `type_counts` counts across all types matching `status` (unfiltered by `type`).
   const countPredicates = buildBaseChannelWhere({
-    group: params.group,
     statusFilter: params.statusFilter,
     typeFilter: -1,
   });
@@ -298,7 +262,6 @@ export async function searchChannelsPage(
   db: QueryExecutor,
   params: {
     keyword?: string;
-    group?: string;
     model?: string;
     statusFilter?: number;
     typeFilter?: number;
@@ -315,7 +278,6 @@ export async function searchChannelsPage(
   typeCounts: Record<number, number>;
 }> {
   const predicates = buildBaseChannelWhere({
-    group: params.group,
     statusFilter: params.statusFilter,
     typeFilter: -1,
   });
@@ -358,8 +320,7 @@ export async function searchChannelsPage(
     const tags = tagRows
       .map((r) => r.tag)
       .filter((t): t is string => typeof t === 'string' && t !== '');
-    const groupOnly = buildBaseChannelWhere({
-      group: params.group,
+    const statusOnly = buildBaseChannelWhere({
       statusFilter: params.statusFilter,
       typeFilter: -1,
     });
@@ -367,7 +328,7 @@ export async function searchChannelsPage(
       const rows = await db
         .select()
         .from(channels)
-        .where(and(...groupOnly, eq(channels.tag, tag)))
+        .where(and(...statusOnly, eq(channels.tag, tag)))
         .orderBy(...sortOrders);
       matchedRows.push(...rows);
     }

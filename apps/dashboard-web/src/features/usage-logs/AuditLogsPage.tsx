@@ -128,7 +128,7 @@ export function AuditLogsPage() {
           </Link>
           {isAdmin && (
             <NativeSelect
-              aria-label="audit-scope"
+              aria-label={t('Audit scope')}
               value={scope}
               onChange={(e) => {
                 setScope(e.target.value as 'self' | 'global');

@@ -464,7 +464,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
             base_url: 'https://primary.openai.test',
             models:
               'gpt-4o,gpt-3.5-turbo-instruct,text-embedding-3-small,text-moderation-stable,jina-reranker-v2',
-            group: 'default',
             priority: 10,
             weight: 10,
             auto_ban: 1,
@@ -484,7 +483,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
             base_url: 'https://backup.openai.test',
             models:
               'gpt-4o,gpt-3.5-turbo-instruct,text-embedding-3-small,text-moderation-stable,jina-reranker-v2',
-            group: 'default',
             priority: 5,
             weight: 10,
             auto_ban: 1,
@@ -748,7 +746,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
         .set('Authorization', rootBearer)
         .send({
           model: 'gpt-4o',
-          group: 'default',
           stream: true,
           messages: [{role: 'user', content: 'Playground hello'}],
         });
@@ -772,9 +769,8 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
         l.other.includes(`"${primaryId}","${backupId}"`),
       );
       expect(failoverLog).toBeDefined();
-      expect(adminLogs.some((l) => l.token_name === 'playground-default')).toBe(
-        true,
-      );
+      expect(failoverLog).not.toHaveProperty('group');
+      expect(adminLogs.some((l) => l.token_name === 'playground')).toBe(true);
 
       // User self logs strip `admin_info` and clear `channel_name`!
       const selfLogsRes = await request(app)
@@ -817,7 +813,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
             key: 'sk-hang-key',
             base_url: 'https://hang-stream.openai.test',
             models: 'gpt-hang-test',
-            group: 'default',
             priority: 20,
             weight: 10,
           },

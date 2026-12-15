@@ -84,10 +84,14 @@ export const ChannelType = {
   AdvancedCustom: 58,
   Sub2API: 59,
   NewAPI: 60,
-  TaskPlugin: 61,
   VLLM: 62,
   SGLang: 63,
 } as const;
+
+const supportedChannelTypes = new Set<number>(Object.values(ChannelType));
+export function isSupportedChannelType(type: number): boolean {
+  return type !== ChannelType.Unknown && supportedChannelTypes.has(type);
+}
 
 /** Built-in default upstream base URLs indexed by channel type ID (`GET /api/channel/default_base_urls`). */
 export const CHANNEL_DEFAULT_BASE_URLS: Readonly<Record<number, string>> = {
@@ -197,7 +201,6 @@ export const CHANNEL_TYPE_NAMES: Readonly<Record<number, string>> = {
   58: 'Advanced Custom',
   59: 'Sub2API',
   60: 'New API',
-  61: 'Task Plugin',
   62: 'vLLM',
   63: 'SGLang',
 };
@@ -242,8 +245,6 @@ export interface ChannelSettingsJson {
   http_protocol?: '' | 'auto' | 'http1';
   http2_connection_shards?: number;
   tls_insecure_skip_verify?: boolean;
-  task_plugin_key?: string;
-  task_extend_plugin_keys?: string[];
   request_plugins?: string[];
   [key: string]: unknown;
 }
@@ -301,7 +302,6 @@ export interface ChannelOtherSettingsJson {
   upstream_model_update_pending_add_models?: string[];
   upstream_model_update_pending_remove_models?: string[];
   advanced_custom?: AdvancedCustomConfigJson;
-  plugin_config?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -379,25 +379,6 @@ export function parseChannelModels(
   return models;
 }
 
-/** Parses comma-separated `channels.group` into unique non-empty group names. */
-export function parseChannelGroups(
-  rawGroup: string | null | undefined,
-): string[] {
-  if (!rawGroup) {
-    return ['default'];
-  }
-  const seen = new Set<string>();
-  const groups: string[] = [];
-  for (const part of rawGroup.split(',')) {
-    const trimmed = part.trim();
-    if (trimmed !== '' && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      groups.push(trimmed);
-    }
-  }
-  return groups.length > 0 ? groups : ['default'];
-}
-
 /** Parses `channels.setting` JSON string into `ChannelSettingsJson`. */
 export function parseChannelSettings(
   raw: string | null | undefined,
@@ -414,22 +395,6 @@ export function parseChannelSettings(
   } catch {
     return {};
   }
-}
-
-/** Returns whether a `ChannelSettingsJson` binds a specific task plugin key. */
-export function channelSettingBindsTaskPlugin(
-  setting: ChannelSettingsJson,
-  pluginKey: string,
-): boolean {
-  if (!pluginKey) {
-    return false;
-  }
-  if (setting.task_plugin_key === pluginKey) {
-    return true;
-  }
-  return Array.isArray(setting.task_extend_plugin_keys)
-    ? setting.task_extend_plugin_keys.includes(pluginKey)
-    : false;
 }
 
 /** Parses `channels.settings` JSON string into `ChannelOtherSettingsJson`. */
@@ -570,7 +535,6 @@ export const channels = pgTable(
       .notNull()
       .default(0),
     models: text('models').notNull().default(''),
-    group: varchar('group', {length: 64}).notNull().default('default'),
     usedQuota: bigint('used_quota', {mode: 'number'}).notNull().default(0),
     modelMapping: text('model_mapping'),
     statusCodeMapping: varchar('status_code_mapping', {length: 1024}).default(

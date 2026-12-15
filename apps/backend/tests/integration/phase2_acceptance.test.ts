@@ -61,7 +61,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     }
   });
 
-  it('verifies priority fallback, mixed-zero & all-zero weight distributions, auto group cascade, cross-group retry, model_mapping cycles, sk-<key>-<channelId> isolation, /dashboard/billing/*, /api/usage/token/, and metadata/vendor invariants', async () => {
+  it('verifies priority fallback, mixed-zero & all-zero weight distributions, model-based retries, model_mapping cycles, sk-<key>-<channelId> isolation, /dashboard/billing/*, /api/usage/token/, and metadata/vendor invariants', async () => {
     let clockMs = 1_750_000_000_000;
     const valkeySim = RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(() => clockMs);
     const cryptoSecret = 'phase2-acceptance-crypto-secret';
@@ -137,7 +137,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
         res.status(200).json({
           selected_channel_id: selected?.channelId,
           selected_channel_name: selected?.channelName,
-          selected_group: selected?.selectedGroup,
           upstream_model: selected?.upstreamModelName,
           is_model_mapped: selected?.isModelMapped,
           api_key: selected?.apiKey,
@@ -159,13 +158,33 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .send({email: 'rootp2@openrouter.test', password: 'RootPassword123!'})
       .expect(200);
     const rootJwt = rootLogin.body.data.access_token as string;
+    expect(rootLogin.body.data.user).not.toHaveProperty('group');
+    for (const retired of [
+      '/api/group',
+      '/api/user/groups',
+      '/api/user/self/groups',
+      '/api/token/auto_groups',
+    ]) {
+      await request(app)
+        .get(retired)
+        .set('Authorization', `Bearer ${rootJwt}`)
+        .expect(404);
+    }
+    for (const key of [
+      'GroupRatio',
+      'GroupGroupRatio',
+      'AutoGroups',
+      'UserUsableGroups',
+      'ModelRequestRateLimitGroup',
+      'group_ratio_setting.group_ratio',
+    ]) {
+      const setting = await request(app)
+        .post('/api/option/')
+        .set('Authorization', `Bearer ${rootJwt}`)
+        .send({key, value: '{}'});
+      expect(setting.body.success).toBe(false);
+    }
 
-    // Configure AutoGroups = ["vip", "default"] and RetryTimes = 1
-    await request(app)
-      .post('/api/option/')
-      .set('Authorization', `Bearer ${rootJwt}`)
-      .send({key: 'AutoGroups', value: JSON.stringify(['vip', 'default'])})
-      .expect(200);
     await request(app)
       .post('/api/option/')
       .set('Authorization', `Bearer ${rootJwt}`)
@@ -180,7 +199,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
         email: 'alicep2@openrouter.test',
         password: 'AlicePassword123!',
         role: 1,
-        group: 'default',
       })
       .expect(200);
 
@@ -191,8 +209,28 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     const aliceJwt = aliceLogin.body.data.access_token as string;
     const aliceId = aliceLogin.body.data.user.id as number;
 
+    // The keys page loads the available models even when no channels exist.
+    const initialModels = await request(app)
+      .get('/api/user/models')
+      .set('Authorization', `Bearer ${rootJwt}`)
+      .expect(200);
+    expect(initialModels.body).toMatchObject({success: true, data: []});
+
+    const userDetails = await request(app)
+      .get(`/api/user/${aliceId}`)
+      .set('Authorization', `Bearer ${rootJwt}`)
+      .expect(200);
+    expect(userDetails.body).toMatchObject({
+      success: true,
+      data: {id: aliceId},
+    });
+    await request(app)
+      .get(`/api/user/${aliceId}`)
+      .set('Authorization', `Bearer ${aliceJwt}`)
+      .expect(403);
+
     // 2. Create channels across priorities, weights, multi-key polling, and chained/cyclic model_mapping
-    // Channel 1: group "default", priority 10, weight 0 (multi-key polling with 3 keys)
+    // Channel 1: priority 10, weight 0 (multi-key polling with 3 keys)
     await request(app)
       .post('/api/channel/')
       .set('Authorization', `Bearer ${rootJwt}`)
@@ -203,7 +241,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
           type: 1,
           name: 'def-p10-multikey',
           key: 'rk-key0\nrk-key1\nrk-key2',
-          group: 'default',
           models: 'gpt-4o,chain-alias',
           priority: 10,
           weight: 0,
@@ -215,7 +252,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       })
       .expect(200);
 
-    // Channel 2 & 3 & 4: group "default", priority 5, mixed-zero weights [0, 1, 2]
+    // Channel 2 & 3 & 4: priority 5, mixed-zero weights [0, 1, 2]
     for (const [name, weight] of [
       ['def-p5-w0', 0],
       ['def-p5-w1', 1],
@@ -229,7 +266,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
             type: 1,
             name,
             key: `sk-${name}`,
-            group: 'default',
             models: 'gpt-4o,mixed-tier-model',
             priority: 5,
             weight,
@@ -238,7 +274,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
         .expect(200);
     }
 
-    // Channel 5 & 6: group "default", priority 1, all-zero weights [0, 0]
+    // Channel 5 & 6: priority 1, all-zero weights [0, 0]
     for (const name of ['def-p1-zeroA', 'def-p1-zeroB']) {
       await request(app)
         .post('/api/channel/')
@@ -248,7 +284,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
             type: 1,
             name,
             key: `sk-${name}`,
-            group: 'default',
             models: 'all-zero-model',
             priority: 1,
             weight: 0,
@@ -257,39 +292,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
         .expect(200);
     }
 
-    // Channel 7: group "vip", priority 20 -> p20; Channel 8: group "vip", priority 10 -> p10 (for cross-group retry)
-    await request(app)
-      .post('/api/channel/')
-      .set('Authorization', `Bearer ${rootJwt}`)
-      .send({
-        channel: {
-          type: 1,
-          name: 'vip-p20',
-          key: 'sk-vip-p20',
-          group: 'vip',
-          models: 'gpt-4o',
-          priority: 20,
-          weight: 1,
-        },
-      })
-      .expect(200);
-    await request(app)
-      .post('/api/channel/')
-      .set('Authorization', `Bearer ${rootJwt}`)
-      .send({
-        channel: {
-          type: 1,
-          name: 'vip-p10',
-          key: 'sk-vip-p10',
-          group: 'vip',
-          models: 'gpt-4o',
-          priority: 10,
-          weight: 1,
-        },
-      })
-      .expect(200);
-
-    // Channel 9: cyclic model_mapping (`cycle-a -> cycle-b -> cycle-a`)
+    // Channel 7: cyclic model_mapping (`cycle-a -> cycle-b -> cycle-a`)
     await request(app)
       .post('/api/channel/')
       .set('Authorization', `Bearer ${rootJwt}`)
@@ -298,7 +301,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
           type: 1,
           name: 'cyclic-channel',
           key: 'sk-cyclic',
-          group: 'default',
           models: 'cycle-a',
           priority: 10,
           weight: 1,
@@ -309,6 +311,13 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
         },
       })
       .expect(200);
+
+    const userModels = await request(app)
+      .get('/api/user/models')
+      .set('Authorization', `Bearer ${aliceJwt}`)
+      .expect(200);
+    expect(userModels.body.success).toBe(true);
+    expect(userModels.body.data).toContain('gpt-4o');
 
     const channelListRes = await request(app)
       .get('/api/channel/?page_size=50')
@@ -326,8 +335,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     const ch2ZeroId = chByName.get('def-p5-w0')!;
     const ch3W1Id = chByName.get('def-p5-w1')!;
     const ch4W2Id = chByName.get('def-p5-w2')!;
-    const chVipP20Id = chByName.get('vip-p20')!;
-    const chVipP10Id = chByName.get('vip-p10')!;
 
     // 3. Priority fallback + mixed-zero weight distribution + all-zero weight distribution
     // Mixed-zero tier (`[0, 1, 2]` -> totalWeight = (0+1+2)*100 = 300; `0`-weight channel NEVER picked!)
@@ -335,7 +342,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     for (const r of [0, 50, 99, 100, 199, 299]) {
       rngQueue.push(r);
       const picked = await channelCache.getRandomSatisfiedChannel(
-        'default',
         'mixed-tier-model',
         0,
       );
@@ -349,80 +355,47 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     // All-zero tier (`[0, 0]` -> totalWeight = 200; r=50 picks first, r=150 picks second!)
     rngQueue.push(50, 150);
     const z1 = await channelCache.getRandomSatisfiedChannel(
-      'default',
       'all-zero-model',
       0,
     );
     const z2 = await channelCache.getRandomSatisfiedChannel(
-      'default',
       'all-zero-model',
       0,
     );
     expect(z1?.row.id).not.toBe(z2?.row.id);
 
-    // Priority fallback on `gpt-4o` in `default`: retry=0 -> priority 10 (`ch1Id`), retry=1 -> priority 5 (`ch3W1Id`/`ch4W2Id`)
-    const pTier0 = await channelCache.getRandomSatisfiedChannel(
-      'default',
-      'gpt-4o',
-      0,
-    );
+    // Priority fallback on `gpt-4o`: retry=0 -> priority 10 (`ch1Id`), retry=1 -> priority 5 (`ch3W1Id`/`ch4W2Id`)
+    const pTier0 = await channelCache.getRandomSatisfiedChannel('gpt-4o', 0);
     expect(pTier0?.row.id).toBe(ch1Id);
     rngQueue.push(0);
-    const pTier1 = await channelCache.getRandomSatisfiedChannel(
-      'default',
-      'gpt-4o',
-      1,
-    );
+    const pTier1 = await channelCache.getRandomSatisfiedChannel('gpt-4o', 1);
     expect([ch3W1Id, ch4W2Id]).toContain(pTier1?.row.id);
 
-    // 4. Auto group cascade + cross-group retry resetting retry budget
     const retryParam = new RetryParam({
-      tokenGroup: 'auto',
-      userGroup: 'default',
       modelName: 'gpt-4o',
       requestPath: '/v1/chat/completions',
       retry: 0,
-      tokenAutoGroups: ['vip', 'default'],
-      tokenCrossGroupRetry: true,
     });
     const constraints = new ChannelConstraints();
 
-    // Attempt 0 (`retry=0`): picks `vip` highest priority (`vip-p20`)
     const sel0 = await selectChannelForRequest({
       channelCache,
-      optionCenter,
       constraints,
       modelName: 'gpt-4o',
       retryParam,
     });
-    expect(sel0.ok && sel0.channel.row.id).toBe(chVipP20Id);
-    expect(sel0.ok && sel0.selectedGroup).toBe('vip');
+    expect(sel0.ok && sel0.channel.row.id).toBe(ch1Id);
 
-    // Simulate failure -> `increaseRetry()` -> `retry=1` (`>= RetryTimes=1`):
-    // picks `vip` second priority (`vip-p10`) AND prepares switch to `default` with reset retry budget!
     retryParam.increaseRetry();
     const sel1 = await selectChannelForRequest({
       channelCache,
-      optionCenter,
       constraints,
       modelName: 'gpt-4o',
       retryParam,
     });
-    expect(sel1.ok && sel1.channel.row.id).toBe(chVipP10Id);
-    expect(sel1.ok && sel1.selectedGroup).toBe('vip');
-
-    // Simulate second failure -> `increaseRetry()` consumes `resetNextTry` so `retry` stays `0` on `default`!
-    retryParam.increaseRetry();
-    expect(retryParam.getRetry()).toBe(0);
-    const sel2 = await selectChannelForRequest({
-      channelCache,
-      optionCenter,
-      constraints,
-      modelName: 'gpt-4o',
-      retryParam,
-    });
-    expect(sel2.ok && sel2.channel.row.id).toBe(ch1Id);
-    expect(sel2.ok && sel2.selectedGroup).toBe('default');
+    expect([ch3W1Id, ch4W2Id]).toContain(sel1.ok && sel1.channel.row.id);
+    expect(retryParam.getRetry()).toBe(1);
+    expect(sel1).not.toHaveProperty('selectedGroup');
 
     // 5. Create tokens for root & alice; verify masking, reveal, multi-key polling survival across reloads,
     //    chained & cyclic model_mapping, and `sk-<key>-<channelId>` permission isolation!
@@ -430,10 +403,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .post('/api/token/')
       .set('Authorization', `Bearer ${rootJwt}`)
       .send({
-        name: 'root-auto-token',
-        group: 'auto',
-        auto_groups: ['vip', 'default'],
-        cross_group_retry: true,
+        name: 'root-token',
         unlimited_quota: false,
         remain_quota: 1_000_000,
         allow_user_quota_query: true,
@@ -449,6 +419,10 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       key: string;
     };
     expect(rootTokenMasked.key).toContain('**********');
+    expect(rootTokenMasked).not.toHaveProperty('group');
+    expect(rootTokenMasked).not.toHaveProperty('auto_groups');
+    expect(rootTokenMasked).not.toHaveProperty('cross_group_retry');
+    expect(channelItems[0]).not.toHaveProperty('group');
 
     const rootReveal = await request(app)
       .post(`/api/token/${rootTokenMasked.id}/key`)
@@ -463,7 +437,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .set('Authorization', `Bearer ${aliceJwt}`)
       .send({
         name: 'alice-restricted-token',
-        group: 'default',
         unlimited_quota: false,
         remain_quota: 250_000,
         model_limits_enabled: true,

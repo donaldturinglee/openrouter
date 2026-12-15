@@ -40,16 +40,13 @@ function sendRelayNotImplemented(res: Parameters<RequestHandler>[1]): void {
   });
 }
 
-function buildSyntheticPlaygroundToken(
-  userId: number,
-  usingGroup: string,
-): TokenRow {
+function buildSyntheticPlaygroundToken(userId: number): TokenRow {
   return {
     id: 0,
     userId,
     key: '',
     status: 1,
-    name: `playground-${usingGroup}`,
+    name: 'playground',
     createdTime: 0,
     accessedTime: 0,
     expiredTime: -1,
@@ -59,9 +56,6 @@ function buildSyntheticPlaygroundToken(
     modelLimits: '',
     allowIps: '',
     usedQuota: 0,
-    group: usingGroup,
-    autoGroups: '[]',
-    crossGroupRetry: false,
     allowUserQuotaQuery: false,
     deletedAt: null,
   };
@@ -124,13 +118,9 @@ export function createRelayRouter(deps: {
         return;
       }
 
-      const baseGroup = userSnapshot.group || 'default';
       const relayAuth: RelayAuthState = {
-        token: buildSyntheticPlaygroundToken(userSnapshot.id, baseGroup),
+        token: buildSyntheticPlaygroundToken(userSnapshot.id),
         user: userSnapshot,
-        usingGroup: baseGroup,
-        tokenAutoGroups: [],
-        tokenCrossGroupRetry: false,
         tokenModelLimitsEnabled: false,
         tokenModelLimits: {},
         constraints: new ChannelConstraints(),

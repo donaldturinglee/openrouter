@@ -22,7 +22,7 @@ import {
 } from '../repository/user_session_repository.js';
 
 /** Schema version for signed Valkey `user:<id>` hashes (`Quota` excluded from MAC). */
-export const USER_CACHE_SCHEMA_VERSION = 2;
+export const USER_CACHE_SCHEMA_VERSION = 3;
 
 /** Schema version for signed Valkey `auth:session:<hmac>` hashes. */
 export const USER_SESSION_CACHE_SCHEMA_VERSION = 1;
@@ -48,7 +48,6 @@ export interface CachedUserSnapshot {
   readonly id: number;
   readonly username: string;
   readonly email: string;
-  readonly group: string;
   readonly role: number;
   readonly status: number;
   readonly quota: number;
@@ -95,18 +94,19 @@ end
 if pending > 0 and pending <= incoming then
   redis.call('DEL', KEYS[2])
 end
-if ARGV[10] == '0' and redis.call('EXISTS', KEYS[1]) == 0 then
+if ARGV[9] == '0' and redis.call('EXISTS', KEYS[1]) == 0 then
   return 1
 end
+redis.call('HDEL', KEYS[1], 'Group')
 redis.call('HSET', KEYS[1],
-  'Id', ARGV[2], 'Group', ARGV[3], 'Email', ARGV[4],
-  'Status', ARGV[5], 'Role', ARGV[6], 'Username', ARGV[7],
-  'Setting', ARGV[8], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[9],
-  'CacheExpiresAt', ARGV[13], 'CacheMAC', ARGV[14])
-if ARGV[10] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') then
-  redis.call('HSET', KEYS[1], 'Quota', ARGV[11])
+  'Id', ARGV[2], 'Email', ARGV[3],
+  'Status', ARGV[4], 'Role', ARGV[5], 'Username', ARGV[6],
+  'Setting', ARGV[7], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[8],
+  'CacheExpiresAt', ARGV[12], 'CacheMAC', ARGV[13])
+if ARGV[9] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') then
+  redis.call('HSET', KEYS[1], 'Quota', ARGV[10])
 end
-redis.call('EXPIRE', KEYS[1], ARGV[12])
+redis.call('EXPIRE', KEYS[1], ARGV[11])
 return 1
 `;
 
@@ -226,7 +226,6 @@ export function computeUserCacheMac(params: {
   cryptoSecret: string;
   userKey: string;
   id: number;
-  group: string;
   email: string;
   status: number;
   role: number;
@@ -238,7 +237,6 @@ export function computeUserCacheMac(params: {
   const canonicalPayload = JSON.stringify({
     User: {
       Id: params.id,
-      Group: params.group,
       Email: params.email,
       Quota: 0,
       Status: params.status,
@@ -303,7 +301,6 @@ function toCachedUserSnapshot(row: UserRow): CachedUserSnapshot {
     id: row.id,
     username: row.username,
     email: row.email,
-    group: row.group,
     role: row.role,
     status: row.status,
     quota: row.quota,
@@ -526,7 +523,6 @@ export class AuthCacheManager {
       cryptoSecret: this.cryptoSecret,
       userKey,
       id: snapshot.id,
-      group: snapshot.group,
       email: snapshot.email,
       status: snapshot.status,
       role: snapshot.role,
@@ -545,7 +541,6 @@ export class AuthCacheManager {
         versionKey,
         String(snapshot.authVersion),
         String(snapshot.id),
-        snapshot.group,
         snapshot.email,
         String(snapshot.status),
         String(snapshot.role),
@@ -661,7 +656,6 @@ export class AuthCacheManager {
           cacheExpiresAtMs > now &&
           storedMac !== ''
         ) {
-          const group = hash.Group ?? '';
           const email = hash.Email ?? '';
           const status = Number(hash.Status ?? '0');
           const role = Number(hash.Role ?? '0');
@@ -673,7 +667,6 @@ export class AuthCacheManager {
             cryptoSecret: this.cryptoSecret,
             userKey,
             id: cachedId,
-            group,
             email,
             status,
             role,
@@ -694,7 +687,6 @@ export class AuthCacheManager {
               id: cachedId,
               username,
               email,
-              group,
               role,
               status,
               quota,
@@ -732,7 +724,6 @@ export class AuthCacheManager {
           cryptoSecret: this.cryptoSecret,
           userKey,
           id: local.snapshot.id,
-          group: local.snapshot.group,
           email: local.snapshot.email,
           status: local.snapshot.status,
           role: local.snapshot.role,

@@ -343,7 +343,7 @@ console.log(res.choices[0]?.message.content);`,
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="gc-editorial-card p-5">
               <span className="font-mono text-xs text-ink-muted uppercase">
-                TTFT (ms)
+                {t('TTFT (ms)')}
               </span>
               <div className="mt-2 flex items-center justify-between">
                 <span className="font-serif text-2xl text-ink">
@@ -353,7 +353,7 @@ console.log(res.choices[0]?.message.content);`,
                   <SparklineMiniSvg
                     values={spark.ttft_ms}
                     color="#d97757"
-                    label="TTFT trend"
+                    label={t('TTFT trend')}
                   />
                 )}
               </div>
@@ -370,7 +370,7 @@ console.log(res.choices[0]?.message.content);`,
                   <SparklineMiniSvg
                     values={spark.tps}
                     color="#d97757"
-                    label="TPS trend"
+                    label={t('TPS trend')}
                   />
                 )}
               </div>
@@ -387,7 +387,7 @@ console.log(res.choices[0]?.message.content);`,
                   <SparklineMiniSvg
                     values={spark.availability_pct}
                     color="#d97757"
-                    label="Availability trend"
+                    label={t('Availability trend')}
                   />
                 )}
               </div>
@@ -405,7 +405,7 @@ console.log(res.choices[0]?.message.content);`,
                 <thead>
                   <tr className="border-b border-line text-ink-muted uppercase">
                     <th className="py-2 pr-3">{t('Hour')}</th>
-                    <th className="py-2 pr-3">TTFT (ms)</th>
+                    <th className="py-2 pr-3">{t('TTFT (ms)')}</th>
                     <th className="py-2 pr-3">TPS</th>
                     <th className="py-2 pr-3">{t('Latency (ms)')}</th>
                     <th className="py-2">{t('Availability')}</th>

@@ -21,7 +21,6 @@ describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, r
         username: 'rootadmin',
         role: 100,
         status: 1,
-        group: 'default',
       },
       accessToken: 'root-jwt-phase10',
       accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
@@ -33,14 +32,19 @@ describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, r
     api.defaults.adapter = originalAdapter;
   });
 
-  it('registers all 38 sections across 8 categories and submits ONLY dirty fields with an unsaved-changes leave guard', async () => {
+  it('registers all 36 sections across 8 categories and submits ONLY dirty fields with an unsaved-changes leave guard', async () => {
     expect(SETTINGS_CATEGORIES.length).toBe(8);
-    expect(SYSTEM_SETTINGS_SECTIONS.length).toBe(38);
+    expect(SYSTEM_SETTINGS_SECTIONS.length).toBe(36);
+    expect(
+      SYSTEM_SETTINGS_SECTIONS.some(
+        ({section}) => section === 'payment' || section === 'group-pricing',
+      ),
+    ).toBe(false);
 
     const expectedCounts: Record<string, number> = {
       site: 4,
       auth: 5,
-      billing: 6,
+      billing: 4,
       models: 4,
       'request-policies': 2,
       security: 3,
@@ -170,11 +174,10 @@ describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, r
           data: {
             success: true,
             data: {
-              layers: ['user', 'token', 'group', 'model', 'channel'],
+              layers: ['user', 'token', 'model', 'channel'],
               nodes: [
                 {id: 'user:1', label: 'rootadmin', layer: 'user'},
                 {id: 'token:1:10:prod', label: 'prod', layer: 'token'},
-                {id: 'group:default', label: 'default', layer: 'group'},
                 {id: 'model:gpt-4o', label: 'gpt-4o', layer: 'model'},
                 {id: 'channel:1', label: 'OpenAI-Primary', layer: 'channel'},
               ],

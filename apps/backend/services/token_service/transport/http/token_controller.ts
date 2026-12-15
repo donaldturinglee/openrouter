@@ -97,13 +97,7 @@ export function createTokenRouter(deps: {
   // Console user model list (`GET /api/user/models`)
   router.get('/user/models', userAuth, async (req, res, next) => {
     try {
-      const actor = getRequestContext(req).actor!;
-      const groupFilter =
-        typeof req.query.group === 'string' ? req.query.group : undefined;
-      const models = await deps.tokenService.listUserAvailableModels(
-        actor,
-        groupFilter,
-      );
+      const models = await deps.tokenService.listUserAvailableModels();
       sendApiSuccess(res, models);
     } catch (error) {
       next(error);
@@ -146,16 +140,6 @@ export function createTokenRouter(deps: {
     }
   });
 
-  router.get('/token/auto_groups', userAuth, async (req, res, next) => {
-    try {
-      const actor = getRequestContext(req).actor!;
-      const data = await deps.tokenService.getAutoGroupOptions(actor);
-      sendApiSuccess(res, data);
-    } catch (error) {
-      next(error);
-    }
-  });
-
   router.post(
     '/token/batch/keys',
     userAuth,
@@ -191,7 +175,11 @@ export function createTokenRouter(deps: {
     }
   });
 
-  router.get('/token/:id', userAuth, async (req, res, next) => {
+  const numericTokenId: RequestHandler = (req, _res, next) => {
+    if (!/^\d+$/.test(String(req.params.id))) return next('route');
+    next();
+  };
+  router.get('/token/:id', numericTokenId, userAuth, async (req, res, next) => {
     try {
       const actor = getRequestContext(req).actor!;
       const id = Number(req.params.id);
@@ -207,6 +195,7 @@ export function createTokenRouter(deps: {
 
   router.post(
     '/token/:id/key',
+    numericTokenId,
     userAuth,
     deps.rateLimiters.critical,
     noStore,
@@ -239,41 +228,55 @@ export function createTokenRouter(deps: {
   });
 
   // `POST /api/token/:id` replaces `new-api`'s `PUT /api/token/` (Cross-Phase Rule 6).
-  router.post('/token/:id', userAuth, async (req, res, next) => {
-    try {
-      const actor = getRequestContext(req).actor!;
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        throw new ResponseError({message: createMessage('Invalid parameters')});
+  router.post(
+    '/token/:id',
+    numericTokenId,
+    userAuth,
+    async (req, res, next) => {
+      try {
+        const actor = getRequestContext(req).actor!;
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid parameters'),
+          });
+        }
+        const statusOnly =
+          String(req.query.status_only ?? '').toLowerCase() === 'true';
+        const dto = (req.body ?? {}) as UpsertTokenRequestDto;
+        const updated = await deps.tokenService.updateToken(
+          actor,
+          id,
+          dto,
+          statusOnly,
+        );
+        sendApiSuccess(res, updated);
+      } catch (error) {
+        next(error);
       }
-      const statusOnly =
-        String(req.query.status_only ?? '').toLowerCase() === 'true';
-      const dto = (req.body ?? {}) as UpsertTokenRequestDto;
-      const updated = await deps.tokenService.updateToken(
-        actor,
-        id,
-        dto,
-        statusOnly,
-      );
-      sendApiSuccess(res, updated);
-    } catch (error) {
-      next(error);
-    }
-  });
+    },
+  );
 
-  router.delete('/token/:id', userAuth, async (req, res, next) => {
-    try {
-      const actor = getRequestContext(req).actor!;
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        throw new ResponseError({message: createMessage('Invalid parameters')});
+  router.delete(
+    '/token/:id',
+    numericTokenId,
+    userAuth,
+    async (req, res, next) => {
+      try {
+        const actor = getRequestContext(req).actor!;
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          throw new ResponseError({
+            message: createMessage('Invalid parameters'),
+          });
+        }
+        await deps.tokenService.deleteToken(actor, id);
+        sendApiSuccess(res);
+      } catch (error) {
+        next(error);
       }
-      await deps.tokenService.deleteToken(actor, id);
-      sendApiSuccess(res);
-    } catch (error) {
-      next(error);
-    }
-  });
+    },
+  );
 
   return router;
 }

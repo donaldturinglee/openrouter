@@ -1,6 +1,6 @@
 import {toast} from '@gamecrafters/base-ui/react';
 import {useEffect, useId, useRef, useState, type FormEvent} from 'react';
-import {Link, useLocation, useNavigate, useSearchParams} from 'react-router';
+import {Link, useNavigate, useSearchParams} from 'react-router';
 
 import {
   AuthAlertErrorIcon,
@@ -15,10 +15,7 @@ import {
 } from '@/features/auth/AuthIcons';
 import {AuthShell, LegalConsentField} from '@/features/auth/AuthShell';
 import {TurnstileWidget} from '@/features/auth/TurnstileWidget';
-import {
-  isValidAccountEmail,
-  readCarriedEmail,
-} from '@/features/auth/accountEmail';
+import {isValidAccountEmail} from '@/features/auth/accountEmail';
 import {
   loginWithPasskey,
   loginWithPassword,
@@ -43,20 +40,16 @@ interface ExternalSignInOption {
  * - Pure `#ffffff` / `#111111` surface, top centered 28px brand lockup, serif display heading & two-line subtitle
  * - Elevated `2rem` card with borderless `rounded-[10px]` SSO/Passkey buttons, centered uppercase `OR`,
  *   two-step progressive email -> password flow, show/hide password eye toggle, Turnstile single-use
- *   token reset, email handoff to `/sign-up`, and in-card Privacy Policy footnote.
+ *   token reset, and in-card Privacy Policy footnote.
  */
 export function SignInPage() {
   const {language, t} = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
   const [searchParams] = useSearchParams();
 
   const systemName = useSystemConfigStore((state) => state.systemName);
   const passwordLoginEnabled = useSystemConfigStore(
     (state) => state.passwordLoginEnabled,
-  );
-  const registerEnabled = useSystemConfigStore(
-    (state) => state.registerEnabled,
   );
   const githubOauthEnabled = useSystemConfigStore(
     (state) => state.githubOauthEnabled,
@@ -95,14 +88,13 @@ export function SignInPage() {
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
   const [step, setStep] = useState<'email' | 'password'>('email');
-  const [email, setEmail] = useState(() => readCarriedEmail(location.state));
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
 
   const [emailError, setEmailError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
-  const [credentialsRejected, setCredentialsRejected] = useState(false);
 
   const [turnstileToken, setTurnstileToken] = useState('');
   const [turnstileAttempt, setTurnstileAttempt] = useState(0);
@@ -114,12 +106,7 @@ export function SignInPage() {
 
   const requiresLegalConsent = userAgreementEnabled || privacyPolicyEnabled;
   const uncheckedTurnstile = turnstileCheck && !turnstileToken;
-  const canOfferSignUp = registerEnabled;
   const redirectTarget = sanitizeRedirectPath(searchParams.get('redirect'));
-  const signupHref =
-    redirectTarget !== '/dashboard'
-      ? `/sign-up?redirect=${encodeURIComponent(redirectTarget)}`
-      : '/sign-up';
 
   useEffect(() => {
     if (typeof document === 'undefined') {
@@ -127,9 +114,7 @@ export function SignInPage() {
     }
     const previousTitle = document.title;
     document.title =
-      language === 'zh-CN'
-        ? `登录或创建账户 | ${systemName}`
-        : `Sign in or create an account | ${systemName}`;
+      language === 'zh-CN' ? `登录 | ${systemName}` : `Sign in | ${systemName}`;
     return () => {
       document.title = previousTitle;
     };
@@ -220,11 +205,8 @@ export function SignInPage() {
       : []),
   ];
 
-  const carriedState = {email: email.trim()};
-
   const handleExternalOption = async (option: ExternalSignInOption) => {
     setBannerError(null);
-    setCredentialsRejected(false);
 
     if (requiresLegalConsent && !agreedToLegal) {
       const msg = t('Please accept the terms before continuing');
@@ -259,7 +241,6 @@ export function SignInPage() {
   const handleEmailContinue = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setBannerError(null);
-    setCredentialsRejected(false);
 
     const normalized = email.trim();
     if (!isValidAccountEmail(normalized)) {
@@ -276,7 +257,6 @@ export function SignInPage() {
   const handlePasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setBannerError(null);
-    setCredentialsRejected(false);
 
     if (!password) {
       setPasswordError(t('Please enter your password.'));
@@ -317,7 +297,6 @@ export function SignInPage() {
     } catch (error) {
       const message = getServerErrorMessage(error) || t('Sign in failed');
       setBannerError(message);
-      setCredentialsRejected(true);
       setTurnstileToken('');
       setTurnstileAttempt((prev) => prev + 1);
     } finally {
@@ -327,7 +306,6 @@ export function SignInPage() {
 
   const handleUseDifferentAccount = () => {
     setBannerError(null);
-    setCredentialsRejected(false);
     setPassword('');
     setPasswordVisible(false);
     setPasswordError(null);
@@ -478,21 +456,6 @@ export function SignInPage() {
               </button>
             </form>
           )}
-
-          {canOfferSignUp && (
-            <p className="m-0 text-[13px] leading-5 text-[var(--gc-signin-text-secondary)]">
-              {language === 'zh-CN'
-                ? `初次使用 ${systemName}？`
-                : `New to ${systemName}?`}{' '}
-              <Link
-                to={signupHref}
-                state={carriedState}
-                className="gc-ui-signin-link"
-              >
-                {t('Create an account')}
-              </Link>
-            </p>
-          )}
         </div>
       ) : (
         <div className="flex flex-col gap-4 pb-2" data-step="password">
@@ -515,18 +478,6 @@ export function SignInPage() {
             >
               <AuthAlertErrorIcon className="absolute start-4 top-3.5 text-[var(--gc-signin-fill-danger)]" />
               {bannerError}
-              {credentialsRejected && canOfferSignUp && (
-                <span className="mt-1 block text-[var(--gc-signin-text-secondary)]">
-                  {t('No account for this email?')}{' '}
-                  <Link
-                    to={signupHref}
-                    state={carriedState}
-                    className="gc-ui-signin-link"
-                  >
-                    {t('Create one')}
-                  </Link>
-                </span>
-              )}
             </div>
           )}
 
@@ -626,21 +577,6 @@ export function SignInPage() {
                 {t('Use a different account')}
               </button>
             </div>
-
-            {canOfferSignUp && (
-              <p className="m-0 text-[13px] leading-5 text-[var(--gc-signin-text-secondary)]">
-                {language === 'zh-CN'
-                  ? `初次使用 ${systemName}？`
-                  : `New to ${systemName}?`}{' '}
-                <Link
-                  to={signupHref}
-                  state={carriedState}
-                  className="gc-ui-signin-link"
-                >
-                  {t('Create an account')}
-                </Link>
-              </p>
-            )}
           </div>
         </div>
       )}

@@ -26,7 +26,6 @@ describe('Console navigation and usage logs', () => {
         username: 'adminp3',
         role: 100,
         status: 1,
-        group: 'default',
       },
       accessToken: 'phase3-admin-jwt',
       accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
@@ -38,7 +37,7 @@ describe('Console navigation and usage logs', () => {
     api.defaults.adapter = originalAdapter;
   });
 
-  it('keeps the API keys shortcut and removes the Playground links from the dashboard', async () => {
+  it('keeps the API keys shortcut and removes the Playground links from the overview', async () => {
     api.defaults.adapter = async (config) => ({
       status: 200,
       statusText: 'OK',
@@ -48,16 +47,46 @@ describe('Console navigation and usage logs', () => {
     });
 
     const router = createMemoryRouter(buildRoutes(), {
-      initialEntries: ['/dashboard'],
+      initialEntries: ['/overview'],
     });
     const {container} = render(<RouterProvider router={router} />);
 
     const overview = await screen.findByTestId('dashboard-overview-page');
+    expect(router.state.location.pathname).toBe('/overview');
+    expect(
+      within(overview).getByRole('link', {name: 'Overview'}),
+    ).toHaveAttribute('href', '/overview');
+    expect(
+      container.querySelector(
+        'a[href="/dashboard"], a[href="/dashboard/overview"]',
+      ),
+    ).toBeNull();
     expect(
       within(overview).getByRole('link', {name: 'API Keys'}),
     ).toHaveAttribute('href', '/keys');
     expect(container.querySelector('a[href^="/playground"]')).toBeNull();
   });
+
+  it.each([
+    ['/signin', ''],
+    ['/dashboard', '?range=week'],
+    ['/dashboard/overview', '?range=week'],
+  ])(
+    'directs authenticated visits to %s to the overview',
+    async (path, search) => {
+      const router = createMemoryRouter(buildRoutes(), {
+        initialEntries: [path + search],
+      });
+      try {
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe('/overview'),
+        );
+        expect(router.state.location.search).toBe(search);
+      } finally {
+        router.dispose();
+      }
+    },
+  );
 
   it('shows the not-found page for old Playground links', async () => {
     const router = createMemoryRouter(buildRoutes(), {
@@ -121,7 +150,6 @@ describe('Console navigation and usage logs', () => {
                   channel: 2,
                   channel_name: isSelf ? '' : 'Backup-OpenAI',
                   token_id: 5,
-                  group: 'default',
                   ip: '',
                   request_id: 'req_phase3_log_77',
                   upstream_request_id: 'up_phase3_77',

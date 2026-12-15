@@ -16,7 +16,6 @@ function seedRootSession() {
       username: 'rootadmin',
       role: 100,
       status: 1,
-      group: 'default',
     },
     accessToken: 'root-jwt-phase5',
     accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
@@ -60,7 +59,6 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
         balance: 0,
         used_quota: 0,
         models: 'llama3.3',
-        group: 'default',
         tag: '',
         model_mapping: '',
         status_code_mapping: '',
@@ -85,7 +83,6 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
         balance: 0,
         used_quota: 0,
         models: 'gpt-5-codex',
-        group: 'default',
         tag: '',
         model_mapping: '',
         status_code_mapping: '',
@@ -110,7 +107,6 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
         balance: 0,
         used_quota: 0,
         models: 'Qwen/Qwen3-32B',
-        group: 'default',
         tag: '',
         model_mapping: '',
         status_code_mapping: '',
@@ -135,7 +131,6 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
         balance: 0,
         used_quota: 0,
         models: 'deepseek-ai/DeepSeek-V3',
-        group: 'default',
         tag: '',
         model_mapping: '',
         status_code_mapping: '',
@@ -388,17 +383,26 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
     });
     closeDialog();
 
-    // 4. Open Add Channel drawer -> verify all 51 text channel types, search filter, coding-plan preset, JSON validation, and Phase 5 payload
+    // Provider search is available only when editing an existing channel.
+    fireEvent.click(screen.getAllByRole('button', {name: 'Edit'})[0]!);
+    const searchInput = await screen.findByLabelText(
+      'Search provider types...',
+    );
+    fireEvent.change(searchInput, {target: {value: 'zhipu'}});
+    expect(
+      screen
+        .getByLabelText('ChannelProviderTypeSelect')
+        .querySelectorAll('option').length,
+    ).toBeLessThan(10);
+    fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
+
+    // Creating a channel always shows the complete provider list.
     fireEvent.click(screen.getByRole('button', {name: 'Add Channel'}));
     const providerSelect = (await screen.findByLabelText(
       'ChannelProviderTypeSelect',
     )) as HTMLSelectElement;
+    expect(screen.queryByLabelText('Search provider types...')).toBeNull();
     expect(providerSelect.querySelectorAll('option')).toHaveLength(51);
-
-    // Search provider types
-    const searchInput = screen.getByLabelText('Search provider types...');
-    fireEvent.change(searchInput, {target: {value: 'zhipu'}});
-    expect(providerSelect.querySelectorAll('option').length).toBeLessThan(10);
     fireEvent.change(providerSelect, {target: {value: '26'}});
 
     // Coding-plan preset button appears for ZhipuV4 (26)
@@ -411,7 +415,6 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
     ).toBe('glm-coding-plan');
 
     // Switch to AdvancedCustom (58)
-    fireEvent.change(searchInput, {target: {value: ''}});
     fireEvent.change(providerSelect, {target: {value: '58'}});
     fireEvent.change(screen.getByLabelText('ChannelNameInput'), {
       target: {value: 'Gateway Custom Route'},

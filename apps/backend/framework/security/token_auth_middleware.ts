@@ -6,14 +6,10 @@ import {USER_STATUS} from '../../api/enums/user_status.js';
 import {
   ChannelConstraints,
   PIN_RANK_TOKEN,
-  containsGroupRatio,
-  getUserUsableGroups,
 } from '../../services/channel_service/service/channel_select_service.js';
-import type {OptionCenter} from '../../services/system_service/service/option_service.js';
 import {
   TOKEN_STATUS_DISABLED,
   parseTokenAllowIps,
-  parseTokenAutoGroups,
   parseTokenModelLimitsMap,
   type TokenRow,
 } from '../../services/token_service/domain/token.js';
@@ -266,11 +262,8 @@ export function extractRelayTokenCredential(req: Request): {
 export interface RelayAuthState {
   readonly token: TokenRow;
   readonly user: CachedUserSnapshot;
-  usingGroup: string;
   readonly tokenModelLimitsEnabled: boolean;
   readonly tokenModelLimits: Record<string, boolean>;
-  readonly tokenAutoGroups: string[];
-  readonly tokenCrossGroupRetry: boolean;
   readonly constraints: ChannelConstraints;
 }
 
@@ -278,7 +271,6 @@ export interface RelayAuthState {
 export interface TokenAuthMiddlewareDeps {
   tokenCache: TokenCacheManager;
   authCache: AuthCacheManager;
-  optionCenter: OptionCenter;
   resolveActor?: RequestActorResolver;
   onLogError?: (message: string) => void;
 }
@@ -286,7 +278,7 @@ export interface TokenAuthMiddlewareDeps {
 /**
  * Full relay `TokenAuth` middleware (`new-api/middleware/auth.go:534-734`):
  * extracts `sk-` credentials by path precedence, checks status/expiry/quota, enforces IP/CIDR allowlist,
- * verifies owner account status, resolves `usingGroup`, and enforces admin-only `sk-<key>-<channelId>` pinning.
+ * verifies owner account status and enforces admin-only `sk-<key>-<channelId>` pinning.
  */
 export function createTokenAuthMiddleware(
   deps: TokenAuthMiddlewareDeps,
@@ -387,27 +379,6 @@ export function createTokenAuthMiddleware(
             : undefined,
       });
 
-      let usingGroup = userCache.group || 'default';
-      if (token.group !== '') {
-        const usable = getUserUsableGroups(deps.optionCenter, userCache.group);
-        if (!Object.prototype.hasOwnProperty.call(usable, token.group)) {
-          sendOpenAiError(
-            res,
-            403,
-            `No permission to use group ${token.group}`,
-          );
-          return;
-        }
-        if (
-          !containsGroupRatio(deps.optionCenter, token.group) &&
-          token.group !== 'auto'
-        ) {
-          sendOpenAiError(res, 403, `Group ${token.group} has been deprecated`);
-          return;
-        }
-        usingGroup = token.group;
-      }
-
       const constraints =
         getRequestContext(req).relayAuth?.constraints ??
         new ChannelConstraints();
@@ -448,13 +419,10 @@ export function createTokenAuthMiddleware(
         relayAuth: {
           token,
           user: userCache,
-          usingGroup,
           tokenModelLimitsEnabled: token.modelLimitsEnabled,
           tokenModelLimits: token.modelLimitsEnabled
             ? parseTokenModelLimitsMap(token.modelLimits)
             : {},
-          tokenAutoGroups: parseTokenAutoGroups(token.autoGroups),
-          tokenCrossGroupRetry: token.crossGroupRetry,
           constraints,
         },
       });
@@ -595,11 +563,8 @@ export function createTokenAuthReadOnlyMiddleware(
         relayAuth: {
           token,
           user: userCache,
-          usingGroup: token.group || userCache.group || 'default',
           tokenModelLimitsEnabled: token.modelLimitsEnabled,
           tokenModelLimits: parseTokenModelLimitsMap(token.modelLimits),
-          tokenAutoGroups: parseTokenAutoGroups(token.autoGroups),
-          tokenCrossGroupRetry: token.crossGroupRetry,
           constraints: new ChannelConstraints(),
         },
       });

@@ -904,7 +904,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: 'sk-openai-up',
         base_url: 'https://openai.upstream.test',
         models: 'gpt-4o,gpt-5,text-embedding-3-small',
-        group: 'default',
         priority: 10,
       });
 
@@ -914,7 +913,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: 'sk-ant-up',
         base_url: 'https://claude.upstream.test',
         models: 'claude-sonnet-4-5',
-        group: 'default',
         priority: 10,
         setting: JSON.stringify({thinking_to_content: true}),
         param_override: JSON.stringify({
@@ -940,7 +938,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         model_mapping: JSON.stringify({
           'gemini-2.5-pro-strict': 'gemini-2.5-pro',
         }),
-        group: 'default',
         priority: 10,
         settings: JSON.stringify({tool_loss_policy: 'allow'}),
       });
@@ -952,7 +949,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         base_url: 'https://gemini.upstream.test',
         models: 'gemini-strict-only',
         model_mapping: JSON.stringify({'gemini-strict-only': 'gemini-2.5-pro'}),
-        group: 'default',
         priority: 10,
         settings: JSON.stringify({tool_loss_policy: 'strict'}),
       });
@@ -964,7 +960,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         base_url: '',
         models: 'bedrock-claude,nova-pro',
         model_mapping: JSON.stringify({'bedrock-claude': 'claude-sonnet-4-5'}),
-        group: 'default',
         priority: 10,
       });
 
@@ -978,7 +973,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
           'gemini-2.5-flash': 'us-central1',
         }),
         models: 'gemini-2.5-flash',
-        group: 'default',
         priority: 10,
         settings: JSON.stringify({vertex_key_type: 'api_key'}),
       });
@@ -989,7 +983,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: 'sk-deepseek-up',
         base_url: 'https://api.deepseek.com',
         models: 'deepseek-v4-pro,deepseek-search,deepseek-fetch',
-        group: 'default',
         priority: 10,
       });
 
@@ -999,7 +992,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: '',
         base_url: 'http://ollama.local.test',
         models: 'llama3.3',
-        group: 'default',
         priority: 10,
       });
 
@@ -1013,7 +1005,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         }),
         base_url: 'https://codex.upstream.test',
         models: 'gpt-5-codex',
-        group: 'default',
         priority: 10,
       });
 
@@ -1023,7 +1014,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: '',
         base_url: 'http://vllm.local.test',
         models: 'Qwen/Qwen3-32B',
-        group: 'default',
         priority: 10,
       });
 
@@ -1033,7 +1023,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: '',
         base_url: 'http://sglang.local.test',
         models: 'bge-reranker-sglang',
-        group: 'default',
         priority: 10,
       });
 
@@ -1043,7 +1032,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: 'adv-secret-key',
         base_url: 'https://adv.upstream.test',
         models: 'adv-claude-model',
-        group: 'default',
         priority: 10,
         settings: JSON.stringify({
           advanced_custom: {
@@ -1065,7 +1053,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: 'sk-pass-up',
         base_url: 'https://openai.upstream.test',
         models: 'gpt-passthrough',
-        group: 'default',
         priority: 10,
         setting: JSON.stringify({pass_through_body_enabled: true}),
       });
@@ -1076,7 +1063,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         key: 'sk-redir-up',
         base_url: 'https://redirect.upstream.test',
         models: 'gpt-redirect',
-        group: 'default',
         priority: 10,
       });
 

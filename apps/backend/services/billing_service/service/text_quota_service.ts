@@ -51,7 +51,6 @@ export interface TextQuotaSummary {
   cacheRatio: number;
   imageRatio: number;
   modelRatio: number;
-  groupRatio: number;
   modelPrice: number;
   cacheCreationRatio: number;
   cacheCreationRatio5m: number;
@@ -138,20 +137,17 @@ export function calculateAudioQuota(params: {
   completionRatio: number;
   audioRatio: number;
   audioCompletionRatio: number;
-  groupRatio: number;
   quotaPerUnit: number;
   onSysError?: QuotaSysErrorLogger;
 }): {quota: number; clamp: QuotaClamp | null} {
   if (params.usePrice) {
-    const quotaDec = new Decimal(params.modelPrice)
-      .mul(new Decimal(params.quotaPerUnit))
-      .mul(new Decimal(params.groupRatio));
+    const quotaDec = new Decimal(params.modelPrice).mul(
+      new Decimal(params.quotaPerUnit),
+    );
     return quotaFromDecimalChecked(quotaDec, params.onSysError);
   }
 
-  const ratio = new Decimal(params.groupRatio).mul(
-    new Decimal(params.modelRatio),
-  );
+  const ratio = new Decimal(params.modelRatio);
   let quotaDec = new Decimal(params.inputTextTokens)
     .add(
       new Decimal(params.outputTextTokens).mul(
@@ -298,7 +294,6 @@ export function calculateTextQuotaSummary(
       builtInToolCounts: input.builtInToolCounts ?? {},
       isResponsesMode: input.isResponsesMode,
       billingModelName: input.billingModelName,
-      groupRatio: priceData.groupRatioInfo.groupRatio,
       quotaPerUnit,
       onWarn: input.onWarn,
     });
@@ -318,7 +313,6 @@ export function calculateTextQuotaSummary(
   const dCacheRatio = new Decimal(priceData.cacheRatio);
   const dImageRatio = new Decimal(priceData.imageRatio);
   const dModelRatio = new Decimal(priceData.modelRatio);
-  const dGroupRatio = new Decimal(priceData.groupRatioInfo.groupRatio);
   const dModelPrice = new Decimal(priceData.modelPrice);
   const dCacheCreationRatio = new Decimal(priceData.cacheCreationRatio);
   const dCacheCreationRatio5m = new Decimal(priceData.cacheCreation5mRatio);
@@ -326,7 +320,7 @@ export function calculateTextQuotaSummary(
   const dCacheCreationRatio12h = new Decimal(priceData.cacheCreation12hRatio);
   const dQuotaPerUnit = new Decimal(quotaPerUnit);
 
-  const ratio = dModelRatio.mul(dGroupRatio);
+  const ratio = dModelRatio;
 
   if (!priceData.usePrice) {
     let baseTokens = dPromptTokens;
@@ -379,7 +373,6 @@ export function calculateTextQuotaSummary(
         audioInputQuota = new Decimal(audioInputPrice)
           .div(new Decimal(1_000_000))
           .mul(dAudioTokens)
-          .mul(dGroupRatio)
           .mul(dQuotaPerUnit);
       } else if (priceData.audioRatio !== 1) {
         baseTokens = baseTokens.sub(dAudioTokens);
@@ -433,7 +426,7 @@ export function calculateTextQuotaSummary(
     legacyQuota = res.quota;
     captureClamp(res.clamp);
   } else {
-    let quotaCalc = dModelPrice.mul(dQuotaPerUnit).mul(dGroupRatio);
+    let quotaCalc = dModelPrice.mul(dQuotaPerUnit);
     quotaCalc = priceData.applyOtherRatiosToDecimal(quotaCalc);
     quotaCalc = quotaCalc.add(toolCallSurchargeQuota);
     const res = quotaFromDecimalChecked(quotaCalc, input.onSysError);
@@ -498,12 +491,8 @@ export function calculateTextQuotaSummary(
     }
 
     // Use `snap.quotaPerUnit` frozen at request start (`ROADMAP.md:209`), rounded via `QuotaRound`!
-    const actualQuotaBeforeGroup =
-      (evalOut.rawCost / 1_000_000) * snap.quotaPerUnit;
-    const roundedTiered = quotaRoundChecked(
-      actualQuotaBeforeGroup * snap.groupRatio,
-      input.onSysError,
-    );
+    const actualQuotaRaw = (evalOut.rawCost / 1_000_000) * snap.quotaPerUnit;
+    const roundedTiered = quotaRoundChecked(actualQuotaRaw, input.onSysError);
     captureClamp(roundedTiered.clamp);
 
     if (toolCallSurchargeQuota.isZero()) {
@@ -511,9 +500,7 @@ export function calculateTextQuotaSummary(
         hasBillableTokensOrTools || fixedPriceBilling ? roundedTiered.quota : 0;
     } else {
       const composed = quotaFromDecimalChecked(
-        new Decimal(actualQuotaBeforeGroup)
-          .mul(new Decimal(snap.groupRatio))
-          .add(toolCallSurchargeQuota),
+        new Decimal(actualQuotaRaw).add(toolCallSurchargeQuota),
         input.onSysError,
       );
       captureClamp(composed.clamp);
@@ -556,7 +543,6 @@ export function calculateTextQuotaSummary(
     cacheRatio: priceData.cacheRatio,
     imageRatio: priceData.imageRatio,
     modelRatio: priceData.modelRatio,
-    groupRatio: priceData.groupRatioInfo.groupRatio,
     modelPrice: priceData.modelPrice,
     cacheCreationRatio: priceData.cacheCreationRatio,
     cacheCreationRatio5m: priceData.cacheCreation5mRatio,

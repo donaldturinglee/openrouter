@@ -110,9 +110,6 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
       modelLimits: 'gpt-4o',
       allowIps: '',
       usedQuota: 100,
-      group: 'default',
-      crossGroupRetry: false,
-      autoGroups: '',
       allowUserQuotaQuery: true,
     });
 
@@ -135,14 +132,16 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
     expect(cachedAfterDelta?.usedQuota).toBe(50_100);
     expect(cachedAfterDelta?.accessedTime).toBe(1_740_000_099);
 
-    // Tampering with a protected field (`Group`) invalidates CacheMAC; fallback DB repair restores metadata
+    // Tampering with a protected field (`ModelLimits`) invalidates CacheMAC; fallback DB repair restores metadata
     // WHILE preserving the valid in-flight numeric quota counters (`450_000` & `50_100`)!
-    valkeySim.hashes.get(cacheKey)!.Group = 'tampered-vip';
+    valkeySim.hashes.get(cacheKey)!.Group = 'legacy';
+    valkeySim.hashes.get(cacheKey)!.ModelLimits = 'tampered-model';
     expect(await tokenCache.getCachedTokenByKey(raw48)).toBeUndefined();
     const repaired = await tokenCache.getTokenByKey(raw48);
-    expect(repaired?.group).toBe('default');
+    expect(repaired?.modelLimits).toBe('gpt-4o');
     const afterRepairCached = await tokenCache.getCachedTokenByKey(raw48);
-    expect(afterRepairCached?.group).toBe('default');
+    expect(afterRepairCached?.modelLimits).toBe('gpt-4o');
+    expect(valkeySim.hashes.get(cacheKey)).not.toHaveProperty('Group');
     expect(afterRepairCached?.remainQuota).toBe(450_000);
     expect(afterRepairCached?.usedQuota).toBe(50_100);
 
@@ -179,7 +178,7 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
     // Disk-backed BodyStorage (`threshold = 0 MB` so even a 2 KB payload spills to disk)
     const largePayload = JSON.stringify({
       model: 'claude-sonnet-4-5-20250929',
-      group: 'vip',
+      metadata: 'sample',
       messages: [{role: 'user', content: 'x'.repeat(2048)}],
     });
     const diskStorage = await createBodyStorage(
@@ -194,12 +193,16 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
     expect(diskStorage.isDisk()).toBe(true);
     expect(getTrackedDiskCacheBytes()).toBeGreaterThan(2000);
 
-    const fields = await readBodyJsonFields(diskStorage, ['model', 'group'], {
-      checkDuplicateModelKey: true,
-    });
+    const fields = await readBodyJsonFields(
+      diskStorage,
+      ['model', 'metadata'],
+      {
+        checkDuplicateModelKey: true,
+      },
+    );
     expect(fields).toEqual({
       model: 'claude-sonnet-4-5-20250929',
-      group: 'vip',
+      metadata: 'sample',
     });
 
     // Independent zero-copy replay streams can read concurrently or sequentially
@@ -264,7 +267,7 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
     ).toThrow('model_mapping_contains_cycle');
   });
 
-  it('enforces ranked ChannelConstraints pin merging, 4-stage filter order, IPv4/IPv6 CIDR matching, priority moves, upstream model diff, and name_rule precedence', () => {
+  it('enforces ranked ChannelConstraints pin merging, filter order, IPv4/IPv6 CIDR matching, priority moves, upstream model diff, and name_rule precedence', () => {
     // 1. Pin ranking & merge
     const constraints = new ChannelConstraints();
     constraints.addPin({
@@ -305,7 +308,7 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
     const merged = sameCh.resolvedPin();
     expect(merged.found && merged.pin.retryMode).toBe('single_attempt');
 
-    // 2. 4-stage filter evaluation order (`request_path` fails before `responses_websocket`)
+    // 2. filter evaluation order (`request_path` fails before `responses_websocket`)
     const advChannel = buildCachedChannelEntry({
       id: 77,
       type: ChannelType.AdvancedCustom,
@@ -323,7 +326,6 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
       balance: 0,
       balanceUpdatedTime: 0,
       models: 'gpt-4o',
-      group: 'default',
       usedQuota: 0,
       modelMapping: '',
       statusCodeMapping: '',

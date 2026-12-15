@@ -301,7 +301,6 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
           base_url: `http://127.0.0.1:${upstreamPort}`,
           models:
             'dall-e,dall-e-3,gpt-image-1,tts-1,whisper-1,gpt-4o-realtime-preview,gpt-4.1',
-          group: 'default',
           param_override: JSON.stringify({
             operations: [
               {

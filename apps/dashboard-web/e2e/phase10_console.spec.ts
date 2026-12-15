@@ -34,17 +34,13 @@ test.describe('Phase 10 Full-Console End-to-End Regression Suite', () => {
               model_price: 0,
               owner_by: 'OpenAI',
               completion_ratio: 4,
-              enable_groups: ['default'],
               supported_endpoint_types: ['openai'],
             },
           ],
           vendors: [{id: -1001, name: 'OpenAI'}],
-          group_ratio: {default: 1},
-          usable_group: {default: 'Default'},
           supported_endpoint: {
             openai: {path: '/v1/chat/completions', method: 'POST'},
           },
-          auto_groups: [],
           sparklines: {
             'gpt-4o': {
               model_name: 'gpt-4o',

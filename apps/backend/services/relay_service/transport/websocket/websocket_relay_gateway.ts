@@ -38,13 +38,9 @@ import {
   preConsumeBilling,
   settleBilling,
   type BillingSessionDeps,
-  type SubscriptionProviderHooks,
 } from '../../../billing_service/service/billing_session.js';
 import type {UserNotificationService} from '../../../billing_service/service/notification_service.js';
-import {
-  prepareModelPricing,
-  resolveGroupRatioInfo,
-} from '../../../billing_service/service/pricing_engine.js';
+import {prepareModelPricing} from '../../../billing_service/service/pricing_engine.js';
 import {validateRequestBillingMultipliers} from '../../../billing_service/service/request_validation.js';
 import {
   calculateAudioQuota,
@@ -65,8 +61,6 @@ import {
   ChannelConstraints,
   PIN_RANK_TOKEN,
   RetryParam,
-  containsGroupRatio,
-  getUserUsableGroups,
   resolveChainedModelMapping,
   selectChannelForRequest,
   tokenModelLimitAllows,
@@ -77,7 +71,6 @@ import type {OptionCenter} from '../../../system_service/service/option_service.
 import {
   TOKEN_STATUS_DISABLED,
   parseTokenAllowIps,
-  parseTokenAutoGroups,
   parseTokenModelLimitsMap,
   type TokenRow,
 } from '../../../token_service/domain/token.js';
@@ -126,7 +119,6 @@ export interface WsRelayGatewayDeps {
   readonly wsManager: WsManager;
   readonly rateLimiters?: RateLimiterSuite;
   readonly notificationService?: UserNotificationService;
-  readonly subscriptionHooks?: SubscriptionProviderHooks;
   readonly requestPluginHooks?: RequestPluginHooks;
   readonly affinityResolver?: ChannelAffinityResolver;
   readonly fetchFn?: typeof fetch;
@@ -140,9 +132,6 @@ interface VerifiedWsTokenContext {
   readonly pinnedChannelId: number | null;
   readonly token: TokenRow;
   readonly user: CachedUserSnapshot;
-  readonly usingGroup: string;
-  readonly tokenAutoGroups: string[];
-  readonly tokenCrossGroupRetry: boolean;
   readonly tokenModelLimitsEnabled: boolean;
   readonly tokenModelLimits: Record<string, boolean>;
   readonly clientIp: string;
@@ -399,7 +388,6 @@ export class WsRelayGateway {
       store: this.deps.quotaStore,
       optionCenter: this.deps.optionCenter,
       notificationService: this.deps.notificationService,
-      subscriptionHooks: this.deps.subscriptionHooks,
       onLog: this.deps.onLog,
     };
   }
@@ -523,25 +511,6 @@ export class WsRelayGateway {
       };
     }
 
-    const userGroup = user.group || 'default';
-    const usingGroup = token.group.trim() || userGroup;
-    if (usingGroup !== 'auto') {
-      const usableGroups = getUserUsableGroups(
-        this.deps.optionCenter,
-        userGroup,
-      );
-      if (
-        !usableGroups[usingGroup] &&
-        !containsGroupRatio(this.deps.optionCenter, usingGroup)
-      ) {
-        return {
-          ok: false,
-          statusCode: 403,
-          message: `Access to group ${usingGroup} denied`,
-        };
-      }
-    }
-
     return {
       ok: true,
       auth: {
@@ -549,9 +518,6 @@ export class WsRelayGateway {
         pinnedChannelId: extracted.pinnedChannelId,
         token,
         user,
-        usingGroup,
-        tokenAutoGroups: parseTokenAutoGroups(token.autoGroups),
-        tokenCrossGroupRetry: Boolean(token.crossGroupRetry),
         tokenModelLimitsEnabled: Boolean(token.modelLimitsEnabled),
         tokenModelLimits: parseTokenModelLimitsMap(token.modelLimits),
         clientIp,
@@ -640,11 +606,6 @@ export class WsRelayGateway {
     try {
       preparedPricing = prepareModelPricing({
         originModelName: modelName,
-        userGroup: auth.user.group || 'default',
-        usingGroup:
-          auth.usingGroup === 'auto'
-            ? auth.user.group || 'default'
-            : auth.usingGroup,
         promptTokens: 0,
         relayFormat: RELAY_FORMAT_OPENAI_REALTIME,
         userSetting: auth.user.parsedSetting,
@@ -690,17 +651,12 @@ export class WsRelayGateway {
     constraints.addFilter({kind: 'request_path', requestPath: '/v1/realtime'});
 
     const retryParam = new RetryParam({
-      tokenGroup: auth.usingGroup,
-      userGroup: auth.user.group || 'default',
       modelName,
       requestPath: '/v1/realtime',
-      tokenAutoGroups: auth.tokenAutoGroups,
-      tokenCrossGroupRetry: auth.tokenCrossGroupRetry,
     });
 
     const selection = await selectChannelForRequest({
       channelCache: this.deps.channelCache,
-      optionCenter: this.deps.optionCenter,
       constraints,
       modelName,
       retryParam,
@@ -723,7 +679,6 @@ export class WsRelayGateway {
         channelCache: this.deps.channelCache,
         channel: selection.channel,
         originModelName: modelName,
-        selectedGroup: selection.selectedGroup || auth.usingGroup,
         retryParam,
       });
     } catch (err) {
@@ -735,48 +690,17 @@ export class WsRelayGateway {
       return;
     }
 
-    // Re-prepare pricing with the actual selected group if auto-group resolved to a concrete group
-    try {
-      preparedPricing = prepareModelPricing({
-        originModelName: modelName,
-        userGroup: auth.user.group || 'default',
-        usingGroup: selectedChannel.selectedGroup,
-        promptTokens: 0,
-        relayFormat: RELAY_FORMAT_OPENAI_REALTIME,
-        userSetting: auth.user.parsedSetting,
-        optionCenter: this.deps.optionCenter,
-        onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
-      });
-    } catch (err) {
-      const apiErr =
-        err instanceof NewApiError
-          ? err
-          : new NewApiError(err instanceof Error ? err.message : String(err), {
-              statusCode: 400,
-            });
-      writeHttpUpgradeError(
-        socket,
-        apiErr.statusCode || 400,
-        apiErr.message,
-        String(apiErr.errorCode || ''),
-      );
-      return;
-    }
-
     const requestId = crypto.randomUUID();
     const startTimeMs = Date.now();
     const info = new RelayInfo({
       requestId,
       userId: auth.user.id,
       username: auth.user.username,
-      userGroup: auth.user.group || 'default',
-      usingGroup: selectedChannel.selectedGroup,
       recordIpLog: false,
       clientIp: auth.clientIp,
       tokenId: auth.token.id,
       tokenKey: auth.token.key,
       tokenName: auth.token.name,
-      tokenGroup: auth.usingGroup,
       tokenUnlimited: auth.token.unlimitedQuota,
       isPlayground: false,
       relayMode: RelayMode.Realtime,
@@ -940,7 +864,6 @@ export class WsRelayGateway {
       1,
       this.deps.optionCenter.getFloat('QuotaPerUnit', 500_000),
     );
-    const groupRatio = info.priceData.groupRatioInfo.groupRatio;
 
     if (info.tieredSnapshot !== null) {
       const promptTotal =
@@ -956,9 +879,7 @@ export class WsRelayGateway {
         ao: breakdown.outputAudioTokens,
       });
       const raw =
-        (evalOut.rawCost / 1_000_000) *
-        info.tieredSnapshot.quotaPerUnit *
-        groupRatio;
+        (evalOut.rawCost / 1_000_000) * info.tieredSnapshot.quotaPerUnit;
       return quotaRoundChecked(raw, (line) =>
         this.deps.onLog?.(`[SYS_ERR] ${line}`),
       );
@@ -979,7 +900,6 @@ export class WsRelayGateway {
       completionRatio: info.priceData.completionRatio,
       audioRatio: info.priceData.audioRatio,
       audioCompletionRatio: info.priceData.audioCompletionRatio,
-      groupRatio,
       quotaPerUnit,
       onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
     });
@@ -1282,9 +1202,6 @@ export class WsRelayGateway {
         const useTimeSeconds = Math.floor(
           (Date.now() - info.startTimeMs) / 1000,
         );
-        const userGroupRatio = info.priceData.groupRatioInfo.hasSpecialRatio
-          ? info.priceData.groupRatioInfo.groupSpecialRatio
-          : -1;
 
         await this.deps.logService.recordConsumeLog({
           info,
@@ -1294,12 +1211,10 @@ export class WsRelayGateway {
           quota: sessionTotalQuota,
           useTimeSeconds,
           modelRatio: info.priceData.modelRatio,
-          groupRatio: info.priceData.groupRatioInfo.groupRatio,
           completionRatio: info.priceData.completionRatio,
           cacheTokens: sessionTotals.inputCachedTokens,
           cacheRatio: info.priceData.cacheRatio,
           modelPrice: info.priceData.usePrice ? info.priceData.modelPrice : 0,
-          userGroupRatio,
         });
       }).catch((err) => {
         this.deps.onLog?.(
@@ -1493,7 +1408,6 @@ export class WsRelayGateway {
       readonly channelType: number;
       readonly channelName: string;
       readonly channelCreatedTime: number;
-      readonly selectedGroup: string;
       readonly apiKey: string;
       readonly isMultiKey: boolean;
       readonly multiKeyIndex: number;
@@ -1650,17 +1564,12 @@ export class WsRelayGateway {
           constraints.addFilter({kind: 'responses_websocket'});
 
           const retryParam = new RetryParam({
-            tokenGroup: liveAuth.usingGroup,
-            userGroup: liveAuth.user.group || 'default',
             modelName: requestedModel,
             requestPath: '/v1/responses',
-            tokenAutoGroups: liveAuth.tokenAutoGroups,
-            tokenCrossGroupRetry: liveAuth.tokenCrossGroupRetry,
           });
 
           const selection = await selectChannelForRequest({
             channelCache: this.deps.channelCache,
-            optionCenter: this.deps.optionCenter,
             constraints,
             modelName: requestedModel,
             retryParam,
@@ -1681,7 +1590,6 @@ export class WsRelayGateway {
             channelCache: this.deps.channelCache,
             channel: selection.channel,
             originModelName: requestedModel,
-            selectedGroup: selection.selectedGroup || liveAuth.usingGroup,
             retryParam,
           });
 
@@ -1692,7 +1600,6 @@ export class WsRelayGateway {
             channelType: selectedState.channelType,
             channelName: selectedState.channelName,
             channelCreatedTime: selectedState.channelCreatedTime,
-            selectedGroup: selectedState.selectedGroup,
             apiKey: selectedState.apiKey,
             isMultiKey: selectedState.isMultiKey,
             multiKeyIndex: selectedState.multiKeyIndex,
@@ -1769,19 +1676,14 @@ export class WsRelayGateway {
           }
 
           const retryParam = new RetryParam({
-            tokenGroup: lockedContext.selectedGroup,
-            userGroup: liveAuth.user.group || 'default',
             modelName: lockedContext.lockedModel,
             requestPath: '/v1/responses',
-            tokenAutoGroups: [],
-            tokenCrossGroupRetry: false,
           });
           selectedState = {
             channelId: lockedContext.channelId,
             channelName: liveChannel.row.name,
             channelType: liveChannel.row.type,
             channelCreatedTime: liveChannel.row.createdTime,
-            selectedGroup: lockedContext.selectedGroup,
             originModelName: lockedContext.lockedModel,
             upstreamModelName: lockedContext.upstreamModelName,
             isModelMapped: liveMapped.isModelMapped,
@@ -1830,14 +1732,11 @@ export class WsRelayGateway {
           requestId: turnRequestId,
           userId: liveAuth.user.id,
           username: liveAuth.user.username,
-          userGroup: liveAuth.user.group || 'default',
-          usingGroup: selectedState.selectedGroup,
           recordIpLog: false,
           clientIp: liveAuth.clientIp,
           tokenId: liveAuth.token.id,
           tokenKey: liveAuth.token.key,
           tokenName: liveAuth.token.name,
-          tokenGroup: liveAuth.usingGroup,
           tokenUnlimited: liveAuth.token.unlimitedQuota,
           isPlayground: false,
           relayMode: RelayMode.Responses,
@@ -1873,17 +1772,8 @@ export class WsRelayGateway {
           },
         );
 
-        const groupRatioInfo = resolveGroupRatioInfo(
-          this.deps.optionCenter,
-          turnInfo.userGroup,
-          turnInfo.usingGroup,
-        );
-        void groupRatioInfo;
-
         const prepared = prepareModelPricing({
           originModelName: turnInfo.originModelName,
-          userGroup: turnInfo.userGroup,
-          usingGroup: turnInfo.usingGroup,
           promptTokens: turnInfo.estimatePromptTokens,
           relayFormat: RELAY_FORMAT_OPENAI_RESPONSES,
           userSetting: turnInfo.userSetting,
@@ -1904,10 +1794,7 @@ export class WsRelayGateway {
         }
 
         // Prepare outbound `/v1/responses` payload through adaptor + disabled fields + ParamOverride
-        const {apiType} = channelTypeToApiType(
-          selectedState.channelType,
-          Boolean(selectedState.setting.task_plugin_key),
-        );
+        const {apiType} = channelTypeToApiType(selectedState.channelType);
         const adaptor = getAdaptor(apiType, {
           optionCenter: this.deps.optionCenter,
           fetchFn: this.deps.fetchFn,
@@ -2273,9 +2160,6 @@ export class WsRelayGateway {
     await settleBilling(info, summary.quota, this.getBillingSessionDeps());
 
     const useTimeSeconds = Math.floor((Date.now() - info.startTimeMs) / 1000);
-    const userGroupRatio = info.priceData.groupRatioInfo.hasSpecialRatio
-      ? info.priceData.groupRatioInfo.groupSpecialRatio
-      : -1;
 
     await this.deps.logService.recordConsumeLog({
       info,
@@ -2285,12 +2169,10 @@ export class WsRelayGateway {
       quota: summary.quota,
       useTimeSeconds,
       modelRatio: summary.modelRatio,
-      groupRatio: summary.groupRatio,
       completionRatio: summary.completionRatio,
       cacheTokens: summary.cacheTokens,
       cacheRatio: summary.cacheRatio,
       modelPrice: summary.modelPrice,
-      userGroupRatio,
       quotaSummary: summary,
     });
   }

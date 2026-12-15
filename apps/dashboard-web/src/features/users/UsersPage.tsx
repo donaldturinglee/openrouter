@@ -41,7 +41,6 @@ interface AdminUserItem {
   role: number;
   status: number;
   email: string;
-  group: string;
   quota: number;
   used_quota: number;
   request_count: number;
@@ -100,7 +99,6 @@ export function UsersPage() {
   const [formEmail, setFormEmail] = useState('');
   const [formDisplayName, setFormDisplayName] = useState('');
   const [formPassword, setFormPassword] = useState('');
-  const [formGroup, setFormGroup] = useState('default');
   const [formRemark, setFormRemark] = useState('');
   const [formRole, setFormRole] = useState(1);
   const [isMutating, setIsMutating] = useState(false);
@@ -209,7 +207,6 @@ export function UsersPage() {
     setFormEmail('');
     setFormDisplayName('');
     setFormPassword('');
-    setFormGroup('default');
     setFormRemark('');
     setFormRole(1);
   };
@@ -220,7 +217,6 @@ export function UsersPage() {
     setFormUsername(target.username);
     setFormDisplayName(target.display_name);
     setFormPassword('');
-    setFormGroup(target.group || 'default');
     setFormRemark(target.remark || '');
     setFormRole(target.role);
   };
@@ -260,7 +256,6 @@ export function UsersPage() {
             password: formPassword,
             display_name: formDisplayName.trim() || trimmedName,
             role: formRole,
-            group: formGroup.trim() || 'default',
             remark: formRemark.trim(),
           },
           {skipErrorHandler: true},
@@ -274,7 +269,6 @@ export function UsersPage() {
             id: editingUser.id,
             username: trimmedName,
             display_name: formDisplayName.trim(),
-            group: formGroup.trim() || 'default',
             remark: formRemark,
             ...(formPassword !== '' ? {password: formPassword} : {}),
           },
@@ -440,9 +434,9 @@ export function UsersPage() {
                 <tr className="border-b border-line text-xs text-ink-muted uppercase">
                   <th className="py-2.5 pr-4">ID</th>
                   <th className="py-2.5 pr-4">{t('Username')}</th>
+                  <th className="py-2.5 pr-4">{t('Email')}</th>
                   <th className="py-2.5 pr-4">{t('Role')}</th>
                   <th className="py-2.5 pr-4">{t('Status')}</th>
-                  <th className="py-2.5 pr-4">{t('Group')}</th>
                   <th className="py-2.5 pr-4">{t('Balance')}</th>
                   <th className="py-2.5 text-right">{t('Actions')}</th>
                 </tr>
@@ -455,15 +449,11 @@ export function UsersPage() {
                   return (
                     <tr key={item.id}>
                       <td className="py-3 pr-4 font-mono text-xs">{item.id}</td>
-                      <td className="py-3 pr-4">
-                        <div className="font-medium text-ink">
-                          {item.username}
-                        </div>
-                        {item.email && (
-                          <div className="text-xs text-ink-muted">
-                            {item.email}
-                          </div>
-                        )}
+                      <td className="py-3 pr-4 font-medium text-ink">
+                        {item.username}
+                      </td>
+                      <td className="max-w-64 min-w-40 py-3 pr-4 wrap-anywhere">
+                        {item.email || '—'}
                       </td>
                       <td className="py-3 pr-4">
                         {getRoleBadge(item.role, t)}
@@ -483,7 +473,6 @@ export function UsersPage() {
                           </Badge>
                         )}
                       </td>
-                      <td className="py-3 pr-4">{item.group}</td>
                       <td className="py-3 pr-4 font-mono text-xs">
                         {formatQuotaWithCurrency(
                           item.quota,
@@ -511,7 +500,7 @@ export function UsersPage() {
                                   setQuotaAmount('500000');
                                 }}
                               >
-                                {t('Quota')}
+                                {t('Adjust quota')}
                               </Button>
                               {item.role < 100 && (
                                 <Button
@@ -699,16 +688,6 @@ export function UsersPage() {
                   </NativeSelect>
                 </FormControl>
               )}
-
-              <FormControl id="admin-user-group">
-                <FormControl.Label>{t('Group')}</FormControl.Label>
-                <TextInput
-                  id="admin-user-group"
-                  value={formGroup}
-                  onChange={(e) => setFormGroup(e.target.value)}
-                  block
-                />
-              </FormControl>
 
               <FormControl id="admin-user-remark">
                 <FormControl.Label>{t('Remark')}</FormControl.Label>

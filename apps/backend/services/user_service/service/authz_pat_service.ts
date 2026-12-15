@@ -21,10 +21,7 @@ import {
   getRequestContext,
   updateRequestContext,
 } from '../../../framework/web/request_context.js';
-import {
-  ChannelType,
-  type ChannelRow,
-} from '../../channel_service/domain/channel.js';
+import {type ChannelRow} from '../../channel_service/domain/channel.js';
 import {
   authzRoles,
   casbinRule,
@@ -104,13 +101,13 @@ export interface PatCatalogResourceDef {
 }
 
 /**
- * Exact **15 static PAT resources in 3 groups** (`ROADMAP.md:354`):
- * - `self` (6): `profile`, `account_security`, `token`, `usage_log`, `wallet`, `subscription`
- * - `admin` (6): `user`, `model_meta`, `redemption`, `topup_admin`, `subscription_admin`, `admin_log`
+ * Exact **11 static PAT resources in 3 groups** (`ROADMAP.md:354`):
+ * - `self` (5): `profile`, `account_security`, `token`, `usage_log`, `wallet`
+ * - `admin` (3): `user`, `model_meta`, `admin_log`
  * - `system` (3): `system_option`, `oauth_provider`, `plugin_admin`
  */
 export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
-  // Group 1: `self` (6 resources)
+  // Group 1: `self` (5 resources)
   {
     resource: 'profile',
     group: 'self',
@@ -146,21 +143,13 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
   {
     resource: 'wallet',
     group: 'self',
-    label: 'Wallet, Top-ups, Redemptions, Referrals & Check-in',
-    actions: ['read', 'write'],
-    minRole: USER_ROLE.COMMON,
-    source: 'static',
-  },
-  {
-    resource: 'subscription',
-    group: 'self',
-    label: 'Self-Service Subscriptions',
+    label: 'Daily Check-In',
     actions: ['read', 'write'],
     minRole: USER_ROLE.COMMON,
     source: 'static',
   },
 
-  // Group 2: `admin` (6 resources)
+  // Group 2: `admin` (3 resources)
   {
     resource: 'user',
     group: 'admin',
@@ -173,30 +162,6 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
     resource: 'model_meta',
     group: 'admin',
     label: 'Models, Vendors & Prefill Groups',
-    actions: ['read', 'write'],
-    minRole: USER_ROLE.ADMIN,
-    source: 'static',
-  },
-  {
-    resource: 'redemption',
-    group: 'admin',
-    label: 'Redemption Code Administration',
-    actions: ['read', 'write'],
-    minRole: USER_ROLE.ADMIN,
-    source: 'static',
-  },
-  {
-    resource: 'topup_admin',
-    group: 'admin',
-    label: 'Top-up Order & Payment Catalog Administration',
-    actions: ['read', 'write'],
-    minRole: USER_ROLE.ADMIN,
-    source: 'static',
-  },
-  {
-    resource: 'subscription_admin',
-    group: 'admin',
-    label: 'Subscription Plan & Binding Administration',
     actions: ['read', 'write'],
     minRole: USER_ROLE.ADMIN,
     source: 'static',
@@ -230,7 +195,7 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
   {
     resource: 'plugin_admin',
     group: 'system',
-    label: 'Task & Request-Processing Plugin Administration',
+    label: 'Built-in Request Processing',
     actions: ['read', 'write'],
     minRole: USER_ROLE.ROOT,
     source: 'static',
@@ -240,7 +205,7 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
 /**
  * Dynamic `authz.Catalog()` Casbin RBAC resources (`ROADMAP.md:354-355`):
  * Default `admin` baseline grants **ONLY** `channel:{read,operate,write}` (NOT `channel:sensitive_write`,
- * `channel:secret_view`, `audit:read`, or `task_plugin:bind`!).
+ * `channel:secret_view` or `audit:read`!).
  * `channel:secret_view` is root-only (`actionMinRoles: {secret_view: 100}`).
  */
 export const AUTHZ_RBAC_CATALOG: readonly PatCatalogResourceDef[] = [
@@ -260,14 +225,6 @@ export const AUTHZ_RBAC_CATALOG: readonly PatCatalogResourceDef[] = [
     group: 'admin',
     label: 'Global Security & Operation Audit Logs',
     actions: ['read'],
-    minRole: USER_ROLE.ADMIN,
-    source: 'authz',
-  },
-  {
-    resource: 'task_plugin',
-    group: 'admin',
-    label: 'Channel Task/Relay Plugin Binding',
-    actions: ['bind'],
     minRole: USER_ROLE.ADMIN,
     source: 'authz',
   },
@@ -320,12 +277,10 @@ export const CHANNEL_SENSITIVE_FIELDS = [
   'header_override',
 ] as const;
 
-/** Bucket 4: Exact **15 non-sensitive fields** permitted under `channel:write` (`ROADMAP.md:355`). */
+/** Bucket 4: Exact **13 non-sensitive fields** permitted under `channel:write` (`ROADMAP.md:355`). */
 export const CHANNEL_NON_SENSITIVE_FIELDS = [
   'name',
   'models',
-  'group',
-  'groups',
   'model_mapping',
   'status_code_mapping',
   'priority',
@@ -396,7 +351,6 @@ export interface ChannelChangeClassification {
   readonly hasSensitiveChanges: boolean;
   readonly hasNonSensitiveChanges: boolean;
   readonly hasOperationalChanges: boolean;
-  readonly requiresTaskPluginBind: boolean;
   readonly sensitiveReasons: string[];
 }
 
@@ -428,43 +382,13 @@ function existingSensitiveValue(
   }
 }
 
-function extractTaskPluginBindingSignature(
-  typeVal: number,
-  settingRaw: unknown,
-): string {
-  if (typeVal === ChannelType.TaskPlugin) {
-    return `type61:${normalizeComparableString(settingRaw)}`;
-  }
-  if (typeVal === ChannelType.NewAPI && settingRaw) {
-    try {
-      const obj =
-        typeof settingRaw === 'string'
-          ? (JSON.parse(settingRaw) as Record<string, unknown>)
-          : (settingRaw as Record<string, unknown>);
-      const k1 =
-        typeof obj?.task_plugin_key === 'string' ? obj.task_plugin_key : '';
-      const k2 = Array.isArray(obj?.task_extend_plugin_keys)
-        ? JSON.stringify(obj.task_extend_plugin_keys)
-        : typeof obj?.task_extend_plugin_keys === 'string'
-          ? obj.task_extend_plugin_keys
-          : '';
-      if (k1 || k2) {
-        return `type60:${k1}|${k2}`;
-      }
-    } catch {
-      // Ignore malformed setting JSON
-    }
-  }
-  return '';
-}
-
 /**
  * Classifies a channel create or update payload into the 4 security buckets (`ROADMAP.md:355`, Rule 3):
  * - Strips the 7 read-only fields.
  * - `status` -> operational (`channel:operate`).
  * - 10 sensitive fields -> `hasSensitiveChanges = true` (`channel:sensitive_write`).
  *   (On updates, passing an empty `key: ""` or unchanged sensitive value does NOT count as a change.)
- * - 15 non-sensitive fields -> `hasNonSensitiveChanges = true` (`channel:write`).
+ * - 13 non-sensitive fields -> `hasNonSensitiveChanges = true` (`channel:write`).
  * - **Fail-closed**: ANY unknown field not in `(readOnly ∪ operational ∪ nonSensitive ∪ sensitive)`
  *   immediately sets `hasSensitiveChanges = true` (`channel:sensitive_write`)!
  */
@@ -550,27 +474,11 @@ export function channelHasSensitiveChanges(
     sensitiveReasons.push(`unknown_field:${rawKey}`);
   }
 
-  const nextType =
-    strippedPayload.type !== undefined
-      ? Number(strippedPayload.type)
-      : (existing?.type ?? 0);
-  const nextSetting =
-    strippedPayload.setting !== undefined
-      ? strippedPayload.setting
-      : (existing?.setting ?? '');
-  const nextBindSig = extractTaskPluginBindingSignature(nextType, nextSetting);
-  const prevBindSig = existing
-    ? extractTaskPluginBindingSignature(existing.type, existing.setting)
-    : '';
-  const requiresTaskPluginBind =
-    nextBindSig !== '' && nextBindSig !== prevBindSig;
-
   return {
     strippedPayload,
     hasSensitiveChanges,
     hasNonSensitiveChanges,
     hasOperationalChanges,
-    requiresTaskPluginBind,
     sensitiveReasons,
   };
 }
@@ -630,7 +538,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule('*', '/user/access_tokens*', {kind: 'session'}),
   routeRule('*', '/user/sessions*', {kind: 'session'}),
   routeRule('*', '/user/auth/*', {kind: 'session'}),
-  routeRule('*', '/option/payment_compliance', {kind: 'session'}),
   routeRule(['DELETE'], '/user/self', {kind: 'session'}),
   routeRule('*', '/oauth/state', {kind: 'session'}),
 
@@ -641,7 +548,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['GET'], '/notice', {kind: 'any'}),
   routeRule(['GET'], '/about', {kind: 'any'}),
   routeRule(['GET'], '/home_page_content', {kind: 'any'}),
-  routeRule(['GET'], '/user/groups', {kind: 'any'}),
 
   // --- 3. `authz_handled` routes (enforced directly by `RequirePermission` / `channel` / `audit`) ---
   routeRule('*', '/channel*', {kind: 'authz_handled'}),
@@ -650,12 +556,7 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
 
   // --- 4. `scope` routes (`self` group) ---
   routeRule(['GET'], '/user/self', {kind: 'scope', scope: 'profile:read'}),
-  routeRule(['GET'], '/user/self/groups', {
-    kind: 'scope',
-    scope: 'profile:read',
-  }),
   routeRule(['GET'], '/user/models', {kind: 'scope', scope: 'profile:read'}),
-  routeRule(['GET'], '/user/aff', {kind: 'scope', scope: 'profile:read'}),
   routeRule(['POST'], '/user/setting', {kind: 'scope', scope: 'profile:write'}),
   routeRule(['POST'], '/user/self', {
     kind: 'scope',
@@ -723,62 +624,10 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['GET'], '/mj/self*', {kind: 'scope', scope: 'usage_log:read'}),
 
   // `wallet`
-  routeRule(['GET'], '/topup/self', {kind: 'scope', scope: 'wallet:read'}),
-  routeRule(['GET'], '/user/topup/info', {kind: 'scope', scope: 'wallet:read'}),
-  routeRule(['GET'], '/user/pay/amount', {kind: 'scope', scope: 'wallet:read'}),
-  routeRule(['GET'], '/user/stripe/amount', {
-    kind: 'scope',
-    scope: 'wallet:read',
-  }),
-  routeRule(['GET'], '/user/waffo/amount', {
-    kind: 'scope',
-    scope: 'wallet:read',
-  }),
   routeRule(['GET'], '/user/checkin', {kind: 'scope', scope: 'wallet:read'}),
   routeRule(['POST'], '/user/checkin', {kind: 'scope', scope: 'wallet:write'}),
-  routeRule(['POST'], '/user/topup', {kind: 'scope', scope: 'wallet:write'}),
-  routeRule(['POST'], '/user/aff_transfer', {
-    kind: 'scope',
-    scope: 'wallet:write',
-  }),
-  routeRule(['POST'], '/user/pay', {kind: 'scope', scope: 'wallet:write'}),
-  routeRule(['POST'], '/user/stripe/pay', {
-    kind: 'scope',
-    scope: 'wallet:write',
-  }),
-  routeRule(['POST'], '/user/creem/pay', {
-    kind: 'scope',
-    scope: 'wallet:write',
-  }),
-  routeRule(['POST'], '/user/waffo/pay', {
-    kind: 'scope',
-    scope: 'wallet:write',
-  }),
-  routeRule(['POST'], '/user/waffo-pancake/pay', {
-    kind: 'scope',
-    scope: 'wallet:write',
-  }),
-
-  // `subscription`
-  routeRule(['GET'], '/subscription/plans', {
-    kind: 'scope',
-    scope: 'subscription:read',
-  }),
-  routeRule(['GET'], '/subscription/self', {
-    kind: 'scope',
-    scope: 'subscription:read',
-  }),
-  routeRule(['POST'], '/subscription/preference', {
-    kind: 'scope',
-    scope: 'subscription:write',
-  }),
-  routeRule(['POST'], '/subscription/purchase', {
-    kind: 'scope',
-    scope: 'subscription:write',
-  }),
 
   // --- 5. `scope` routes (`admin` group) ---
-  routeRule(['GET'], '/group*', {kind: 'scope', scope: 'user:read'}),
   routeRule(['GET'], '/user/2fa/stats', {kind: 'scope', scope: 'user:read'}),
   routeRule(['GET'], '/user/:id/oauth/bindings', {
     kind: 'scope',
@@ -836,38 +685,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
     scope: 'model_meta:write',
   }),
 
-  // `redemption`
-  routeRule(['GET'], '/redemption*', {kind: 'scope', scope: 'redemption:read'}),
-  routeRule(['POST', 'DELETE'], '/redemption*', {
-    kind: 'scope',
-    scope: 'redemption:write',
-  }),
-
-  // `topup_admin`
-  routeRule(['GET'], '/topup', {kind: 'scope', scope: 'topup_admin:read'}),
-  routeRule(['POST'], '/topup/:id/complete', {
-    kind: 'scope',
-    scope: 'topup_admin:write',
-  }),
-  routeRule(['GET'], '/waffo-pancake/admin/*', {
-    kind: 'scope',
-    scope: 'topup_admin:read',
-  }),
-  routeRule(['POST'], '/waffo-pancake/admin/*', {
-    kind: 'scope',
-    scope: 'topup_admin:write',
-  }),
-
-  // `subscription_admin`
-  routeRule(['GET'], '/subscription/admin/*', {
-    kind: 'scope',
-    scope: 'subscription_admin:read',
-  }),
-  routeRule(['POST', 'DELETE'], '/subscription/admin/*', {
-    kind: 'scope',
-    scope: 'subscription_admin:write',
-  }),
-
   // `admin_log`
   routeRule(['GET'], '/status/test', {kind: 'scope', scope: 'admin_log:read'}),
   routeRule(['GET'], '/log/stat', {kind: 'scope', scope: 'admin_log:read'}),
@@ -876,34 +693,7 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['GET'], '/task', {kind: 'scope', scope: 'admin_log:read'}),
   routeRule(['GET'], '/mj', {kind: 'scope', scope: 'admin_log:read'}),
 
-  // `task_plugin` (`authz.Catalog()`) & `channel` plugin options
-  routeRule(['GET'], '/task_plugin_options', {
-    kind: 'scope',
-    scope: 'channel:read',
-  }),
-  routeRule(['GET'], '/plugin/task/:key/icon', {kind: 'any'}),
-  routeRule(['POST'], '/channel/plugin_login/callback', {
-    kind: 'scope',
-    scope: 'task_plugin:bind',
-  }),
-  routeRule(['POST'], '/channel/:id/plugin_login*', {
-    kind: 'scope',
-    scope: 'task_plugin:bind',
-  }),
-  routeRule(['GET'], '/channel/:id/plugin_credentials', {
-    kind: 'scope',
-    scope: 'task_plugin:bind',
-  }),
-
   // --- 6. `scope` routes (`system` root group) ---
-  routeRule(['GET'], '/plugin/task*', {
-    kind: 'scope',
-    scope: 'plugin_admin:read',
-  }),
-  routeRule(['POST', 'DELETE'], '/plugin/task*', {
-    kind: 'scope',
-    scope: 'plugin_admin:write',
-  }),
   routeRule(['GET'], '/request_plugin*', {
     kind: 'scope',
     scope: 'plugin_admin:read',
@@ -1145,7 +935,7 @@ export class AuthzAndPatService {
     }));
   }
 
-  /** Returns ALL merged resources (15 static + dynamic `authz.Catalog()`). */
+  /** Returns ALL merged resources (11 static + dynamic `authz.Catalog()`). */
   getAllCatalogDefinitions(): PatCatalogResourceDef[] {
     return [...STATIC_PAT_RESOURCES, ...AUTHZ_RBAC_CATALOG];
   }
@@ -1458,7 +1248,7 @@ export class AuthzAndPatService {
 
   /**
    * `GET /api/user/access_tokens/catalog` (`ROADMAP.md:354`):
-   * Merges the 15 static resources in 3 groups with dynamic `authz.Catalog()`, filtered to ONLY
+   * Merges the 11 static resources in 3 groups with dynamic `authz.Catalog()`, filtered to ONLY
    * the actions the caller currently holds!
    */
   async getGrantablePatCatalogForUser(user: {
@@ -1988,7 +1778,6 @@ export class AuthzAndPatService {
         username: found.user.username,
         role: found.user.role,
         status: found.user.status,
-        group: found.user.group || 'default',
         email: found.user.email,
         sessionId: `pat:${found.pat.id}`,
         authVersion: found.user.authVersion,
