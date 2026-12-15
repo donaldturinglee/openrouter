@@ -44,7 +44,6 @@ const EN_US_TRANSLATIONS: Readonly<Record<string, string>> = {
   Docs: 'Docs',
   About: 'About',
   Dashboard: 'Dashboard',
-  Playground: 'Playground',
   'API Keys': 'API Keys',
   'Usage Logs': 'Usage Logs',
   Wallet: 'Wallet',
@@ -54,6 +53,10 @@ const EN_US_TRANSLATIONS: Readonly<Record<string, string>> = {
   Models: 'Models',
   Users: 'Users',
   'System Settings': 'System Settings',
+  'System Settings Directory': 'System Settings Directory',
+  '{{categories}} categories · {{sections}} sections':
+    '{{categories}} categories · {{sections}} sections',
+  'Vertex 4K Video Ratios by Model': 'Vertex 4K Video Ratios by Model',
   'Sign in': 'Sign in',
   'Go to Dashboard': 'Go to Dashboard',
 
@@ -171,8 +174,6 @@ const EN_US_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Sign in failed': 'Sign in failed',
   'Enter your credentials to access the console':
     'Enter your credentials to access the console',
-  'Username or Email': 'Username or Email',
-  'Enter username or email': 'Enter username or email',
   'Enter password': 'Enter password',
   'Forgot password?': 'Forgot password?',
   "Don't have an account?": "Don't have an account?",
@@ -235,8 +236,8 @@ const EN_US_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Turnstile token is empty': 'Turnstile token is empty',
   'Turnstile verification failed, please refresh and try again!':
     'Turnstile verification failed, please refresh and try again!',
-  'Username or password is incorrect, or user has been banned':
-    'Username or password is incorrect, or user has been banned',
+  'Email or password is incorrect, or user has been banned':
+    'Email or password is incorrect, or user has been banned',
   'Current password is incorrect.': 'Current password is incorrect.',
   'New password must be different from current password':
     'New password must be different from current password',
@@ -286,16 +287,9 @@ const EN_US_TRANSLATIONS: Readonly<Record<string, string>> = {
   Selected: 'Selected',
   Reset: 'Reset',
   Save: 'Save',
-  // Phase 3: Playground & Usage Logs
-  'Stream Response (SSE)': 'Stream Response (SSE)',
   'System Prompt': 'System Prompt',
-  'Max Tokens': 'Max Tokens',
-  'Clear Chat': 'Clear Chat',
-  Regenerate: 'Regenerate',
-  Assistant: 'Assistant',
-  Reasoning: 'Reasoning',
   Stop: 'Stop',
-  Send: 'Send',
+  // Phase 3: Usage Logs
   'All Logs': 'All Logs',
   'My Logs': 'My Logs',
   'Mask Sensitive': 'Mask Sensitive',
@@ -431,7 +425,6 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   Docs: '文档',
   About: '关于',
   Dashboard: '概览',
-  Playground: '演练场',
   'API Keys': 'API 令牌',
   'Usage Logs': '使用日志',
   Wallet: '钱包',
@@ -441,6 +434,10 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   Models: '模型',
   Users: '用户管理',
   'System Settings': '系统设置',
+  'System Settings Directory': '系统设置目录',
+  '{{categories}} categories · {{sections}} sections':
+    '{{categories}} 个分类 · {{sections}} 个分区',
+  'Vertex 4K Video Ratios by Model': 'Vertex 4K 视频模型计费倍率',
   'Sign in': '登录',
   'Go to Dashboard': '进入控制台',
   'Custom Home Page': '自定义首页',
@@ -536,8 +533,6 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Signed in successfully': '登录成功',
   'Sign in failed': '登录失败',
   'Enter your credentials to access the console': '输入账号凭据进入控制台',
-  'Username or Email': '用户名或邮箱',
-  'Enter username or email': '输入用户名或邮箱',
   'Enter password': '输入密码',
   'Forgot password?': '忘记密码？',
   "Don't have an account?": '还没有账号？',
@@ -600,8 +595,8 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Turnstile token is empty': '请先完成人机验证',
   'Turnstile verification failed, please refresh and try again!':
     '人机验证失败，请刷新重试！',
-  'Username or password is incorrect, or user has been banned':
-    '用户名或密码错误，或账号已被封禁',
+  'Email or password is incorrect, or user has been banned':
+    '邮箱或密码错误，或账号已被封禁',
   'Current password is incorrect.': '当前密码不正确。',
   'New password must be different from current password':
     '新密码不能与当前密码相同',
@@ -650,16 +645,11 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   Selected: '已选',
   Reset: '重置',
   Save: '保存',
-  // Phase 3: Playground & Usage Logs
-  'Stream Response (SSE)': '流式响应 (SSE)',
   'System Prompt': '系统提示词',
-  'Max Tokens': '最大生成 Token',
-  'Clear Chat': '清空对话',
-  Regenerate: '重新生成',
-  Assistant: '助手',
-  Reasoning: '思考过程',
   Stop: '停止',
-  Send: '发送',
+  // Phase 3: Usage Logs
+  'No usage logs found': '暂无使用日志',
+  'API requests will appear here automatically.': 'API 请求会自动显示在这里。',
   'All Logs': '全部日志',
   'My Logs': '我的日志',
   'Mask Sensitive': '隐藏敏感信息',
@@ -765,14 +755,13 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Save Model & Protocol Settings': '保存模型与协议设置',
   'Model & protocol settings updated': '模型与协议设置已更新',
 
-  // Editorial Public Shell, AI Studio Workbench & Landing Sections
-  'Search models, studio, logs...': '搜索模型、演练场、日志...',
+  // Editorial Public Shell & Landing Sections
+  'Search models, rankings, API keys...': '搜索模型、排行榜、API 密钥...',
   'Search site': '全站搜索',
   'Close search': '关闭搜索',
   'Quick navigation': '快速导航',
   'No matching sections found.': '未找到匹配的模块。',
   Catalog: '目录',
-  Studio: '工作台',
   Telemetry: '遥测',
   Access: '凭证',
   Analytics: '分析',
@@ -780,8 +769,6 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   Protocols: '原生协议',
   Developers: '开发者工具',
   'Governance & Legal': '治理与合规',
-  'Test prompts, thinking traces, and protocol conversion interactively.':
-    '交互式调试提示词、推理轨迹与跨协议实时转换。',
   'Issue scoped API tokens with subnet, model, and quota guardrails.':
     '签发具备网段白名单、模型范围与额度护栏的精细化 API 密钥。',
   'Inspect end-to-end token routing across groups, models, and upstream channels.':
@@ -793,15 +780,8 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Explore Model Square': '探索模型广场',
   'Read the docs': '阅读开发文档',
   'Developer pathways': '开发者角色路径',
-  'Builders & Studio': '探索与演练场',
   'API & SDK Engineers': 'API 与 SDK 工程师',
   'Platform & FinOps': '平台架构与成本治理',
-  'Interactive Protocol Studio': '交互式多协议工作台',
-  'Every frontier model,': '汇聚前沿大模型，',
-  'one calm workbench.': '尽在一处静谧工作台。',
-  'Compare reasoning traces, structured schemas, and streaming latency across Claude, OpenAI, Gemini, and DeepSeek before writing glue code.':
-    '无需编写胶水代码，即可在同一画布对比 Claude、OpenAI、Gemini 与 DeepSeek 的推理链、结构化输出与流式延迟。',
-  'Launch Playground': '打开在线演练场',
   '4×4 Bidirectional Protocol Matrix': '4×4 双向协议互转矩阵',
   'Keep your favorite SDK,': '保留你熟悉的原生 SDK，',
   'route to any upstream.': '无缝路由至任意上游渠道。',
@@ -814,27 +794,7 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Enforce subnet ACLs, passkey authentication, tiered expression pricing, weighted channel failover, and role-isolated Sankey traffic analytics.':
     '内置 CIDR 网段访问控制、Passkey 通行密钥、分段 AST 表达式计费、权重熔断故障转移及按角色隔离的桑基流量拓扑。',
   'Open Analytics Console': '进入数据控制台',
-  'Interactive AI Studio Workbench': '交互式 AI Studio 工作台',
-  'Pick a frontier model & native endpoint to inspect its thinking trace, routing SLA, and SDK code:':
-    '切换前沿模型与原生协议端点，实时检视推理轨迹、路由指标与多语言 SDK 代码：',
-  'AI Studio': 'AI 工作台',
-  'Back to prompt': '返回提示词视图',
-  'Get code': '获取代码',
-  'Open Playground': '打开演练场',
-  'Studio workspace navigation': '工作台导航栏',
-  Routing: '路由内核',
-  'Streaming Relay': '流式转发引擎',
   'Copy snippet': '复制代码片段',
-  'User Prompt': '用户输入提示词',
-  'Thinking & Routing Trace': '推理与协议路由轨迹',
-  steps: '步',
-  'Test a prompt in the Studio preview': '在工作台预览中输入并测试提示词',
-  'Edit prompt to preview protocol routing...':
-    '修改提示词以预览协议路由执行...',
-  Run: '运行',
-  'Run settings': '运行参数配置',
-  'System instructions': '系统指令 (System)',
-  'Thinking effort': '思考推理强度',
   Low: '低',
   Medium: '中',
   High: '高',
@@ -853,7 +813,6 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
     '原生接收 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Google Gemini 请求，在任意客户端 SDK 与 51+ 类上游渠道之间实时互转。',
   'Streaming SSE & Thinking Blocks': '流式 SSE 与思考块透传',
   'Supported Endpoints & Models': '支持端点与模型目录',
-  'Test protocols in Playground': '在演练场测试协议互转',
   'FinOps & Economics': '精细化计费与成本经济学',
   'Tiered expression pricing, cache ratios, and multi-currency':
     '分段表达式定价、缓存倍率与多币种结算',
@@ -884,7 +843,6 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Claude Code & CLI Agent Gateway': 'Claude Code 与终端智能体网关',
   'Point Anthropic CLI tools at your unified gateway with sticky prompt-cache affinity, extended thinking passthrough, and automatic Bedrock/Vertex fallback.':
     '将 Claude Code 等 CLI 工具接入统一网关，享受提示词缓存会话亲和、扩展思考块透传以及 Bedrock / Vertex 自动故障切换。',
-  'Try in Playground': '在演练场试用',
   'OpenAI Responses Tool-Use Pipeline': 'OpenAI Responses 工具编排管线',
   'Execute multi-turn tool loops and strict JSON-schema extraction over /v1/responses while routing seamlessly across OpenAI, Claude, or Gemini upstreams.':
     '基于 /v1/responses 运行多轮工具调用与严格 JSON Schema 提取，底层可无缝调度至 OpenAI、Claude 或 Gemini 上游渠道。',
@@ -920,7 +878,6 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
     '深入解析 4×4 协议统一中间表示层 (IR)',
   'How streaming SSE chunks, thinking signatures, and tool-call deltas translate losslessly between OpenAI, Claude, and Gemini.':
     '揭秘流式 SSE 分片、思考签名与工具参数增量如何在 OpenAI、Claude 与 Gemini 之间实现零丢失互转。',
-  'Open Interactive Playground': '打开交互式演练场',
   'Browse Supported Endpoints': '浏览支持的协议端点',
   'Atomic Quota Pre-Deduction & Tiered AST Expressions':
     '高并发原子额度预扣与分段 AST 计费表达式',
@@ -978,14 +935,12 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'can route across 50+ frontier models, but finding this page isn’t one of them.':
     '可以为你路由 50+ 前沿大模型，唯独找不到当前访问的页面。',
   'Go back home': '返回首页',
-  'One unified account for the Developer Console, AI Studio Playground, and API Gateway.':
-    '一个统一账户，畅享开发者控制台、AI 演练场与多协议模型网关。',
+  'One {{systemName}} account for the console and API gateway':
+    '使用同一个 {{systemName}} 账户访问控制台和 API 网关',
   'Continue with': '使用以下方式继续：',
   'Sign in with Passkey': '使用通行密钥 (Passkey) 登录',
   'Redirecting…': '正在跳转…',
   OR: '或',
-  'Enter your username or email': '输入用户名或邮箱地址',
-  'Please enter your username or email.': '请输入用户名或邮箱地址。',
   'Continue with account': '继续',
   'Create an account': '创建新账户',
   'Enter your password for': '输入以下账户的密码',
@@ -1008,9 +963,10 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'Better prices': '更优价格',
   'better uptime': '更高可用性',
   'no subscription.': '无需多重订阅。',
-  'Routing to': '当前路由至',
-  'Start a message...': '输入消息，直接进入演练场测试...',
-  'Open in Playground': '在演练场中打开',
+  Model: '模型',
+  'Enter a prompt for the code example': '输入提示词，预览示例代码',
+  'View code': '查看代码',
+  'Code example': '示例代码',
   'Explore Models': '浏览模型',
   'View Rankings': '查看排行榜',
   'Featured Models': '精选模型',
@@ -1107,8 +1063,8 @@ const ZH_CN_TRANSLATIONS: Readonly<Record<string, string>> = {
   'One API key for hundreds of models, automatic multi-provider failover, and real-time cost & latency telemetry.':
     '一个 API 密钥畅联数百款大模型，内置多供应商自动故障切换与实时成本及延迟遥测。',
   'Create Account': '创建账户',
-  'Continue with email': '使用账号继续',
-  'No account for this email?': '还没有此账号？',
+  'Continue with email': '使用邮箱继续',
+  'No account for this email?': '该邮箱尚未注册？',
   'Create one': '立即创建',
   'Forgot password': '忘记密码',
   'Enter a username': '输入用户名',

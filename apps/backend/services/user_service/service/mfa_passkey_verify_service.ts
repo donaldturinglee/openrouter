@@ -8,7 +8,10 @@ import type {
   DatabaseClient,
   DatabaseTransaction,
 } from '../../../framework/database/postgresql.js';
-import type {EmailService} from '../../../framework/messaging/email_service.js';
+import {
+  isValidAccountEmail,
+  type EmailService,
+} from '../../../framework/messaging/email_service.js';
 import {
   INTERNAL_JWT_AUDIENCE,
   INTERNAL_JWT_ISSUER,
@@ -742,8 +745,7 @@ export class MfaPasskeyVerifyService {
       return;
     }
     try {
-      const systemName =
-        this.deps.optionCenter.get('SystemName') || 'OpenRouter';
+      const systemName = this.deps.optionCenter.getSystemName();
       await this.deps.emailService.sendEmail({
         to: email,
         subject: `[${systemName}] Security Alert: ${params.event}`,
@@ -1667,9 +1669,7 @@ export class MfaPasskeyVerifyService {
       return {flowToken: createdFlow.token};
     });
 
-    const issuer = encodeURIComponent(
-      this.deps.optionCenter.get('SystemName') || 'OpenRouter',
-    );
+    const issuer = encodeURIComponent(this.deps.optionCenter.getSystemName());
     const label = encodeURIComponent(state.user.username);
     const otpauthUrl = `otpauth://totp/${issuer}:${label}?secret=${plaintextSecret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 
@@ -2411,7 +2411,7 @@ export class MfaPasskeyVerifyService {
         challenge,
         timeout: WEBAUTHN_TIMEOUT_MS,
         rp: {
-          name: this.deps.optionCenter.get('SystemName') || 'OpenRouter',
+          name: this.deps.optionCenter.getPasskeyDisplayName(),
           id: domainCfg.rpId,
         },
         user: {
@@ -3390,11 +3390,7 @@ export class MfaPasskeyVerifyService {
     resend_after: number;
   }> {
     const normalizedNew = params.newEmail.trim().toLowerCase();
-    if (
-      !normalizedNew ||
-      normalizedNew.length > 50 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedNew)
-    ) {
+    if (!isValidAccountEmail(normalizedNew)) {
       throw new ResponseError({
         statusCode: 400,
         message: 'Invalid email address',

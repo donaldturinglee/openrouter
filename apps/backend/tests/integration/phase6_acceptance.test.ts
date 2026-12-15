@@ -248,13 +248,14 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
       // 1. Setup root admin & create API key
       await createRootAccount(db, {
         username: 'rootp6',
+        email: 'rootp6@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const loginRes = await request(nodeA.app)
         .post('/api/user/login')
-        .send({username: 'rootp6', password: 'RootPassword123!'});
+        .send({email: 'rootp6@openrouter.test', password: 'RootPassword123!'});
       expect(loginRes.status).toBe(200);
       const rootJwt = loginRes.body.data.access_token as string;
 
@@ -661,11 +662,16 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
       expect(disableRes.status).toBe(200);
 
       const [respCloseCode, rt2CloseCode] = await closePromise;
-      const evictElapsedMs = Date.now() - evictStartMs;
-      expect(evictElapsedMs).toBeLessThan(1000);
       expect(respCloseCode).toBe(1008);
       expect(rt2CloseCode).toBe(1008);
-      expect(nodeB.wsManager.activeCount()).toBe(0);
+      // Server close callbacks can run after both client close events.
+      await expect
+        .poll(() => nodeB.wsManager.activeCount(), {
+          interval: 10,
+          timeout: 1000,
+        })
+        .toBe(0);
+      expect(Date.now() - evictStartMs).toBeLessThan(1000);
     } finally {
       nodeA.dispose();
       nodeB.dispose();

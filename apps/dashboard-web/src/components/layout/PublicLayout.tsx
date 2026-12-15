@@ -101,15 +101,6 @@ export function PublicLayout(props: {
       href: '/pricing',
     },
     {
-      id: 'playground',
-      title: t('Playground'),
-      category: t('Studio'),
-      summary: t(
-        'Test prompts, thinking traces, and protocol conversion interactively.',
-      ),
-      href: '/playground',
-    },
-    {
       id: 'rankings',
       title: t('Model Rankings'),
       category: t('Telemetry'),
@@ -153,7 +144,6 @@ export function PublicLayout(props: {
       title: t('Platform'),
       links: [
         {label: t('Console'), href: '/dashboard', external: false},
-        {label: t('Playground'), href: '/playground', external: false},
         {label: t('Model Square'), href: '/pricing', external: false},
         {label: t('Model Rankings'), href: '/rankings', external: false},
         {label: t('API Keys'), href: '/keys', external: false},
@@ -275,7 +265,7 @@ export function PublicLayout(props: {
                     type="search"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder={t('Search models, studio, logs...')}
+                    placeholder={t('Search models, rankings, API keys...')}
                     aria-label={t('Search site')}
                     className="w-full border-0 bg-transparent text-[13px] text-ink placeholder:text-ink-muted focus:outline-none"
                   />

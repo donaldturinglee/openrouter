@@ -1,16 +1,21 @@
-import {fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import type {InternalAxiosRequestConfig} from 'axios';
 import {RouterProvider, createMemoryRouter} from 'react-router';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 
 import {buildRoutes} from '@/router';
 import {useAuthStore} from '@/stores/auth';
 import {clearAuthentication} from '@/utilities/authSession';
 import {api} from '@/utilities/http';
 
-describe('Phase 3 frontend: /playground multi-turn SSE streaming and /usage-logs/common viewer', () => {
+describe('Console navigation and usage logs', () => {
   const originalAdapter = api.defaults.adapter;
-  const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     window.localStorage.clear();
@@ -31,96 +36,36 @@ describe('Phase 3 frontend: /playground multi-turn SSE streaming and /usage-logs
 
   afterEach(() => {
     api.defaults.adapter = originalAdapter;
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
   });
 
-  it('streams multi-turn SSE completions and reasoning in /playground via POST /pg/chat/completions', async () => {
-    api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
-      const url = config.url ?? '';
-      if (url === '/api/user/self/groups') {
-        return {
-          status: 200,
-          statusText: 'OK',
-          headers: {},
-          config,
-          data: {
-            success: true,
-            data: {
-              default: {ratio: 1, desc: 'Default'},
-              auto: {ratio: 'auto', desc: 'Auto'},
-            },
-          },
-        };
-      }
-      if (url.startsWith('/api/user/models')) {
-        return {
-          status: 200,
-          statusText: 'OK',
-          headers: {},
-          config,
-          data: {
-            success: true,
-            data: ['gpt-4o', 'o3-mini'],
-          },
-        };
-      }
-      return {
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-        config,
-        data: {success: true, data: {}},
-      };
-    };
-
-    const pgBodies: Array<Record<string, unknown>> = [];
-    globalThis.fetch = vi.fn(async (_input, init) => {
-      const parsedBody = JSON.parse(String(init?.body ?? '{}')) as Record<
-        string,
-        unknown
-      >;
-      pgBodies.push(parsedBody);
-
-      const sseChunks = [
-        'data: {"id":"c1","object":"chat.completion.chunk","created":1755000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"reasoning_content":"Step 1: think."},"finish_reason":null}]}\n\n',
-        'data: {"id":"c1","object":"chat.completion.chunk","created":1755000000,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"Streamed playground answer!"},"finish_reason":"stop"}]}\n\n',
-        'data: {"id":"c1","object":"chat.completion.chunk","created":1755000000,"model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":6,"total_tokens":16}}\n\n',
-        'data: [DONE]\n\n',
-      ];
-      const encoder = new TextEncoder();
-      const stream = new ReadableStream<Uint8Array>({
-        start(ctrl) {
-          for (const frame of sseChunks) {
-            ctrl.enqueue(encoder.encode(frame));
-          }
-          ctrl.close();
-        },
-      });
-      return new Response(stream, {
-        status: 200,
-        headers: {'Content-Type': 'text/event-stream'},
-      });
+  it('keeps the API keys shortcut and removes the Playground links from the dashboard', async () => {
+    api.defaults.adapter = async (config) => ({
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+      data: {success: true, data: null},
     });
 
     const router = createMemoryRouter(buildRoutes(), {
-      initialEntries: ['/playground'],
+      initialEntries: ['/dashboard'],
+    });
+    const {container} = render(<RouterProvider router={router} />);
+
+    const overview = await screen.findByTestId('dashboard-overview-page');
+    expect(
+      within(overview).getByRole('link', {name: 'API Keys'}),
+    ).toHaveAttribute('href', '/keys');
+    expect(container.querySelector('a[href^="/playground"]')).toBeNull();
+  });
+
+  it('shows the not-found page for old Playground links', async () => {
+    const router = createMemoryRouter(buildRoutes(), {
+      initialEntries: ['/playground?model=test'],
     });
     render(<RouterProvider router={router} />);
 
-    const promptArea = await screen.findByLabelText('Message Prompt');
-    fireEvent.change(promptArea, {target: {value: 'Explain gateway failover'}});
-    fireEvent.click(screen.getByRole('button', {name: 'Send'}));
-
-    await waitFor(() => {
-      expect(
-        screen.getAllByText('Streamed playground answer!').length,
-      ).toBeGreaterThan(0);
-    });
-    expect(screen.getByText('Step 1: think.')).toBeInTheDocument();
-    expect(pgBodies).toHaveLength(1);
-    expect(pgBodies[0]?.model).toBe('gpt-4o');
-    expect(pgBodies[0]?.stream).toBe(true);
+    expect(await screen.findByTestId('not-found')).toBeInTheDocument();
   });
 
   it('renders /usage-logs/common with TTFT, tokens, retry chain, stats bar, and role-scoped switching', async () => {

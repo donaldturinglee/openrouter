@@ -2,6 +2,8 @@ import {z} from 'zod';
 
 import {isValidHttpUrl} from '../../../framework/validation/http_status_ranges.js';
 
+export const DEFAULT_SYSTEM_NAME = 'OpenRouter';
+
 /** Names of all 27 registered configuration modules in `new-api`'s `setting/config.GlobalConfig`. */
 export const REGISTERED_CONFIG_MODULES = [
   'billing_setting',
@@ -1002,7 +1004,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
   {
     module: 'passkey',
     field: 'rp_display_name',
-    defaultValue: 'New API',
+    defaultValue: DEFAULT_SYSTEM_NAME,
     validate: anyStringValidator,
   },
   {

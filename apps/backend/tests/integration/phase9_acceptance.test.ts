@@ -182,13 +182,14 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       // 1. Setup root & configure task `u()` billing expression (`0.10 USD/sec`) + request plugins
       await createRootAccount(db, {
         username: 'rootp9',
+        email: 'rootp9@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const loginRes = await request(app)
         .post('/api/user/login')
-        .send({username: 'rootp9', password: 'RootPassword123!'})
+        .send({email: 'rootp9@openrouter.test', password: 'RootPassword123!'})
         .expect(200);
       const rootBearer = `Bearer ${loginRes.body.data.access_token as string}`;
 

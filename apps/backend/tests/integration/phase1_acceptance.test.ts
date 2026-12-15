@@ -123,6 +123,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     // Initialize system root account
     await createRootAccount(db, {
       username: 'rootp1',
+      email: 'rootp1@openrouter.test',
       password: 'RootPassword123!',
       argon2Overrides: FAST_ARGON2,
     });
@@ -161,6 +162,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       .query({email: 'alice@openrouter.test'})
       .expect(200);
     expect(sentEmails).toHaveLength(1);
+    expect(sentEmails[0]!.html).toContain('OpenRouter');
     const codeMatch = /<strong>([0-9a-f]{6})<\/strong>/i.exec(
       sentEmails[0]!.html,
     );
@@ -177,11 +179,22 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       .expect(200);
     expect(regRes.body.success).toBe(true);
 
+    // A password login must supply the account email, even when the username is known.
+    for (const fields of [{username: 'alice'}, {email: 'alice'}]) {
+      const rejected = await request(app)
+        .post('/api/user/login')
+        .send({...fields, password: 'AlicePassword123!'})
+        .expect(200);
+      expect(rejected.body.success).toBe(false);
+      expect(rejected.body.data).toBeUndefined();
+      expect(rejected.headers['set-cookie']).toBeUndefined();
+    }
+
     // 3. Sign in from Tab A (Session 1) and Tab B (Session 2, separate device)
     const loginSession1 = await request(app)
       .post('/api/user/login')
       .set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0) Chrome/130.0')
-      .send({username: 'alice', password: 'AlicePassword123!'})
+      .send({email: 'alice@openrouter.test', password: 'AlicePassword123!'})
       .expect(200);
     expect(loginSession1.body.success).toBe(true);
     const sid1 = loginSession1.body.data.session.sid as string;
@@ -199,8 +212,11 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     const loginSession2 = await request(app)
       .post('/api/user/login')
       .set('User-Agent', 'Mozilla/5.0 (Macintosh) Safari/605.1')
-      .send({username: 'alice@openrouter.test', password: 'AlicePassword123!'})
+      .send({email: ' ALICE@OpenRouter.Test ', password: 'AlicePassword123!'})
       .expect(200);
+    expect(loginSession2.body.data.user.id).toBe(
+      loginSession1.body.data.user.id,
+    );
     const sid2 = loginSession2.body.data.session.sid as string;
     const access2 = loginSession2.body.data.access_token as string;
     const initialRefresh2 = extractCookieValue(
@@ -361,7 +377,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     const encLogin1 = await request(secureCreated.app)
       .post('/api/user/login')
       .send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password_encrypted: encryptedPass,
         encryption_key_id: kid,
       })
@@ -395,7 +411,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     await request(secureCreated.app)
       .post('/api/user/login')
       .send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password_encrypted: encryptPasswordForTransport(
           'AliceNewPassword456!',
           pubKey,
@@ -409,7 +425,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     const thirdLogin = await request(secureCreated.app)
       .post('/api/user/login')
       .send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password_encrypted: encryptPasswordForTransport(
           'AliceNewPassword456!',
           pubKey,
@@ -424,7 +440,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
     // Admin CRUD & role dominance checks
     const rootLogin = await request(created.app)
       .post('/api/user/login')
-      .send({username: 'rootp1', password: 'RootPassword123!'})
+      .send({email: 'rootp1@openrouter.test', password: 'RootPassword123!'})
       .expect(200);
     const rootToken = rootLogin.body.data.access_token as string;
 
@@ -441,6 +457,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       .set('Authorization', `Bearer ${rootToken}`)
       .send({
         username: 'root2',
+        email: 'root2@openrouter.test',
         password: 'Root2Password123!',
         role: USER_ROLE.ROOT,
       })
@@ -453,6 +470,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       .set('Authorization', `Bearer ${rootToken}`)
       .send({
         username: 'opsadmin',
+        email: 'opsadmin@openrouter.test',
         password: 'AdminPassword123!',
         role: USER_ROLE.ADMIN,
       })
@@ -460,7 +478,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
 
     const adminLogin = await request(created.app)
       .post('/api/user/login')
-      .send({username: 'opsadmin', password: 'AdminPassword123!'})
+      .send({email: 'opsadmin@openrouter.test', password: 'AdminPassword123!'})
       .expect(200);
     const adminToken = adminLogin.body.data.access_token as string;
 
@@ -496,6 +514,55 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       })
       .expect(200);
     expect(addQuotaRes.body.success).toBe(true);
+
+    // Without verification codes the email is still required, saved and unique.
+    await optionCenter.updateOptionsBatch(db, [
+      {key: 'EmailVerificationEnabled', value: 'false'},
+    ]);
+    const account = {
+      username: 'alias@example.test',
+      password: 'RegisterPass123!',
+    };
+    for (const extra of [
+      {},
+      {email: 'not-an-email'},
+      {email: 'ALICE@openrouter.test'},
+    ]) {
+      const rejected = await request(app)
+        .post('/api/user/register')
+        .send({...account, ...extra})
+        .expect(200);
+      expect(rejected.body.success).toBe(false);
+    }
+    const duplicateAdminCreate = await request(app)
+      .post('/api/user/')
+      .set('Authorization', `Bearer ${rootToken}`)
+      .send({...account, email: 'ALICE@openrouter.test'})
+      .expect(200);
+    expect(duplicateAdminCreate.body.success).toBe(false);
+
+    const email = 'actual@example.test';
+    const registered = await request(app)
+      .post('/api/user/register')
+      .send({...account, email})
+      .expect(200);
+    expect(registered.body.success).toBe(true);
+
+    // A username that looks like an email is never a login alias.
+    const aliasLogin = await request(app)
+      .post('/api/user/login')
+      .send({email: account.username, password: account.password})
+      .expect(200);
+    expect(aliasLogin.body.success).toBe(false);
+    expect(aliasLogin.headers['set-cookie']).toBeUndefined();
+    const emailLogin = await request(app)
+      .post('/api/user/login')
+      .send({email, password: account.password})
+      .expect(200);
+    expect(emailLogin.body.data.user).toMatchObject({
+      username: account.username,
+      email,
+    });
 
     created.dispose();
     secureCreated.dispose();

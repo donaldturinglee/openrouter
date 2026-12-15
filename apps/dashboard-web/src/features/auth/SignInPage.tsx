@@ -16,11 +16,14 @@ import {
 import {AuthShell, LegalConsentField} from '@/features/auth/AuthShell';
 import {TurnstileWidget} from '@/features/auth/TurnstileWidget';
 import {
+  isValidAccountEmail,
+  readCarriedEmail,
+} from '@/features/auth/accountEmail';
+import {
   loginWithPasskey,
   loginWithPassword,
   startOAuthLogin,
 } from '@/features/auth/api';
-import {readCarriedIdentifier} from '@/features/auth/carriedIdentifier';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {sanitizeRedirectPath} from '@/utilities/authSession';
@@ -39,8 +42,8 @@ interface ExternalSignInOption {
  * `gamecrafters-frontend/packages/ui/components/auth/SignInScreen.tsx` & `SignInCard.tsx`:
  * - Pure `#ffffff` / `#111111` surface, top centered 28px brand lockup, serif display heading & two-line subtitle
  * - Elevated `2rem` card with borderless `rounded-[10px]` SSO/Passkey buttons, centered uppercase `OR`,
- *   two-step progressive identifier -> password flow, show/hide password eye toggle, Turnstile single-use
- *   token reset, carried-identifier handoff to `/sign-up`, and in-card Privacy Policy footnote.
+ *   two-step progressive email -> password flow, show/hide password eye toggle, Turnstile single-use
+ *   token reset, email handoff to `/sign-up`, and in-card Privacy Policy footnote.
  */
 export function SignInPage() {
   const {language, t} = useTranslation();
@@ -82,24 +85,21 @@ export function SignInPage() {
   );
   const turnstileCheck = useSystemConfigStore((state) => state.turnstileCheck);
 
-  const identifierInputId = useId();
-  const identifierErrorId = `${identifierInputId}-error`;
+  const emailInputId = useId();
+  const emailErrorId = `${emailInputId}-error`;
   const passwordInputId = useId();
   const passwordErrorId = `${passwordInputId}-error`;
   const legalLineId = useId();
 
-  const identifierInputRef = useRef<HTMLInputElement | null>(null);
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [step, setStep] = useState<'identifier' | 'password'>('identifier');
-  const [username, setUsername] = useState(() =>
-    readCarriedIdentifier(location.state),
-  );
-  const [confirmedUsername, setConfirmedUsername] = useState('');
+  const [step, setStep] = useState<'email' | 'password'>('email');
+  const [email, setEmail] = useState(() => readCarriedEmail(location.state));
   const [password, setPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
 
-  const [identifierError, setIdentifierError] = useState<string | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [credentialsRejected, setCredentialsRejected] = useState(false);
@@ -220,10 +220,7 @@ export function SignInPage() {
       : []),
   ];
 
-  const carriedState = {
-    identifier:
-      step === 'identifier' ? username.trim() : confirmedUsername.trim(),
-  };
+  const carriedState = {email: email.trim()};
 
   const handleExternalOption = async (option: ExternalSignInOption) => {
     setBannerError(null);
@@ -259,20 +256,20 @@ export function SignInPage() {
     }
   };
 
-  const handleIdentifierContinue = (event: FormEvent<HTMLFormElement>) => {
+  const handleEmailContinue = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setBannerError(null);
     setCredentialsRejected(false);
 
-    const normalized = username.trim();
-    if (!normalized) {
-      setIdentifierError(t('Please enter your username or email.'));
-      identifierInputRef.current?.focus();
+    const normalized = email.trim();
+    if (!isValidAccountEmail(normalized)) {
+      setEmailError(t('Please enter a valid email address'));
+      emailInputRef.current?.focus();
       return;
     }
 
-    setIdentifierError(null);
-    setConfirmedUsername(normalized);
+    setEmailError(null);
+    setEmail(normalized);
     setStep('password');
   };
 
@@ -303,7 +300,7 @@ export function SignInPage() {
     setIsSubmitting(true);
     try {
       const outcome = await loginWithPassword({
-        username: confirmedUsername,
+        email,
         password,
         turnstileToken,
       });
@@ -331,12 +328,11 @@ export function SignInPage() {
   const handleUseDifferentAccount = () => {
     setBannerError(null);
     setCredentialsRejected(false);
-    setUsername(confirmedUsername);
     setPassword('');
     setPasswordVisible(false);
     setPasswordError(null);
     setTurnstileToken('');
-    setStep('identifier');
+    setStep('email');
   };
 
   const renderProviderIcon = (option: ExternalSignInOption) => {
@@ -362,8 +358,8 @@ export function SignInPage() {
       legalLineId={legalLineId}
       title={t('Sign in')}
     >
-      {step === 'identifier' ? (
-        <div className="flex flex-col gap-3" data-step="identifier">
+      {step === 'email' ? (
+        <div className="flex flex-col gap-3" data-step="email">
           {externalOptions.length > 0 && (
             <div className="grid gap-3">
               {externalOptions.map((option) => {
@@ -416,50 +412,51 @@ export function SignInPage() {
             </div>
           ) : (
             <form
-              onSubmit={handleIdentifierContinue}
+              onSubmit={handleEmailContinue}
               noValidate
               className="m-0 flex flex-col gap-4"
             >
               <div className="flex flex-col gap-2 text-start">
                 <div
                   className={`flex h-10 w-full cursor-text items-center rounded-[10px] bg-[var(--gc-signin-field-fill)] px-4 text-[15px] leading-[22px] font-normal text-[var(--gc-signin-text-primary)] transition-[background-color,box-shadow] duration-75 ${
-                    identifierError
+                    emailError
                       ? 'shadow-[inset_0_0_0_1px_var(--gc-signin-fill-danger)] focus-within:shadow-[var(--gc-signin-focus-shadow-danger)]'
                       : 'focus-within:shadow-[var(--gc-signin-focus-shadow)] hover:not-focus-within:bg-[var(--gc-signin-field-hover)]'
                   }`}
                 >
                   <input
-                    ref={identifierInputRef}
-                    id={identifierInputId}
-                    type="text"
-                    autoComplete="username"
+                    ref={emailInputRef}
+                    id={emailInputId}
+                    type="email"
+                    name="email"
+                    autoComplete="email"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     dir="ltr"
                     required
-                    aria-label={t('Username or Email')}
-                    aria-invalid={identifierError ? true : undefined}
-                    aria-describedby={
-                      identifierError ? identifierErrorId : undefined
-                    }
-                    placeholder={t('Enter your username or email')}
-                    value={username}
+                    aria-label={t('Email')}
+                    aria-invalid={emailError ? true : undefined}
+                    aria-describedby={emailError ? emailErrorId : undefined}
+                    placeholder={t('Enter your email')}
+                    value={email}
                     onChange={(event) => {
                       const next = event.target.value;
-                      setUsername(next);
-                      if (identifierError && next.trim().length > 0) {
-                        setIdentifierError(null);
+                      setEmail(next);
+                      if (emailError && next.trim().length > 0) {
+                        setEmailError(null);
                       }
                     }}
                     className="h-full min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 text-[15px] leading-[22px] font-normal text-[var(--gc-signin-text-primary)] outline-none placeholder:text-[var(--gc-signin-text-secondary)]"
                   />
                 </div>
 
-                {identifierError && (
+                {emailError && (
                   <p
-                    id={identifierErrorId}
+                    id={emailErrorId}
                     className="m-0 flex items-start gap-1 text-[13px] leading-[1.375] font-normal text-pretty text-[var(--gc-signin-text-danger)]"
                   >
                     <AuthFieldErrorIcon className="mt-px shrink-0" />
-                    <span>{identifierError}</span>
+                    <span>{emailError}</span>
                   </p>
                 )}
               </div>
@@ -507,7 +504,7 @@ export function SignInPage() {
               dir="ltr"
               className="m-0 text-[14px] leading-5 font-medium break-all text-[var(--gc-signin-text-primary)]"
             >
-              {confirmedUsername}
+              {email}
             </p>
           </div>
 

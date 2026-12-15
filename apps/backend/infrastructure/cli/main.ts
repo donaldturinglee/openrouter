@@ -4,6 +4,7 @@ import * as readline from 'node:readline';
 import * as vm from 'node:vm';
 
 import type {DatabaseClient} from '../../framework/database/postgresql.js';
+import {isValidAccountEmail} from '../../framework/messaging/email_service.js';
 import {
   hashAccountPassword,
   validateNewAccountPassword,
@@ -58,13 +59,13 @@ export const CLI_HELP_TEXT = [
 export const CREATE_ROOT_HELP_TEXT = [
   'Usage: openrouter create-root [--username <username>] [--email <email>] [--help]',
   '',
-  'Adds a root administrator account. Prompts interactively for username and optional email',
+  'Adds a root administrator account. Prompts interactively for username and login email',
   'when omitted, and always prompts for the password with hidden input so it never appears',
   'in shell history or ps.',
   '',
   'Options:',
   '  --username <username>     Root account username (1..20 characters)',
-  '  --email <email>           Optional email address for the root account',
+  '  --email <email>           Email address used to sign in to the root account',
   '  --help, -h                Print help message and exit',
 ].join('\n');
 
@@ -104,7 +105,7 @@ export function parseCliArgs(
       if (arg === '--email' || arg.startsWith('--email=')) {
         const rawValue =
           arg === '--email' ? argv[++i] : arg.slice('--email='.length);
-        if (rawValue === undefined) {
+        if (!rawValue?.trim()) {
           throw new Error('Missing value for --email');
         }
         email = rawValue.trim();
@@ -536,15 +537,13 @@ export function createTerminalPromptAdapter(
 /** Validated input options for creating a root administrator account. */
 export interface CreateRootAccountParams {
   username: string;
-  email?: string;
+  email: string;
   password: string;
   confirmPassword?: string;
   passwordAlgorithm?: PasswordHashAlgorithm;
   argon2Overrides?: Argon2Params;
   quota?: number;
 }
-
-const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Validates credentials and atomically inserts a `ROOT` (`role = 100`) administrator account.
@@ -558,12 +557,8 @@ export async function createRootAccount(
     throw new Error('Username must be 1 to 20 characters');
   }
 
-  const rawEmail = (params.email ?? '').trim();
-  const normalizedEmail = rawEmail ? normalizeEmail(rawEmail) : '';
-  if (
-    normalizedEmail &&
-    (normalizedEmail.length > 50 || !BASIC_EMAIL_REGEX.test(normalizedEmail))
-  ) {
+  const normalizedEmail = normalizeEmail(params.email);
+  if (!isValidAccountEmail(normalizedEmail)) {
     throw new Error('Invalid email address');
   }
 
@@ -586,17 +581,10 @@ export async function createRootAccount(
   );
 
   return db.transaction(async (tx) => {
-    if (normalizedEmail) {
-      const available = await ensureEmailAvailableInTx(tx, normalizedEmail);
-      if (!available) {
-        throw new Error('Email address is already in use');
-      }
+    if (!(await ensureEmailAvailableInTx(tx, normalizedEmail))) {
+      throw new Error('Email address is already in use');
     }
-    const exists = await checkUserExistsOrDeleted(
-      tx,
-      username,
-      normalizedEmail,
-    );
+    const exists = await checkUserExistsOrDeleted(tx, username);
     if (exists) {
       throw new Error('Username already exists or has been deleted');
     }
@@ -638,7 +626,7 @@ export async function runCreateRootCommand(options: {
     const email =
       options.email !== undefined
         ? options.email
-        : await prompt.promptText('Email (optional)');
+        : await prompt.promptText('Login email');
     const password = await prompt.promptHidden('Password');
     const confirmPassword = await prompt.promptHidden('Confirmation');
 
@@ -651,10 +639,7 @@ export async function runCreateRootCommand(options: {
       argon2Overrides: options.argon2Overrides,
     });
 
-    const targetLabel = created.email
-      ? `${created.username} (${created.email})`
-      : created.username;
-    stdout.write(`Added ${targetLabel} as root.\n`);
+    stdout.write(`Added ${created.username} (${created.email}) as root.\n`);
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

@@ -123,6 +123,16 @@ export function validateResendConfiguration(
   return undefined;
 }
 
+/** Checks login email syntax without applying registration-only domain and alias rules. */
+export function isValidAccountEmail(raw: string): boolean {
+  const email = raw.trim();
+  return (
+    email.length <= 50 &&
+    !hasControlChars(email) &&
+    /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email)
+  );
+}
+
 /**
  * Validates an account email address against syntax (`<= 50` chars), domain allowlist
  * (`EmailDomainRestrictionEnabled`), and alias restriction (`EmailAliasRestrictionEnabled`).
@@ -132,12 +142,7 @@ export function validateAccountEmailPolicy(
   optionCenter: OptionCenter,
 ): string {
   const normalized = rawEmail.trim().toLowerCase();
-  if (
-    !normalized ||
-    normalized.length > 50 ||
-    hasControlChars(normalized) ||
-    !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(normalized)
-  ) {
+  if (!isValidAccountEmail(normalized)) {
     throw new ResponseError({
       message: createMessage('Please enter a valid email address'),
       code: 'EMAIL_ADDRESS_REJECTED',
@@ -145,15 +150,7 @@ export function validateAccountEmailPolicy(
     });
   }
 
-  const parts = normalized.split('@');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    throw new ResponseError({
-      message: createMessage('Please enter a valid email address'),
-      code: 'EMAIL_ADDRESS_REJECTED',
-      includeMessageKey: true,
-    });
-  }
-  const [localPart, domainPart] = parts;
+  const [localPart, domainPart] = normalized.split('@');
 
   if (optionCenter.getBool('EmailDomainRestrictionEnabled')) {
     const allowedDomains = optionCenter
@@ -463,7 +460,7 @@ export class EmailService {
     }
 
     const parsedFrom = parseSingleEmailAddress(rawFrom)!;
-    const systemName = this.optionCenter.get('SystemName').trim() || 'New API';
+    const systemName = this.optionCenter.getSystemName();
     const effectiveFrom = parsedFrom.displayName
       ? `${parsedFrom.displayName} <${parsedFrom.address}>`
       : `${systemName} <${parsedFrom.address}>`;
@@ -567,7 +564,7 @@ export class EmailService {
       'SMTPInsecureSkipVerify',
     );
     const forceAuthLogin = this.optionCenter.getBool('SMTPForceAuthLogin');
-    const systemName = this.optionCenter.get('SystemName').trim() || 'New API';
+    const systemName = this.optionCenter.getSystemName();
 
     if (!smtpServer && !smtpAccount) {
       throw new ResponseError({
@@ -778,7 +775,7 @@ export class EmailService {
     code: string,
     language: BackendLanguage,
   ): Promise<void> {
-    const systemName = this.optionCenter.get('SystemName').trim() || 'New API';
+    const systemName = this.optionCenter.getSystemName();
     const subject = translateBackend(language, 'email.verification.subject', {
       SystemName: systemName,
     });
@@ -805,7 +802,7 @@ export class EmailService {
     token: string,
     language: BackendLanguage,
   ): Promise<void> {
-    const systemName = this.optionCenter.get('SystemName').trim() || 'New API';
+    const systemName = this.optionCenter.getSystemName();
     const rawServerAddress =
       this.optionCenter.get('ServerAddress').trim().replace(/\/+$/, '') ||
       'http://localhost:3000';
@@ -841,7 +838,7 @@ export class EmailService {
     eventKey: string,
     language: BackendLanguage,
   ): Promise<void> {
-    const systemName = this.optionCenter.get('SystemName').trim() || 'New API';
+    const systemName = this.optionCenter.getSystemName();
     const subject = translateBackend(
       language,
       'email.security_notice.subject',

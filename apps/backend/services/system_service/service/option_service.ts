@@ -15,6 +15,7 @@ import {ResponseError} from '../../../framework/web/error_handler.js';
 import * as optionRepository from '../repository/option_repository.js';
 import {
   CONFIG_FIELD_REGISTRY,
+  DEFAULT_SYSTEM_NAME,
   exportDefaultConfigModuleMap,
 } from './config_modules.js';
 import {
@@ -159,7 +160,7 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   SMTPStartTLSEnabled: 'false',
   SMTPInsecureSkipVerify: 'false',
   SMTPForceAuthLogin: 'false',
-  SystemName: 'New API',
+  SystemName: DEFAULT_SYSTEM_NAME,
   Logo: '',
   Footer: '',
   Notice: '',
@@ -308,7 +309,6 @@ const FLAT_BOOL_KEYS = new Set([
   'CreemTestMode',
   'WaffoEnabled',
   'WaffoSandbox',
-  'model_deployment.ionet.enabled',
 ]);
 
 const FLAT_INT_KEYS = new Set([
@@ -369,6 +369,15 @@ const groupGroupRatioRecordSchema = z.record(
 /** Returns true if an option key ends with any of the 6 sensitive suffixes. */
 export function isSensitiveOptionKey(key: string): boolean {
   return SENSITIVE_OPTION_SUFFIXES.some((suffix) => key.endsWith(suffix));
+}
+
+/** Retired settings can contain credentials embedded in JSON. Never load or re-save them. */
+function isRetiredOption(key: string): boolean {
+  return (
+    key === 'IonetApiSettingsJson' ||
+    key === 'IonetDeploymentsStateJson' ||
+    key.startsWith('model_deployment.ionet.')
+  );
 }
 
 /** Coerces a JSON option value into its canonical string representation (`Interface2String`). */
@@ -453,7 +462,8 @@ export class OptionCenter {
     for (const row of rows) {
       if (
         row.key === 'theme.frontend' ||
-        row.key === 'LegacyAccessTokenRetireAt'
+        row.key === 'LegacyAccessTokenRetireAt' ||
+        isRetiredOption(row.key)
       ) {
         continue;
       }
@@ -471,6 +481,17 @@ export class OptionCenter {
   /** Reads the current string value of an option key (or `''` if unset). */
   get(key: string): string {
     return this.store.get(key) ?? '';
+  }
+
+  getSystemName(): string {
+    return this.get('SystemName').trim() || DEFAULT_SYSTEM_NAME;
+  }
+
+  /** Use the site name unless a separate passkey display name was configured. */
+  getPasskeyDisplayName(): string {
+    const key = 'passkey.rp_display_name';
+    const override = this.hasPersistedKey(key) ? this.get(key).trim() : '';
+    return override || this.getSystemName();
   }
 
   /** Reads a boolean option (`'true'` -> `true`, with optional fallback when unset). */
@@ -711,7 +732,7 @@ export class OptionCenter {
         message: 'Resend key configuration status is read-only',
       });
     }
-    if (key === 'CompletionRatioMeta') {
+    if (key === 'CompletionRatioMeta' || isRetiredOption(key)) {
       throw new ResponseError({message: 'Invalid parameters'});
     }
     if (key === 'LegacyAccessTokenRetireAt') {
@@ -1039,7 +1060,11 @@ export class OptionCenter {
     key: string,
     rawValue: string,
   ): void {
-    if (key === 'theme.frontend' || key === 'LegacyAccessTokenRetireAt') {
+    if (
+      key === 'theme.frontend' ||
+      key === 'LegacyAccessTokenRetireAt' ||
+      isRetiredOption(key)
+    ) {
       target.delete(key);
       return;
     }

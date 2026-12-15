@@ -149,13 +149,14 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     // 1. Setup root admin & create regular user
     await createRootAccount(db, {
       username: 'rootp2',
+      email: 'rootp2@openrouter.test',
       password: 'RootPassword123!',
       argon2Overrides: FAST_ARGON2,
     });
 
     const rootLogin = await request(app)
       .post('/api/user/login')
-      .send({username: 'rootp2', password: 'RootPassword123!'})
+      .send({email: 'rootp2@openrouter.test', password: 'RootPassword123!'})
       .expect(200);
     const rootJwt = rootLogin.body.data.access_token as string;
 
@@ -176,6 +177,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .set('Authorization', `Bearer ${rootJwt}`)
       .send({
         username: 'alicep2',
+        email: 'alicep2@openrouter.test',
         password: 'AlicePassword123!',
         role: 1,
         group: 'default',
@@ -184,7 +186,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
 
     const aliceLogin = await request(app)
       .post('/api/user/login')
-      .send({username: 'alicep2', password: 'AlicePassword123!'})
+      .send({email: 'alicep2@openrouter.test', password: 'AlicePassword123!'})
       .expect(200);
     const aliceJwt = aliceLogin.body.data.access_token as string;
     const aliceId = aliceLogin.body.data.user.id as number;

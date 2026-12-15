@@ -101,7 +101,7 @@ describe('Dynamic configuration center modules and sensitive suffix filter', () 
       'GitHubClientSecret',
       'TurnstileSiteKey',
       'oidc.client_secret',
-      'model_deployment.ionet.api_key',
+      'provider.api_key',
       'payment_setting.epay_merchant_private_key',
     ]) {
       expect(isSensitiveOptionKey(key)).toBe(true);

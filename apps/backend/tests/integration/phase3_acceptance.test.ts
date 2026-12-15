@@ -416,12 +416,13 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
       // 1. Initialize root account & login
       await createRootAccount(db, {
         username: 'rootp3',
+        email: 'rootp3@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const loginRes = await request(app).post('/api/user/login').send({
-        username: 'rootp3',
+        email: 'rootp3@openrouter.test',
         password: 'RootPassword123!',
       });
       expect(loginRes.status).toBe(200);

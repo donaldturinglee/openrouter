@@ -41,19 +41,22 @@ export function SystemSettingsCategoryDirectory() {
     <Card
       padding="normal"
       className="space-y-4"
-      data-testid="system-settings-39-directory"
+      data-testid="system-settings-directory"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <Heading as="h2" size="small">
-            {t('System Settings Directory (8 Categories · 39 Sections)')}
+            {t('System Settings Directory')}
           </Heading>
           <Text size="small" className="text-ink-muted">
             {t('Select any section to edit with dirty-field diff submission')}
           </Text>
         </div>
         <Badge variant="accent">
-          {SYSTEM_SETTINGS_SECTIONS.length} {t('sections')}
+          {t('{{categories}} categories · {{sections}} sections', {
+            categories: SETTINGS_CATEGORIES.length,
+            sections: SYSTEM_SETTINGS_SECTIONS.length,
+          })}
         </Badge>
       </div>
 

@@ -13,11 +13,13 @@ import {createApp} from '../../main.js';
 import {ChannelType} from '../../services/channel_service/domain/channel.js';
 import {logs} from '../../services/relay_service/domain/log.js';
 import {createRootAccount} from '../../infrastructure/cli/main.js';
+import {options} from '../../services/system_service/domain/option.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
 import {runSeparateLogDatabaseMigrations} from '../../services/system_service/service/overload_and_logdb_service.js';
 import {SystemTaskScheduler} from '../../services/system_service/service/system_task_and_workers_service.js';
 import {auditLogs} from '../../services/user_service/domain/audit_log.js';
 import {users} from '../../services/user_service/domain/user.js';
+import {matchPatRouteRule} from '../../services/user_service/service/authz_pat_service.js';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS_DIR = path.resolve(
@@ -31,7 +33,7 @@ const FAST_ARGON2 = {
   parallelism: 1,
 };
 
-describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss high-concurrency quota_data/perf_metrics, permanent separate-LogDB audit_logs, role-isolated Sankey, HeaderNavModules, and io.net deployments', () => {
+describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss high-concurrency quota_data/perf_metrics, permanent separate-LogDB audit_logs, role-isolated Sankey, and HeaderNavModules', () => {
   it('verifies the full Phase 10 observability, analytics, and task scheduler acceptance matrix', async () => {
     const primaryPglite = new PGlite();
     const separateLogPglite = new PGlite();
@@ -108,8 +110,22 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
       },
       {},
     );
+    const retiredKeys = [
+      'IonetApiSettingsJson',
+      'IonetDeploymentsStateJson',
+      'model_deployment.ionet.enabled',
+    ];
+    await db
+      .insert(options)
+      .values(retiredKeys.map((key) => ({key, value: 'legacy'})));
     const optionCenter = new OptionCenter();
     await optionCenter.loadFromDatabase(db);
+    for (const key of retiredKeys) {
+      expect(optionCenter.get(key)).toBe('');
+      await expect(
+        optionCenter.updateSingleOption(db, key, 'true'),
+      ).rejects.toThrow();
+    }
 
     const created = createApp({
       config,
@@ -126,13 +142,14 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
     try {
       await createRootAccount(db, {
         username: 'rootp10',
+        email: 'rootp10@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const rootLogin = await request(created.app)
         .post('/api/user/login')
-        .send({username: 'rootp10', password: 'RootPassword123!'})
+        .send({email: 'rootp10@openrouter.test', password: 'RootPassword123!'})
         .expect(200);
       const rootBearer = `Bearer ${rootLogin.body.data.access_token as string}`;
 
@@ -140,6 +157,7 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
         .post('/api/user/register')
         .send({
           username: 'adminp10',
+          email: 'adminp10@openrouter.test',
           password: 'AdminPassword123!',
           password2: 'AdminPassword123!',
         })
@@ -157,6 +175,7 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
         .post('/api/user/register')
         .send({
           username: 'alicep10',
+          email: 'alicep10@openrouter.test',
           password: 'AlicePassword123!',
           password2: 'AlicePassword123!',
         })
@@ -164,13 +183,19 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
 
       const adminLogin = await request(created.app)
         .post('/api/user/login')
-        .send({username: 'adminp10', password: 'AdminPassword123!'})
+        .send({
+          email: 'adminp10@openrouter.test',
+          password: 'AdminPassword123!',
+        })
         .expect(200);
       const adminBearer = `Bearer ${adminLogin.body.data.access_token as string}`;
 
       const aliceLogin = await request(created.app)
         .post('/api/user/login')
-        .send({username: 'alicep10', password: 'AlicePassword123!'})
+        .send({
+          email: 'alicep10@openrouter.test',
+          password: 'AlicePassword123!',
+        })
         .expect(200);
       const aliceBearer = `Bearer ${aliceLogin.body.data.access_token as string}`;
 
@@ -378,7 +403,7 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
       ).toBe(true);
 
       // =====================================================================
-      // 4. `HeaderNavModules` Gating & `io.net` GPU Model Deployment Channel Binding
+      // 4. `HeaderNavModules` Gating
       // =====================================================================
       await request(created.app)
         .post('/api/option/')
@@ -419,23 +444,25 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
         .expect(200);
       expect(rankRes.body.data.items.length).toBeGreaterThan(0);
 
-      const depRes = await request(created.app)
+      // Retired routes must remain unavailable even to administrators.
+      expect(matchPatRouteRule('GET', '/deployments/settings')).toBeNull();
+      expect(
+        matchPatRouteRule('POST', '/deployments/example/start'),
+      ).toBeNull();
+      expect(matchPatRouteRule('DELETE', '/deployments/example')).toBeNull();
+      await request(created.app)
+        .get('/api/deployments')
+        .set('Authorization', rootBearer)
+        .expect(404);
+      await request(created.app)
         .post('/api/deployments')
         .set('Authorization', rootBearer)
-        .send({
-          name: 'llama-70b-prod',
-          model_name: 'llama-3.3-70b',
-          hardware_id: 'h100-80gb',
-          engine: 'vllm',
-        })
-        .expect(200);
-      const depId = depRes.body.data.id as string;
-
-      const bindRes = await request(created.app)
-        .post(`/api/deployments/${depId}/bind-channel`)
+        .send({})
+        .expect(404);
+      await request(created.app)
+        .post('/api/deployments/example/bind-channel')
         .set('Authorization', rootBearer)
-        .expect(200);
-      expect(bindRes.body.data.channel_id).toBeGreaterThan(0);
+        .expect(404);
     } finally {
       created.dispose();
       await primaryPglite.close();

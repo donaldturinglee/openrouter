@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {PGlite} from '@electric-sql/pglite';
-import {sql} from 'drizzle-orm';
+import {eq, sql} from 'drizzle-orm';
 import {drizzle} from 'drizzle-orm/pglite';
 import {migrate} from 'drizzle-orm/pglite/migrator';
 import {Router} from 'express';
@@ -29,7 +29,6 @@ import {
 } from '../../services/system_service/service/option_service.js';
 import {
   INITIAL_ROOT_USER_QUOTA,
-  findUserByLoginIdentifier,
   insertUser,
 } from '../../services/user_service/repository/user_repository.js';
 import {users} from '../../services/user_service/domain/user.js';
@@ -144,6 +143,15 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     expect(mismatchCode).toBe(1);
     expect(mismatchErr.join('')).toContain('Passwords do not match');
 
+    await expect(
+      createRootAccount(db, {
+        username: 'missingemail',
+        email: '',
+        password: 'StrongPassword123!',
+        argon2Overrides: FAST_ARGON2,
+      }),
+    ).rejects.toThrow(/invalid email address/i);
+
     // 3. Interactive create-root creates ROOT user with 100_000_000 quota
     const out: string[] = [];
     const err: string[] = [];
@@ -175,6 +183,7 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     await expect(
       createRootAccount(db, {
         username: 'rootadmin',
+        email: 'rootadmin@openrouter.test',
         password: 'StrongPassword123!',
         argon2Overrides: FAST_ARGON2,
       }),
@@ -197,7 +206,10 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
       silentAccessLogs: true,
     });
 
-    const rootUser = (await findUserByLoginIdentifier(db, 'rootadmin'))!;
+    const [rootUser] = await db
+      .select()
+      .from(users)
+      .where(eq(users.username, 'rootadmin'));
     const adminUser = await insertUser(db, {
       username: 'phase0admin',
       passwordHash: rootUser.password,
@@ -260,6 +272,8 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     }
 
     expect(itemMap.get('Notice')).toBe('Welcome to OpenRouter!');
+    expect(itemMap.get('SystemName')).toBe('OpenRouter');
+    expect(itemMap.get('passkey.rp_display_name')).toBe('OpenRouter');
     expect(itemMap.get('ResendKeyConfigured')).toBe('true');
 
     // Transactional batch rollback: invalid second item rolls back the first item too!
@@ -358,6 +372,27 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     expect(statusRes.headers.etag).toBeUndefined();
     expect(statusRes.headers['content-encoding']).toBe('gzip');
     expect(statusRes.body.data.footer_html).toBe('<span>Custom Footer</span>');
+    expect(statusRes.body.data).toMatchObject({
+      system_name: 'OpenRouter',
+      passkey_display_name: 'OpenRouter',
+    });
+
+    await optionCenter.updateSingleOption(db, 'SystemName', 'Example Console');
+    const customSite = await request(app).get('/api/status').expect(200);
+    expect(customSite.body.data).toMatchObject({
+      system_name: 'Example Console',
+      passkey_display_name: 'Example Console',
+    });
+    await optionCenter.updateSingleOption(
+      db,
+      'passkey.rp_display_name',
+      'Example ID',
+    );
+    const customPasskey = await request(app).get('/api/status').expect(200);
+    expect(customPasskey.body.data).toMatchObject({
+      system_name: 'Example Console',
+      passkey_display_name: 'Example ID',
+    });
 
     // 2. Relay & SSE routes MUST NEVER be response-gzipped, while request gzip decompression works!
     const relayStreamRes = await request(app)
@@ -389,7 +424,10 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     expect(pngRes.headers['content-encoding']).toBeUndefined();
 
     // 5. Admin GET /api/status/test returns active_connections and throttles DB ping to 10s
-    const existingAdmin = (await findUserByLoginIdentifier(db, 'phase0admin'))!;
+    const [existingAdmin] = await db
+      .select()
+      .from(users)
+      .where(eq(users.username, 'phase0admin'));
     const adminSession = await authSession.createLoginSession({
       user: existingAdmin,
       loginMethod: 'password',

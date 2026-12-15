@@ -12,11 +12,21 @@ test.describe('Home, Sign-In, 404, and Loading', () => {
   test('renders editorial two-step Sign-In card, 404 compass screen, and hourglass shimmer loading screen', async ({
     page,
   }) => {
+    await page.route('**/api/user/auth/refresh', (route) =>
+      route.fulfill({
+        status: 401,
+        json: {success: false, code: 'AUTH_UNAUTHORIZED'},
+      }),
+    );
     await page.goto('/signin');
     await expect(page.getByTestId('signin-card')).toBeVisible();
-    await page
-      .getByLabel(/Username or Email|用户名或邮箱/i)
-      .fill('architect@openrouter.test');
+    const email = page.getByLabel(/^(Email|邮箱)$/i);
+    await expect(email).toHaveAttribute('type', 'email');
+    await email.fill('architect');
+    await page.getByTestId('signin-continue').click();
+    await expect(email).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByTestId('signin-submit')).toHaveCount(0);
+    await email.fill('architect@openrouter.test');
     await page.getByTestId('signin-continue').click();
     await expect(page.getByText('architect@openrouter.test')).toBeVisible();
     await expect(page.getByTestId('signin-submit')).toBeVisible();
@@ -117,6 +127,14 @@ test.describe('Home, Sign-In, 404, and Loading', () => {
     await expect(page.getByTestId('home-quickstart-code')).toContainText(
       "model: 'gpt-5'",
     );
+
+    await page.locator('#openrouter-hero-prompt').fill('Summarize an article');
+    await page.getByRole('button', {name: /View code|查看代码/}).click();
+    await expect(page.locator('#sdk-example')).toBeInViewport();
+    await expect(page.getByTestId('home-quickstart-code')).toContainText(
+      'Summarize an article',
+    );
+    await expect(page).toHaveURL('/');
 
     await page.getByRole('tab', {name: /Deep Reasoning|深度推理/i}).click();
     await expect(page.getByText('DeepSeek R1')).toBeVisible();

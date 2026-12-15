@@ -153,10 +153,7 @@ import {
   flushRegisteredQuotaDataCache,
   registerActiveQuotaDataFlusher,
 } from './services/system_service/service/analytics_and_perf_service.js';
-import {
-  IoNetDeploymentService,
-  WorkerProxyService,
-} from './services/system_service/service/ionet_and_peripheral_operations_service.js';
+import {WorkerProxyService} from './services/system_service/service/peripheral_operations_service.js';
 import {
   BackgroundWorkersManager,
   SystemTaskScheduler,
@@ -247,7 +244,6 @@ export interface CreatedApp {
   readonly taskScheduler: SystemTaskScheduler;
   readonly backgroundWorkers: BackgroundWorkersManager;
   readonly workerProxy: WorkerProxyService;
-  readonly ionetService: IoNetDeploymentService;
   readonly tokenAuthMiddleware: RequestHandler;
   readonly distributeMiddleware: RequestHandler;
   readonly rateLimiters: RateLimiterSuite;
@@ -637,13 +633,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
   });
 
-  const ionetService = new IoNetDeploymentService({
-    db,
-    optionCenter,
-    ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
-    nowSeconds,
-  });
-
   if (deps.startBackgroundLoops) {
     taskScheduler.startLoops();
     backgroundWorkers.startWorkers();
@@ -834,7 +823,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
       perfMonitor,
       taskScheduler,
       workerProxy,
-      ionetService,
       currentVersion: config.version,
       logDir: config.logDir,
       ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
@@ -1164,7 +1152,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     taskScheduler,
     backgroundWorkers,
     workerProxy,
-    ionetService,
     tokenAuthMiddleware,
     distributeMiddleware,
     rateLimiters,

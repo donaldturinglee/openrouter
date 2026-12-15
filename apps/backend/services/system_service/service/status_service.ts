@@ -94,7 +94,7 @@ export function buildPublicStatus(deps: {
       telegramClientId !== '' && telegramClientSecret !== '',
     telegram_bot_name: optionCenter.get('TelegramBotName'),
     theme: 'default',
-    system_name: optionCenter.get('SystemName') || 'New API',
+    system_name: optionCenter.getSystemName(),
     logo: optionCenter.get('Logo'),
     footer_html: optionCenter.get('Footer'),
     wechat_qrcode: optionCenter.get('WeChatAccountQRCodeImageURL'),
@@ -146,8 +146,7 @@ export function buildPublicStatus(deps: {
     ),
     oidc_display_name: oidcDisplayName,
     passkey_login: optionCenter.getBool('passkey.enabled'),
-    passkey_display_name:
-      optionCenter.get('passkey.rp_display_name') || 'New API',
+    passkey_display_name: optionCenter.getPasskeyDisplayName(),
     passkey_rp_id: passkeyRp.rpId,
     passkey_rp_ids: passkeyRp.rpIds,
     passkey_allow_insecure: optionCenter.getBool(

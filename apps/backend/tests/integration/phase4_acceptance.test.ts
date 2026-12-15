@@ -240,12 +240,13 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       // 1. Setup root user & sign in
       await createRootAccount(db, {
         username: 'rootp4',
+        email: 'rootp4@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const loginRes = await request(app).post('/api/user/login').send({
-        username: 'rootp4',
+        email: 'rootp4@openrouter.test',
         password: 'RootPassword123!',
       });
       expect(loginRes.status).toBe(200);
@@ -363,13 +364,14 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .set('Authorization', rootBearer)
         .send({
           username: 'lowbal',
+          email: 'lowbal@openrouter.test',
           password: 'LowBalPassword123!',
           display_name: 'Low Balance User',
         });
       expect(createUserRes.status).toBe(200);
 
       const userLogin = await request(app).post('/api/user/login').send({
-        username: 'lowbal',
+        email: 'lowbal@openrouter.test',
         password: 'LowBalPassword123!',
       });
       expect(userLogin.status).toBe(200);

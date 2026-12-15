@@ -11,7 +11,7 @@ import {buildRoutes} from '@/router';
 import {useAuthStore} from '@/stores/auth';
 import {api} from '@/utilities/http';
 
-describe('Phase 10 Console: 39-section /system-settings/* dirty-field diff & leave guard, role-isolated Sankey /dashboard/flow, /rankings, /pricing/:modelId sparklines, and /system-info cluster convergence', () => {
+describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, role-isolated Sankey /dashboard/flow, /rankings, /pricing/:modelId sparklines, and /system-info cluster convergence', () => {
   const originalAdapter = api.defaults.adapter;
 
   beforeEach(() => {
@@ -33,15 +33,15 @@ describe('Phase 10 Console: 39-section /system-settings/* dirty-field diff & lea
     api.defaults.adapter = originalAdapter;
   });
 
-  it('registers all 39 sections across 8 categories and submits ONLY dirty fields with an unsaved-changes leave guard', async () => {
+  it('registers all 38 sections across 8 categories and submits ONLY dirty fields with an unsaved-changes leave guard', async () => {
     expect(SETTINGS_CATEGORIES.length).toBe(8);
-    expect(SYSTEM_SETTINGS_SECTIONS.length).toBe(39);
+    expect(SYSTEM_SETTINGS_SECTIONS.length).toBe(38);
 
     const expectedCounts: Record<string, number> = {
       site: 4,
       auth: 5,
       billing: 6,
-      models: 5,
+      models: 4,
       'request-policies': 2,
       security: 3,
       content: 7,
@@ -52,6 +52,15 @@ describe('Phase 10 Console: 39-section /system-settings/* dirty-field diff & lea
         SYSTEM_SETTINGS_SECTIONS.filter((s) => s.category === cat).length,
       ).toBe(count);
     }
+    const pricing = SYSTEM_SETTINGS_SECTIONS.find(
+      (s) => s.category === 'billing' && s.section === 'model-pricing',
+    );
+    expect(pricing?.fields).toContainEqual(
+      expect.objectContaining({
+        optionKey: 'task_pricing_setting.vertex_resolution_4k_ratio',
+        kind: 'json',
+      }),
+    );
 
     const postedPayloads: Array<{
       options: Array<{key: string; value: string}>;
@@ -253,6 +262,7 @@ describe('Phase 10 Console: 39-section /system-settings/* dirty-field diff & lea
     });
     const {unmount: unmountSys} = render(<RouterProvider router={sysRouter} />);
     expect(await screen.findByTestId('system-info-page')).toBeInTheDocument();
+    expect(document.querySelector('a[href="/models/deployments"]')).toBeNull();
     const healthCard = await screen.findByTestId(
       'system-runtime-health-card',
       {},
@@ -263,6 +273,15 @@ describe('Phase 10 Console: 39-section /system-settings/* dirty-field diff & lea
       'Healthy',
     );
     unmountSys();
+
+    const removedRouter = createMemoryRouter(buildRoutes(), {
+      initialEntries: ['/models/deployments'],
+    });
+    const {unmount: unmountRemoved} = render(
+      <RouterProvider router={removedRouter} />,
+    );
+    expect(await screen.findByTestId('not-found')).toBeInTheDocument();
+    unmountRemoved();
 
     const detailRouter = createMemoryRouter(buildRoutes(), {
       initialEntries: ['/pricing/gpt-4o'],

@@ -934,7 +934,7 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
     scope: 'oauth_provider:write',
   }),
 
-  // --- 7. Phase 10 Analytics, Perf Metrics, Cluster HA, System Tasks, & Deployments ---
+  // --- 7. Phase 10 Analytics, Perf Metrics, Cluster HA, and System Tasks ---
   routeRule(['GET'], '/rankings', {kind: 'any'}),
   routeRule(['GET'], '/uptime/status', {kind: 'any'}),
   routeRule(['GET'], '/perf-metrics*', {kind: 'any'}),
@@ -968,26 +968,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['POST'], '/system-task*', {
     kind: 'scope',
     scope: 'system_option:write',
-  }),
-  routeRule(['GET'], '/deployments/settings', {
-    kind: 'scope',
-    scope: 'system_option:read',
-  }),
-  routeRule(['POST'], '/deployments/settings', {
-    kind: 'scope',
-    scope: 'system_option:write',
-  }),
-  routeRule(['POST'], '/deployments/test-connection', {
-    kind: 'scope',
-    scope: 'system_option:write',
-  }),
-  routeRule(['GET'], '/deployments*', {
-    kind: 'scope',
-    scope: 'model_meta:read',
-  }),
-  routeRule(['POST', 'DELETE'], '/deployments*', {
-    kind: 'scope',
-    scope: 'model_meta:write',
   }),
 ];
 

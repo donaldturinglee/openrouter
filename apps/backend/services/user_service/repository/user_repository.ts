@@ -104,7 +104,7 @@ export async function createRootUser(
   params: {
     username: string;
     passwordHash: string;
-    email?: string;
+    email: string;
     displayName?: string;
     quota?: number;
     createdAtSeconds?: number;
@@ -116,7 +116,7 @@ export async function createRootUser(
     .values({
       username: params.username,
       password: params.passwordHash,
-      email: params.email ? normalizeEmail(params.email) : '',
+      email: normalizeEmail(params.email),
       displayName: params.displayName ?? 'Root User',
       role: USER_ROLE.ROOT,
       status: USER_STATUS.ENABLED,
@@ -183,32 +183,6 @@ export async function findUserByIdForUpdate(
     .from(users)
     .where(and(eq(users.id, userId), isNull(users.deletedAt)))
     .for('update');
-  return rows[0];
-}
-
-/** Finds a non-deleted user matching `username = identifier` or `LOWER(email) = LOWER(identifier)`. */
-export async function findUserByLoginIdentifier(
-  db: QueryExecutor,
-  identifier: string,
-): Promise<UserRow | undefined> {
-  const trimmed = identifier.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  const normalized = normalizeEmail(trimmed);
-  const rows = await db
-    .select()
-    .from(users)
-    .where(
-      and(
-        isNull(users.deletedAt),
-        or(
-          eq(users.username, trimmed),
-          and(ne(users.email, ''), sql`LOWER(${users.email}) = ${normalized}`),
-        ),
-      ),
-    )
-    .limit(1);
   return rows[0];
 }
 
@@ -287,27 +261,15 @@ export async function ensureEmailAvailableInTx(
   return !taken;
 }
 
-/** Checks unscoped whether `username` (or optional `email`) already exists, including soft-deleted rows. */
+/** Checks whether a username exists, including soft-deleted rows. */
 export async function checkUserExistsOrDeleted(
   db: QueryExecutor,
   username: string,
-  email = '',
 ): Promise<boolean> {
-  const normalizedEmail = normalizeEmail(email);
-  const predicate = normalizedEmail
-    ? or(
-        eq(users.username, username),
-        and(
-          ne(users.email, ''),
-          sql`LOWER(${users.email}) = ${normalizedEmail}`,
-        ),
-      )
-    : eq(users.username, username);
-
   const rows = await db
     .select({id: users.id})
     .from(users)
-    .where(predicate)
+    .where(eq(users.username, username))
     .limit(1);
   return rows.length > 0;
 }

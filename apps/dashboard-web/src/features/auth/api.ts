@@ -31,34 +31,26 @@ export type LoginPasswordResult =
       expires_in: number;
     };
 
-/** Authenticates with username/email + password (applying optional RSA/AES-GCM transport encryption). */
+/** Authenticates with email and password, with optional transport encryption. */
 export async function loginWithPassword(params: {
-  username: string;
+  email: string;
   password: string;
   turnstileToken?: string;
 }): Promise<LoginPasswordResult> {
   const encryptionEnabled =
     useSystemConfigStore.getState().passwordLoginEncryptionEnabled;
 
-  let body: Record<string, unknown>;
-  if (encryptionEnabled) {
-    const encrypted = await encryptPasswordForLogin(params.password);
-    body = encrypted.encrypted
-      ? {
-          username: params.username.trim(),
-          password_encrypted: encrypted.password_encrypted,
-          encryption_key_id: encrypted.encryption_key_id,
-        }
-      : {
-          username: params.username.trim(),
-          password: params.password,
-        };
-  } else {
-    body = {
-      username: params.username.trim(),
-      password: params.password,
-    };
-  }
+  const email = params.email.trim();
+  const encrypted = encryptionEnabled
+    ? await encryptPasswordForLogin(params.password)
+    : undefined;
+  const body = encrypted?.encrypted
+    ? {
+        email,
+        password_encrypted: encrypted.password_encrypted,
+        encryption_key_id: encrypted.encryption_key_id,
+      }
+    : {email, password: params.password};
 
   try {
     const res = await api.post<
@@ -103,7 +95,7 @@ export async function loginWithPassword(params: {
 export async function registerWithPassword(params: {
   username: string;
   password: string;
-  email?: string;
+  email: string;
   verificationCode?: string;
   affCode?: string;
   turnstileToken?: string;
@@ -113,7 +105,7 @@ export async function registerWithPassword(params: {
     {
       username: params.username.trim(),
       password: params.password,
-      email: params.email?.trim() || undefined,
+      email: params.email.trim(),
       verification_code: params.verificationCode?.trim() || undefined,
       aff_code: params.affCode?.trim() || undefined,
     },

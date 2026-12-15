@@ -306,7 +306,7 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     unmountUsers();
   });
 
-  it('supports two-step editorial Sign-In flow, password visibility toggle, account switch, SSO/Passkey buttons, and carried identifier to Sign-Up', async () => {
+  it('accepts only email for password sign-in and keeps account switching, SSO and Passkeys', async () => {
     clearAuthentication(false, 'idle');
     setRefreshExecutorForTests(async () => ({
       status: 401,
@@ -321,60 +321,76 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
       password_login_enabled: true,
     });
 
-    vi.spyOn(api, 'post').mockImplementation(async (url: string, body) => {
-      if (url === '/api/user/login') {
-        const payload = body as {username?: string; password?: string};
-        if (payload.password === 'wrong-pass') {
-          const err = new AxiosError('Invalid credentials');
-          (err as AxiosError<{message: string}>).response = {
-            status: 401,
-            statusText: 'Unauthorized',
-            headers: {},
-            config: {} as InternalAxiosRequestConfig,
-            data: {message: 'Invalid username or password'},
-          };
-          throw err;
-        }
-        return {
-          data: {
-            success: true,
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (url: string, body) => {
+        if (url === '/api/user/login') {
+          const payload = body as {email: string; password?: string};
+          if (payload.password === 'wrong-pass') {
+            const err = new AxiosError('Invalid credentials');
+            (err as AxiosError<{message: string}>).response = {
+              status: 401,
+              statusText: 'Unauthorized',
+              headers: {},
+              config: {} as InternalAxiosRequestConfig,
+              data: {message: 'Invalid email or password'},
+            };
+            throw err;
+          }
+          return {
             data: {
-              access_token: 'signed-in-jwt',
-              access_expires_at: Math.floor(Date.now() / 1000) + 900,
-              session: {sid: 'sid-login-2step', current: true},
-              user: {
-                id: 7,
-                username: payload.username ?? 'alice',
-                role: 1,
-                status: 1,
+              success: true,
+              data: {
+                access_token: 'signed-in-jwt',
+                access_expires_at: Math.floor(Date.now() / 1000) + 900,
+                session: {sid: 'sid-login-2step', current: true},
+                user: {
+                  id: 7,
+                  username: 'alice',
+                  email: payload.email,
+                  role: 1,
+                  status: 1,
+                },
               },
             },
-          },
-        } as never;
-      }
-      return {data: {success: true, data: {}}} as never;
-    });
+          } as never;
+        }
+        return {data: {success: true, data: {}}} as never;
+      });
 
     const router = createMemoryRouter(buildRoutes(), {
       initialEntries: ['/signin?redirect=%2Fkeys'],
     });
     render(<RouterProvider router={router} />);
 
-    // Step 1: SSO + Passkey + Identifier field
+    // Step 1: SSO, passkeys and a validated email field
     expect(
       await screen.findByRole('heading', {name: /Sign in|登录/i}),
     ).toBeInTheDocument();
     expect(screen.getByTestId('login-with-github')).toBeInTheDocument();
     expect(screen.getByTestId('login-with-passkey')).toBeInTheDocument();
 
-    const identifierInput = screen.getByLabelText(
-      /Username or Email|用户名或邮箱/i,
-    );
-    fireEvent.change(identifierInput, {target: {value: 'alice'}});
+    const emailInput = screen.getByLabelText(/^(Email|邮箱)$/i);
+    expect(emailInput).toHaveAttribute('type', 'email');
+    for (const value of [
+      '',
+      'alice',
+      'alice@example',
+      'a'.repeat(48) + '@x.test',
+    ]) {
+      fireEvent.change(emailInput, {target: {value}});
+      fireEvent.click(screen.getByTestId('signin-continue'));
+      expect(emailInput).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.queryByTestId('signin-submit')).not.toBeInTheDocument();
+    }
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.change(emailInput, {target: {value: 'alice@openrouter.test'}});
     fireEvent.click(screen.getByTestId('signin-continue'));
 
-    // Step 2: Password step confirms identifier and toggles visibility
-    expect(await screen.findByText('alice')).toBeInTheDocument();
+    // Step 2: Password step confirms the email and toggles visibility
+    expect(
+      await screen.findByText('alice@openrouter.test'),
+    ).toBeInTheDocument();
     const passwordInput = screen.getByLabelText(/^Password$|^密码$/i);
     expect(passwordInput).toHaveAttribute('type', 'password');
 
@@ -387,7 +403,7 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     fireEvent.change(passwordInput, {target: {value: 'wrong-pass'}});
     fireEvent.click(screen.getByTestId('signin-submit'));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      /Invalid username or password/i,
+      /Invalid email or password/i,
     );
 
     // Switch back to Step 1 and re-advance
@@ -396,9 +412,9 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
         name: /Use a different account|切换其他账户/i,
       }),
     );
-    expect(
-      screen.getByLabelText(/Username or Email|用户名或邮箱/i),
-    ).toHaveValue('alice');
+    expect(screen.getByLabelText(/^(Email|邮箱)$/i)).toHaveValue(
+      'alice@openrouter.test',
+    );
     fireEvent.click(screen.getByTestId('signin-continue'));
 
     // Valid password signs in and navigates to redirectTarget (/keys)
@@ -410,6 +426,11 @@ describe('Phase 1 frontend auth control plane, silent refresh, cross-tab sync, a
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/keys');
     });
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/login',
+      {email: 'alice@openrouter.test', password: 'CorrectPass123!'},
+      expect.anything(),
+    );
 
     useSystemConfigStore.getState().applyStatusPayload({
       github_oauth: false,

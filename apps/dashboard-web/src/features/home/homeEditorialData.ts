@@ -293,7 +293,7 @@ export const DEFAULT_ANNOUNCEMENTS: readonly AnnouncementFeedItem[] = [
     title: 'Bidirectional OpenAI, Claude & Gemini Protocol Translation',
     summary:
       'Use official OpenAI Chat, Responses, Anthropic Messages, or Google Gemini SDKs interchangeably against any upstream channel with lossless SSE streaming.',
-    to: '/playground',
+    to: '/#sdk-example',
   },
   {
     id: 'ann-sparkline-telemetry',

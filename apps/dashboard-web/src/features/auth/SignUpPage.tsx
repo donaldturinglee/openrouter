@@ -18,10 +18,13 @@ import {
 import {AuthShell, LegalConsentField} from '@/features/auth/AuthShell';
 import {TurnstileWidget} from '@/features/auth/TurnstileWidget';
 import {
+  isValidAccountEmail,
+  readCarriedEmail,
+} from '@/features/auth/accountEmail';
+import {
   registerWithPassword,
   sendEmailVerificationCode,
 } from '@/features/auth/api';
-import {readCarriedIdentifier} from '@/features/auth/carriedIdentifier';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {sanitizeRedirectPath} from '@/utilities/authSession';
@@ -150,9 +153,6 @@ export function SignUpPage() {
   );
   const turnstileCheck = useSystemConfigStore((state) => state.turnstileCheck);
 
-  const carried = readCarriedIdentifier(location.state);
-  const carriedIsEmail = carried.includes('@');
-
   const usernameId = useId();
   const passwordId = useId();
   const confirmId = useId();
@@ -160,20 +160,20 @@ export function SignUpPage() {
   const codeId = useId();
   const legalLineId = useId();
 
+  const emailRef = useRef<HTMLInputElement | null>(null);
   const usernameRef = useRef<HTMLInputElement | null>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
   const confirmRef = useRef<HTMLInputElement | null>(null);
 
-  const [username, setUsername] = useState(() =>
-    carriedIsEmail ? '' : carried,
-  );
+  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState(() => readCarriedEmail(location.state));
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [confirmVisible, setConfirmVisible] = useState(false);
-  const [email, setEmail] = useState(() => (carriedIsEmail ? carried : ''));
   const [verificationCode, setVerificationCode] = useState('');
 
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [usernameError, setUsernameError] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -218,14 +218,19 @@ export function SignUpPage() {
     return () => window.clearInterval(timer);
   }, [cooldownSeconds]);
 
+  const validateEmail = () => {
+    if (!isValidAccountEmail(email)) {
+      setEmailError(t('Please enter a valid email address'));
+      emailRef.current?.focus();
+      return false;
+    }
+    setEmailError(null);
+    return true;
+  };
+
   const handleSendVerificationCode = async () => {
     setBannerError(null);
-    if (!email.trim()) {
-      const msg = t('Please enter a valid email address');
-      setBannerError(msg);
-      toast.error(msg);
-      return;
-    }
+    if (!validateEmail()) return;
     if (turnstileCheck && !turnstileToken) {
       const msg = t('Turnstile token is empty');
       setBannerError(msg);
@@ -253,6 +258,7 @@ export function SignUpPage() {
     event.preventDefault();
     setBannerError(null);
 
+    if (!validateEmail()) return;
     const trimmedUsername = username.trim();
     if (!trimmedUsername || Array.from(trimmedUsername).length > 20) {
       const msg = t('Username must be 1 to 20 characters');
@@ -279,10 +285,7 @@ export function SignUpPage() {
     }
     setConfirmError(null);
 
-    if (
-      emailVerificationEnabled &&
-      (!email.trim() || !verificationCode.trim())
-    ) {
+    if (emailVerificationEnabled && !verificationCode.trim()) {
       const msg = t(
         'Email verification is enabled, please enter email address and verification code',
       );
@@ -315,7 +318,7 @@ export function SignUpPage() {
       await registerWithPassword({
         username: trimmedUsername,
         password,
-        email: emailVerificationEnabled ? email : undefined,
+        email,
         verificationCode: emailVerificationEnabled
           ? verificationCode
           : undefined,
@@ -325,7 +328,7 @@ export function SignUpPage() {
       toast.success(t('Registration successful! Please sign in.'));
       await navigate(signinHref, {
         replace: true,
-        state: {identifier: trimmedUsername},
+        state: {email: email.trim()},
       });
     } catch (error) {
       setBannerError(getServerErrorMessage(error) || t('Registration failed'));
@@ -334,10 +337,6 @@ export function SignUpPage() {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const carriedBack = {
-    identifier: username.trim() || email.trim(),
   };
 
   return (
@@ -376,11 +375,26 @@ export function SignUpPage() {
             className="m-0 flex flex-col gap-3.5"
           >
             <SignUpFieldRow
+              inputRef={emailRef}
+              id={emailId}
+              label={t('Email')}
+              type="email"
+              autoComplete="email"
+              placeholder={t('Enter your email')}
+              value={email}
+              error={emailError}
+              onChange={(val) => {
+                setEmail(val);
+                setEmailError(null);
+              }}
+            />
+
+            <SignUpFieldRow
               inputRef={usernameRef}
               id={usernameId}
               label={t('Username')}
               type="text"
-              autoComplete="username"
+              autoComplete="nickname"
               placeholder={t('Enter a username')}
               value={username}
               hint={t('1–20 letters, numbers, or underscores.')}
@@ -441,46 +455,27 @@ export function SignUpPage() {
             />
 
             {emailVerificationEnabled && (
-              <>
-                <div className="flex gap-2">
-                  <div className="flex h-10 flex-1 cursor-text items-center rounded-[10px] bg-[var(--gc-signin-field-fill)] px-4 text-[15px] leading-[22px] text-[var(--gc-signin-text-primary)] transition-[background-color,box-shadow] duration-75 focus-within:shadow-[var(--gc-signin-focus-shadow)] hover:not-focus-within:bg-[var(--gc-signin-field-hover)]">
-                    <input
-                      id={emailId}
-                      type="email"
-                      autoComplete="email"
-                      dir="ltr"
-                      aria-label={t('Email')}
-                      placeholder={t('Enter your email')}
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className="h-full min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 text-[15px] leading-[22px] text-[var(--gc-signin-text-primary)] outline-none placeholder:text-[var(--gc-signin-text-secondary)]"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isSendingCode || cooldownSeconds > 0}
-                    onClick={() => void handleSendVerificationCode()}
-                    className="inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--gc-signin-fill-secondary)] px-3.5 text-[13.5px] font-[435] text-[var(--gc-signin-text-primary)] transition-[background-color,opacity] duration-75 outline-none hover:enabled:bg-[var(--gc-signin-fill-secondary-hover)] disabled:opacity-50"
-                  >
-                    {cooldownSeconds > 0
-                      ? `${cooldownSeconds}s`
-                      : t('Send code')}
-                  </button>
-                </div>
-
-                <div className="flex h-10 w-full cursor-text items-center rounded-[10px] bg-[var(--gc-signin-field-fill)] px-4 text-[15px] leading-[22px] text-[var(--gc-signin-text-primary)] transition-[background-color,box-shadow] duration-75 focus-within:shadow-[var(--gc-signin-focus-shadow)] hover:not-focus-within:bg-[var(--gc-signin-field-hover)]">
-                  <input
+              <div className="flex gap-2">
+                <div className="min-w-0 flex-1">
+                  <SignUpFieldRow
                     id={codeId}
+                    label={t('Verification code')}
                     type="text"
                     autoComplete="one-time-code"
-                    aria-label={t('Verification code')}
                     placeholder={t('Enter 6-character code')}
                     value={verificationCode}
-                    onChange={(e) => setVerificationCode(e.target.value)}
-                    className="h-full min-w-0 flex-1 appearance-none border-0 bg-transparent p-0 text-[15px] leading-[22px] text-[var(--gc-signin-text-primary)] outline-none placeholder:text-[var(--gc-signin-text-secondary)]"
+                    onChange={setVerificationCode}
                   />
                 </div>
-              </>
+                <button
+                  type="button"
+                  disabled={isSendingCode || cooldownSeconds > 0}
+                  onClick={() => void handleSendVerificationCode()}
+                  className="inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-[var(--gc-signin-fill-secondary)] px-3.5 text-[13.5px] font-[435] text-[var(--gc-signin-text-primary)] transition-[background-color,opacity] duration-75 outline-none hover:enabled:bg-[var(--gc-signin-fill-secondary-hover)] disabled:opacity-50"
+                >
+                  {cooldownSeconds > 0 ? `${cooldownSeconds}s` : t('Send code')}
+                </button>
+              </div>
             )}
 
             <TurnstileWidget
@@ -510,7 +505,7 @@ export function SignUpPage() {
           {t('Already have an account?')}{' '}
           <Link
             to={signinHref}
-            state={carriedBack}
+            state={{email: email.trim()}}
             className="gc-ui-signin-link"
           >
             {t('Sign in')}

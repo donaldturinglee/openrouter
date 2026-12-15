@@ -1,6 +1,6 @@
 import {Markdown, useTheme} from '@gamecrafters/base-ui/react';
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
-import {useInRouterContext, useNavigate} from 'react-router';
+import {useInRouterContext} from 'react-router';
 
 import {
   ArrowRightIcon,
@@ -74,8 +74,6 @@ export function Home(props: {overrideContent?: string} = {}) {
   const {colorScheme} = useTheme();
   const resolvedTheme = colorScheme === 'dark' ? 'dark' : 'light';
   const inRouter = useInRouterContext();
-  // eslint-disable-next-line react-hooks/rules-of-hooks
-  const navigate = inRouter ? useNavigate() : undefined;
 
   const systemName = useSystemConfigStore((state) => state.systemName);
   const docsLink = useSystemConfigStore((state) => state.docsLink);
@@ -94,6 +92,7 @@ export function Home(props: {overrideContent?: string} = {}) {
   const [heroPrompt, setHeroPrompt] = useState<string>('');
 
   // Section 3: 3-Step Drop-In SDK Quickstart state
+  const codeExampleRef = useRef<HTMLDivElement>(null);
   const [codeLang, setCodeLang] = useState<CodeLang>('ts');
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
@@ -277,13 +276,7 @@ export function Home(props: {overrideContent?: string} = {}) {
 
   const handleHeroPromptSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const q = heroPrompt.trim() || t(HERO_PROMPT_SUGGESTIONS[0]!);
-    const targetUrl = `/playground?model=${encodeURIComponent(activeFeatured.id)}&q=${encodeURIComponent(q)}`;
-    if (navigate) {
-      void navigate(targetUrl);
-    } else if (typeof window !== 'undefined') {
-      window.location.assign(targetUrl);
-    }
+    codeExampleRef.current?.focus();
   };
 
   const handleCopySnippet = async () => {
@@ -356,7 +349,7 @@ export function Home(props: {overrideContent?: string} = {}) {
                   <div className="flex items-center justify-between gap-2 px-2 pb-2 text-[12px] text-ink-muted">
                     <span className="inline-flex items-center gap-1.5 font-mono">
                       <span className="inline-block size-2 rounded-full bg-gc-clay" />
-                      <span>{t('Routing to')}:</span>
+                      <span>{t('Model')}:</span>
                       <strong
                         data-testid="hero-routed-model"
                         className="font-semibold text-ink"
@@ -371,22 +364,22 @@ export function Home(props: {overrideContent?: string} = {}) {
 
                   <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2 sm:flex-row sm:items-center">
                     <label htmlFor="openrouter-hero-prompt" className="sr-only">
-                      {t('Start a message...')}
+                      {t('Enter a prompt for the code example')}
                     </label>
                     <input
                       id="openrouter-hero-prompt"
                       type="text"
                       value={heroPrompt}
                       onChange={(event) => setHeroPrompt(event.target.value)}
-                      placeholder={t('Start a message...')}
+                      placeholder={t('Enter a prompt for the code example')}
                       className="h-9 w-full flex-1 border-0 bg-transparent px-2.5 text-[14.5px] text-ink placeholder:text-ink-muted focus:outline-none"
                     />
                     <button
                       type="submit"
-                      aria-label={t('Open in Playground')}
+                      aria-controls="sdk-example"
                       className="gc-btn-primary min-h-[2.25rem] shrink-0 px-4 py-1.5 text-[13.5px]"
                     >
-                      <span>{t('Send')}</span>
+                      <span>{t('View code')}</span>
                       <ArrowRightIcon className="h-4 w-4" />
                     </button>
                   </div>
@@ -733,7 +726,14 @@ export function Home(props: {overrideContent?: string} = {}) {
             </div>
 
             {/* Deep Slate Drop-In SDK Switcher reacting to selected Featured Model & Hero Prompt */}
-            <div className="mt-6 overflow-hidden rounded-2xl border border-gc-stone-750 bg-gc-slate text-gc-ivory">
+            <div
+              id="sdk-example"
+              ref={codeExampleRef}
+              tabIndex={-1}
+              role="region"
+              aria-label={t('Code example')}
+              className="mt-6 scroll-mt-24 overflow-hidden rounded-2xl border border-gc-stone-750 bg-gc-slate text-gc-ivory"
+            >
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gc-stone-700/80 bg-gc-slate-900 px-4 py-3 sm:px-6">
                 <div className="flex flex-wrap items-center gap-2">
                   {(

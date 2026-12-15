@@ -4,7 +4,7 @@ import {z} from 'zod';
 export const registerUserRequestSchema = z.object({
   username: z.string(),
   password: z.string(),
-  email: z.string().optional(),
+  email: z.string(),
   verification_code: z.string().optional(),
   aff_code: z.string().optional(),
 });
@@ -13,7 +13,7 @@ export type RegisterUserRequestDto = z.infer<typeof registerUserRequestSchema>;
 
 /** Request body for `POST /api/user/login`. */
 export const loginUserRequestSchema = z.object({
-  username: z.string(),
+  email: z.string(),
   password: z.string().optional(),
   password_encrypted: z.string().optional(),
   encryption_key_id: z.string().optional(),
@@ -68,6 +68,7 @@ export type UpdateUserSettingRequestDto = z.infer<
 /** Request body for admin `POST /api/user/` (`CreateUser`). */
 export const adminCreateUserRequestSchema = z.object({
   username: z.string(),
+  email: z.string(),
   password: z.string(),
   display_name: z.string().optional(),
   role: z.number().int().optional(),

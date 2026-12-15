@@ -5,12 +5,9 @@ import {ShimmerText} from '@/components/feedback/ShimmerText';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 
-type LoadingVariant = 'overview' | 'studio' | 'catalog' | 'auth' | 'console';
+type LoadingVariant = 'overview' | 'catalog' | 'auth' | 'console';
 
 function resolveLoadingVariant(pathname: string): LoadingVariant {
-  if (pathname.startsWith('/playground')) {
-    return 'studio';
-  }
   if (pathname.startsWith('/pricing') || pathname.startsWith('/rankings')) {
     return 'catalog';
   }

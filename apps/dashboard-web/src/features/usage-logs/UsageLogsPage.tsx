@@ -617,9 +617,7 @@ export function UsageLogsPage() {
         pageSize={tableState.pageSize}
         isLoading={isLoading}
         emptyTitle={t('No usage logs found')}
-        emptyDescription={t(
-          'Relay requests and Playground chats will appear here automatically.',
-        )}
+        emptyDescription={t('API requests will appear here automatically.')}
         getRowKey={(row) => `${row.id}-${row.request_id}-${row.created_at}`}
         columns={columns}
         onPageChange={tableState.setPage}

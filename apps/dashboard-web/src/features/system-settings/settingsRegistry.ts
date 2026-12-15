@@ -3,7 +3,7 @@ import {useCallback, useEffect, useMemo, useState} from 'react';
 import {api} from '@/utilities/http';
 
 // ============================================================================
-// 1. Declarative 8-Category × 39-Section System Settings Registry (`ROADMAP.md:426-434`)
+// 1. Declarative System Settings Registry (`ROADMAP.md:426-434`)
 // ============================================================================
 
 export type SettingsFieldKind =
@@ -40,11 +40,11 @@ export const SETTINGS_CATEGORIES = [
 export type SettingsCategoryId = (typeof SETTINGS_CATEGORIES)[number]['id'];
 
 /**
- * Exact **39 sections across 8 categories** (`ROADMAP.md:426-434`):
+ * Settings grouped into 8 categories (`ROADMAP.md:426-434`):
  * - `site` (4): `system-info`, `notice`, `header-navigation`, `sidebar-modules`
  * - `auth` (5): `basic-auth`, `oauth`, `passkey`, `bot-protection`, `custom-oauth`
  * - `billing` (6): `quota`, `currency`, `model-pricing`, `group-pricing`, `payment`, `checkin`
- * - `models` (5): `global`, `gemini`, `claude`, `grok`, `model-deployment`
+ * - `models` (4): `global`, `gemini`, `claude`, `grok`
  * - `request-policies` (2): `routing`, `health`
  * - `security` (3): `rate-limit`, `ssrf`, `token-limits`
  * - `content` (7): `dashboard`, `announcements`, `api-info`, `faq`, `uptime-kuma`, `chat`, `drawing`
@@ -352,6 +352,13 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
         kind: 'json',
         defaultValue: '{}',
       },
+      {
+        optionKey: 'task_pricing_setting.vertex_resolution_4k_ratio',
+        label: 'Vertex 4K Video Ratios by Model',
+        kind: 'json',
+        defaultValue:
+          '{"veo-3.1":1.5,"veo-3.1-fast-generate":2.333333,"veo-3.1-generate":1.5}',
+      },
     ],
   },
   {
@@ -424,7 +431,7 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     ],
   },
 
-  // --- 4. `models` (5) ---
+  // --- 4. `models` (4) ---
   {
     category: 'models',
     section: 'global',
@@ -524,21 +531,6 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
         label: 'Violation Fee (USD)',
         kind: 'number',
         defaultValue: '0.05',
-      },
-    ],
-  },
-  {
-    category: 'models',
-    section: 'model-deployment',
-    title: 'io.net GPU Deployment Credentials',
-    description:
-      'Configure io.net container deployment region and task pricing ratios.',
-    fields: [
-      {
-        optionKey: 'task_pricing_setting.vertex_resolution_4k_ratio',
-        label: 'Vertex 4K Video Ratio',
-        kind: 'number',
-        defaultValue: '2',
       },
     ],
   },

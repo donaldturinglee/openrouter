@@ -31,9 +31,19 @@ describe('Home', () => {
     );
 
     // Type a custom prompt in the Hero composer and switch SDK tabs (Python / cURL)
-    fireEvent.change(screen.getByPlaceholderText(/Start a message|输入消息/i), {
-      target: {value: 'Benchmark multi-provider latency'},
-    });
+    fireEvent.change(
+      screen.getByRole('textbox', {name: /Enter a prompt|输入提示词/i}),
+      {
+        target: {value: 'Benchmark multi-provider latency'},
+      },
+    );
+    fireEvent.click(screen.getByRole('button', {name: /View code|查看代码/i}));
+    expect(
+      screen.getByRole('region', {name: /Code example|示例代码/i}),
+    ).toHaveFocus();
+    expect(screen.getByTestId('home-quickstart-code')).toHaveTextContent(
+      'Benchmark multi-provider latency',
+    );
     fireEvent.click(screen.getByRole('button', {name: 'Python'}));
     expect(screen.getByTestId('home-quickstart-code')).toHaveTextContent(
       'from openai import OpenAI',

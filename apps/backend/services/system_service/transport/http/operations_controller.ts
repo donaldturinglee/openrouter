@@ -18,13 +18,12 @@ import type {
   QuotaDataAnalyticsService,
 } from '../../service/analytics_and_perf_service.js';
 import {
-  type IoNetDeploymentService,
   type WorkerProxyService,
   checkLatestVersionUpdate,
   createHeaderNavModuleAuthMiddleware,
   createHeaderNavModulePublicOrUserAuthMiddleware,
   fetchUptimeKumaStatus,
-} from '../../service/ionet_and_peripheral_operations_service.js';
+} from '../../service/peripheral_operations_service.js';
 import type {SystemTaskScheduler} from '../../service/system_task_and_workers_service.js';
 import type {OptionCenter} from '../../service/option_service.js';
 import {
@@ -47,7 +46,7 @@ function parseBodyObj(req: Request): Record<string, unknown> {
 }
 
 /**
- * Registers system operations, analytics, performance, background task, and deployment `/api/*`
+ * Registers system operations, analytics, performance, and background task `/api/*`
  * console endpoints, strictly using only `GET`, `POST`, and `DELETE`.
  */
 export function createOperationsRouter(deps: {
@@ -60,7 +59,6 @@ export function createOperationsRouter(deps: {
   perfMonitor: SystemPerformanceMonitor;
   taskScheduler: SystemTaskScheduler;
   workerProxy: WorkerProxyService;
-  ionetService: IoNetDeploymentService;
   currentVersion: string;
   logDir: string;
   fetchFn?: typeof fetch;
@@ -396,7 +394,7 @@ export function createOperationsRouter(deps: {
   );
 
   // ==========================================================================
-  // 5. Uptime Kuma, Worker Proxy, `update-checker`, & 19 `io.net` `/api/deployments/*` Endpoints (`ROADMAP.md:424`)
+  // 5. Uptime Kuma, Worker Proxy, and `update-checker` (`ROADMAP.md:424`)
   // ==========================================================================
 
   router.get('/uptime/status', async (_req, res) => {
@@ -439,171 +437,6 @@ export function createOperationsRouter(deps: {
       ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
     });
     sendApiSuccess(res, info);
-  });
-
-  // --- All 19 `io.net` `/api/deployments/*` endpoints (`GET`, `POST`, `DELETE` only) ---
-  // 1. `GET /api/deployments`
-  router.get(['/deployments', '/deployments/'], adminAuth, (_req, res) => {
-    sendApiSuccess(res, deps.ionetService.listDeployments());
-  });
-  // 2. `POST /api/deployments`
-  router.post(
-    ['/deployments', '/deployments/'],
-    adminAuth,
-    async (req, res) => {
-      const b = parseBodyObj(req);
-      const created = await deps.ionetService.createDeployment({
-        name: String(b.name ?? ''),
-        model_name: String(b.model_name ?? ''),
-        ...(b.engine === 'vllm' || b.engine === 'sglang' || b.engine === 'tgi'
-          ? {engine: b.engine}
-          : {}),
-        ...(typeof b.hardware_id === 'string'
-          ? {hardware_id: b.hardware_id}
-          : {}),
-        ...(typeof b.gpu_count === 'number' ? {gpu_count: b.gpu_count} : {}),
-        ...(typeof b.replicas === 'number' ? {replicas: b.replicas} : {}),
-        ...(typeof b.location === 'string' ? {location: b.location} : {}),
-      });
-      sendApiSuccess(res, created);
-    },
-  );
-  // 3. `GET /api/deployments/settings`
-  router.get('/deployments/settings', rootAuth, (_req, res) => {
-    sendApiSuccess(res, deps.ionetService.getSettings());
-  });
-  // 4. `POST /api/deployments/settings`
-  router.post('/deployments/settings', rootAuth, async (req, res) => {
-    const b = parseBodyObj(req);
-    const updated = await deps.ionetService.updateSettings({
-      ...(typeof b.enabled === 'boolean' ? {enabled: b.enabled} : {}),
-      ...(typeof b.base_url === 'string' ? {base_url: b.base_url} : {}),
-      ...(typeof b.api_key === 'string' ? {api_key: b.api_key} : {}),
-      ...(typeof b.default_location === 'string'
-        ? {default_location: b.default_location}
-        : {}),
-    });
-    sendApiSuccess(res, updated);
-  });
-  // 5. `POST /api/deployments/test-connection`
-  router.post('/deployments/test-connection', rootAuth, (_req, res) => {
-    const s = deps.ionetService.getSettings();
-    sendApiSuccess(res, {
-      connected: s.api_key_configured,
-      base_url: s.base_url,
-    });
-  });
-  // 6. `GET /api/deployments/hardware`
-  router.get('/deployments/hardware', adminAuth, (_req, res) => {
-    sendApiSuccess(res, deps.ionetService.listHardwareCatalog());
-  });
-  // 7. `GET /api/deployments/locations`
-  router.get('/deployments/locations', adminAuth, (_req, res) => {
-    sendApiSuccess(res, deps.ionetService.listLocations());
-  });
-  // 8. `GET /api/deployments/containers`
-  router.get('/deployments/containers', adminAuth, (_req, res) => {
-    sendApiSuccess(res, deps.ionetService.listContainerTemplates());
-  });
-  // 9. `POST /api/deployments/price-estimate`
-  router.post('/deployments/price-estimate', adminAuth, (req, res) => {
-    const b = parseBodyObj(req);
-    sendApiSuccess(
-      res,
-      deps.ionetService.estimatePrice({
-        hardware_id: String(b.hardware_id ?? 'h100-80gb'),
-        ...(typeof b.gpu_count === 'number' ? {gpu_count: b.gpu_count} : {}),
-        ...(typeof b.replicas === 'number' ? {replicas: b.replicas} : {}),
-      }),
-    );
-  });
-  // 10. `GET /api/deployments/:id`
-  router.get('/deployments/:id', adminAuth, (req, res) => {
-    sendApiSuccess(
-      res,
-      deps.ionetService.getDeployment(String(req.params.id ?? '')),
-    );
-  });
-  // 11. `POST /api/deployments/:id` (update deployment — `POST` per Rule 6!)
-  router.post('/deployments/:id', adminAuth, async (req, res) => {
-    const b = parseBodyObj(req);
-    const updated = await deps.ionetService.updateDeployment(
-      String(req.params.id ?? ''),
-      {
-        ...(typeof b.name === 'string' ? {name: b.name} : {}),
-        ...(typeof b.replicas === 'number' ? {replicas: b.replicas} : {}),
-        ...(typeof b.gpu_count === 'number' ? {gpu_count: b.gpu_count} : {}),
-      },
-    );
-    sendApiSuccess(res, updated);
-  });
-  // 12. `DELETE /api/deployments/:id`
-  router.delete('/deployments/:id', adminAuth, async (req, res) => {
-    await deps.ionetService.deleteDeployment(String(req.params.id ?? ''));
-    sendApiSuccess(res, {deleted: true});
-  });
-  // 13. `POST /api/deployments/:id/start`
-  router.post('/deployments/:id/start', adminAuth, async (req, res) => {
-    const d = await deps.ionetService.setDeploymentStatus(
-      String(req.params.id ?? ''),
-      'running',
-    );
-    sendApiSuccess(res, d);
-  });
-  // 14. `POST /api/deployments/:id/stop`
-  router.post('/deployments/:id/stop', adminAuth, async (req, res) => {
-    const d = await deps.ionetService.setDeploymentStatus(
-      String(req.params.id ?? ''),
-      'stopped',
-    );
-    sendApiSuccess(res, d);
-  });
-  // 15. `POST /api/deployments/:id/restart`
-  router.post('/deployments/:id/restart', adminAuth, async (req, res) => {
-    const d = await deps.ionetService.setDeploymentStatus(
-      String(req.params.id ?? ''),
-      'running',
-    );
-    sendApiSuccess(res, {...d, restarted: true});
-  });
-  // 16. `GET /api/deployments/:id/logs`
-  router.get('/deployments/:id/logs', adminAuth, (req, res) => {
-    const d = deps.ionetService.getDeployment(String(req.params.id ?? ''));
-    sendApiSuccess(res, {
-      deployment_id: d.id,
-      lines: [
-        `[INFO] ${d.engine} engine ready serving model ${d.model_name}`,
-        `[INFO] Listening on ${d.endpoint_url}`,
-      ],
-    });
-  });
-  // 17. `GET /api/deployments/:id/containers`
-  router.get('/deployments/:id/containers', adminAuth, (req, res) => {
-    const d = deps.ionetService.getDeployment(String(req.params.id ?? ''));
-    const containers = Array.from({length: d.replicas}, (_, i) => ({
-      container_id: `${d.id}-replica-${i + 1}`,
-      status: d.status,
-      hardware_id: d.hardware_id,
-      location: d.location,
-    }));
-    sendApiSuccess(res, containers);
-  });
-  // 18. `GET /api/deployments/:id/metrics`
-  router.get('/deployments/:id/metrics', adminAuth, (req, res) => {
-    const d = deps.ionetService.getDeployment(String(req.params.id ?? ''));
-    sendApiSuccess(res, {
-      deployment_id: d.id,
-      gpu_utilization_pct: d.status === 'running' ? 68 : 0,
-      vram_used_pct: d.status === 'running' ? 74 : 0,
-      active_requests: d.status === 'running' ? 4 : 0,
-    });
-  });
-  // 19. `POST /api/deployments/:id/bind-channel`
-  router.post('/deployments/:id/bind-channel', adminAuth, async (req, res) => {
-    const out = await deps.ionetService.bindDeploymentToChannel(
-      String(req.params.id ?? ''),
-    );
-    sendApiSuccess(res, out);
   });
 
   return router;

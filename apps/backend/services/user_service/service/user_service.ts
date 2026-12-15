@@ -20,6 +20,7 @@ import {
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import {
   generateVerificationHexCode,
+  isValidAccountEmail,
   validateAccountEmailPolicy,
   type EmailService,
 } from '../../../framework/messaging/email_service.js';
@@ -52,7 +53,6 @@ import {
   findUserById,
   findUserByIdForUpdate,
   findUserByIdUnscoped,
-  findUserByLoginIdentifier,
   hardDeleteUserAndAuthArtifactsInTx,
   insertUser,
   isEmailAlreadyTaken,
@@ -200,11 +200,7 @@ export class UserService {
     acceptLanguageHeader: string,
   ): Promise<void> {
     const normalizedEmail = normalizeEmail(rawEmail);
-    if (
-      !normalizedEmail ||
-      normalizedEmail.length > 50 ||
-      !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(normalizedEmail)
-    ) {
+    if (!isValidAccountEmail(normalizedEmail)) {
       throw new ResponseError({message: createMessage('Invalid parameters')});
     }
 
@@ -321,24 +317,18 @@ export class UserService {
     const emailVerificationEnabled = this.optionCenter.getBool(
       'EmailVerificationEnabled',
     );
-    let verifiedEmail = '';
+    const email = validateAccountEmailPolicy(dto.email, this.optionCenter);
 
     if (emailVerificationEnabled) {
-      const rawEmail = dto.email ?? '';
       const rawCode = dto.verification_code?.trim() ?? '';
-      if (!rawEmail.trim() || !rawCode) {
+      if (!rawCode) {
         throw new ResponseError({
           message: createMessage(
             'Email verification is enabled, please enter email address and verification code',
           ),
         });
       }
-      verifiedEmail = validateAccountEmailPolicy(rawEmail, this.optionCenter);
-      const codeValid = await this.emailService.verifyCode(
-        'v',
-        verifiedEmail,
-        rawCode,
-      );
+      const codeValid = await this.emailService.verifyCode('v', email, rawCode);
       if (!codeValid) {
         throw new ResponseError({
           message: createMessage(
@@ -348,11 +338,7 @@ export class UserService {
       }
     }
 
-    const existingUser = await checkUserExistsOrDeleted(
-      this.db,
-      username,
-      verifiedEmail,
-    );
+    const existingUser = await checkUserExistsOrDeleted(this.db, username);
     if (existingUser) {
       throw new ResponseError({
         message: createMessage('Username already exists or has been deleted'),
@@ -385,19 +371,12 @@ export class UserService {
     let createdNewUserId = 0;
     let inviterUsername = '';
     await this.db.transaction(async (tx) => {
-      if (verifiedEmail) {
-        const available = await ensureEmailAvailableInTx(tx, verifiedEmail);
-        if (!available) {
-          throw new ResponseError({
-            message: createMessage('Email address is already in use'),
-          });
-        }
+      if (!(await ensureEmailAvailableInTx(tx, email))) {
+        throw new ResponseError({
+          message: createMessage('Email address is already in use'),
+        });
       }
-      const duplicateCheck = await checkUserExistsOrDeleted(
-        tx,
-        username,
-        verifiedEmail,
-      );
+      const duplicateCheck = await checkUserExistsOrDeleted(tx, username);
       if (duplicateCheck) {
         throw new ResponseError({
           message: createMessage('Username already exists or has been deleted'),
@@ -408,7 +387,7 @@ export class UserService {
         username,
         passwordHash,
         displayName: username,
-        email: verifiedEmail,
+        email,
         role: USER_ROLE.COMMON,
         status: USER_STATUS.ENABLED,
         quota: initialQuota,
@@ -478,8 +457,8 @@ export class UserService {
       });
     }
 
-    if (verifiedEmail) {
-      await this.emailService.deleteCode('v', verifiedEmail);
+    if (emailVerificationEnabled) {
+      await this.emailService.deleteCode('v', email);
     }
   }
 
@@ -505,10 +484,13 @@ export class UserService {
       });
     }
 
-    const identifier = params.dto.username.trim();
-    if (!identifier) {
+    const email = normalizeEmail(params.dto.email);
+    if (!isValidAccountEmail(email)) {
       throw new ResponseError({message: createMessage('Invalid parameters')});
     }
+    const invalidCredentials = createMessage(
+      'Email or password is incorrect, or user has been banned',
+    );
 
     let plaintextPassword: string;
     if (this.passwordCrypto.isEnabled()) {
@@ -521,11 +503,7 @@ export class UserService {
         plaintextPassword = this.passwordCrypto.decryptPassword(encrypted, kid);
       } catch (error) {
         if (error instanceof PasswordEncryptionError) {
-          throw new ResponseError({
-            message: createMessage(
-              'Username or password is incorrect, or user has been banned',
-            ),
-          });
+          throw new ResponseError({message: invalidCredentials});
         }
         throw error;
       }
@@ -536,14 +514,11 @@ export class UserService {
       }
     }
 
-    const user = await findUserByLoginIdentifier(this.db, identifier);
-    if (!user || user.password.trim() === '') {
-      throw new ResponseError({
-        message: createMessage(
-          'Username or password is incorrect, or user has been banned',
-        ),
-      });
+    const lookup = await findUniqueUserByEmail(this.db, email);
+    if (lookup.kind !== 'found' || lookup.user.password.trim() === '') {
+      throw new ResponseError({message: invalidCredentials});
     }
+    const {user} = lookup;
 
     const passwordMatches = await verifyAccountPassword(
       plaintextPassword,
@@ -563,11 +538,7 @@ export class UserService {
         ip: params.ip,
         userAgent: params.userAgent,
       });
-      throw new ResponseError({
-        message: createMessage(
-          'Username or password is incorrect, or user has been banned',
-        ),
-      });
+      throw new ResponseError({message: invalidCredentials});
     }
 
     if (this.mfaPasskeyService) {
@@ -1259,6 +1230,7 @@ export class UserService {
       });
     }
 
+    const email = validateAccountEmailPolicy(dto.email, this.optionCenter);
     const exists = await checkUserExistsOrDeleted(this.db, username);
     if (exists) {
       throw new ResponseError({
@@ -1267,13 +1239,21 @@ export class UserService {
     }
 
     const passwordHash = await this.hashPassword(dto.password);
-    await insertUser(this.db, {
-      username,
-      passwordHash,
-      displayName,
-      role: newRole,
-      group: dto.group?.trim() || 'default',
-      remark: dto.remark?.trim() ?? '',
+    await this.db.transaction(async (tx) => {
+      if (!(await ensureEmailAvailableInTx(tx, email))) {
+        throw new ResponseError({
+          message: createMessage('Email address is already in use'),
+        });
+      }
+      await insertUser(tx, {
+        username,
+        email,
+        passwordHash,
+        displayName,
+        role: newRole,
+        group: dto.group?.trim() || 'default',
+        remark: dto.remark?.trim() ?? '',
+      });
     });
   }
 

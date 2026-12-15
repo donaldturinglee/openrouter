@@ -16,6 +16,7 @@ import {
 import {useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
+import {isValidAccountEmail} from '@/features/auth/accountEmail';
 import {
   PermissionMatrix,
   type AuthzCatalogResourceDto,
@@ -96,6 +97,7 @@ export function UsersPage() {
   const [mutateMode, setMutateMode] = useState<'create' | 'edit' | null>(null);
   const [editingUser, setEditingUser] = useState<AdminUserItem | null>(null);
   const [formUsername, setFormUsername] = useState('');
+  const [formEmail, setFormEmail] = useState('');
   const [formDisplayName, setFormDisplayName] = useState('');
   const [formPassword, setFormPassword] = useState('');
   const [formGroup, setFormGroup] = useState('default');
@@ -204,6 +206,7 @@ export function UsersPage() {
     setMutateMode('create');
     setEditingUser(null);
     setFormUsername('');
+    setFormEmail('');
     setFormDisplayName('');
     setFormPassword('');
     setFormGroup('default');
@@ -235,6 +238,10 @@ export function UsersPage() {
       toast.error(t('Username must be 1 to 20 characters'));
       return;
     }
+    if (mutateMode === 'create' && !isValidAccountEmail(formEmail)) {
+      toast.error(t('Please enter a valid email address'));
+      return;
+    }
     if (mutateMode === 'create' || formPassword !== '') {
       if (!evaluatePasswordStrength(formPassword).meetsLengthPolicy) {
         toast.error(t('Password must contain between 8 and 128 characters.'));
@@ -249,6 +256,7 @@ export function UsersPage() {
           '/api/user/',
           {
             username: trimmedName,
+            email: formEmail.trim(),
             password: formPassword,
             display_name: formDisplayName.trim() || trimmedName,
             role: formRole,
@@ -629,6 +637,21 @@ export function UsersPage() {
                   block
                 />
               </FormControl>
+
+              {mutateMode === 'create' && (
+                <FormControl id="admin-user-email" required>
+                  <FormControl.Label>{t('Email')}</FormControl.Label>
+                  <TextInput
+                    id="admin-user-email"
+                    type="email"
+                    autoComplete="off"
+                    required
+                    value={formEmail}
+                    onChange={(e) => setFormEmail(e.target.value)}
+                    block
+                  />
+                </FormControl>
+              )}
 
               <FormControl id="admin-user-display-name">
                 <FormControl.Label>{t('Display name')}</FormControl.Label>

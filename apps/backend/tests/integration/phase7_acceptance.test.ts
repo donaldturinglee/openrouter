@@ -167,12 +167,13 @@ describe('Phase 7 integration: compliance gate, 4 subscription preferences, 5 pa
       // 1. Initialize root account & login (browser session)
       await createRootAccount(db, {
         username: 'rootp7',
+        email: 'rootp7@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const rootLogin = await request(app).post('/api/user/login').send({
-        username: 'rootp7',
+        email: 'rootp7@openrouter.test',
         password: 'RootPassword123!',
       });
       expect(rootLogin.status).toBe(200);
@@ -322,13 +323,14 @@ describe('Phase 7 integration: compliance gate, 4 subscription preferences, 5 pa
       // `rootp7` gets `aff_quota = 600,000`, `aff_count = 1`, and transfers `500,000` (>= QuotaPerUnit) to wallet!
       const regAlice = await request(app).post('/api/user/register').send({
         username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
         aff_code: rootAffCode,
       });
       expect(regAlice.status).toBe(200);
 
       const aliceLogin = await request(app).post('/api/user/login').send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
       });
       expect(aliceLogin.status).toBe(200);
@@ -448,7 +450,7 @@ describe('Phase 7 integration: compliance gate, 4 subscription preferences, 5 pa
 
       // Re-login `alice` because group upgrade bumped `auth_version`!
       const aliceRelogin = await request(app).post('/api/user/login').send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
       });
       const aliceBearer2 = `Bearer ${aliceRelogin.body.data.access_token as string}`;
@@ -554,14 +556,14 @@ describe('Phase 7 integration: compliance gate, 4 subscription preferences, 5 pa
 
       // Re-authenticate `rootp7` and `alice` after advancing clock by 8 days (> 15m JWT TTL)
       const rootLoginAfter8d = await request(app).post('/api/user/login').send({
-        username: 'rootp7',
+        email: 'rootp7@openrouter.test',
         password: 'RootPassword123!',
       });
       expect(rootLoginAfter8d.status).toBe(200);
       rootBearer = `Bearer ${rootLoginAfter8d.body.data.access_token as string}`;
 
       const aliceLogin3 = await request(app).post('/api/user/login').send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
       });
       const aliceBearer3 = `Bearer ${aliceLogin3.body.data.access_token as string}`;
@@ -836,14 +838,19 @@ describe('Phase 7 integration: compliance gate, 4 subscription preferences, 5 pa
       const racerBearers: string[] = [rootBearer];
       for (let i = 0; i < 4; i += 1) {
         const uname = `racer_${i}`;
-        await request(app).post('/api/user/register').send({
-          username: uname,
-          password: 'RacerPassword123!',
-        });
-        const login = await request(app).post('/api/user/login').send({
-          username: uname,
-          password: 'RacerPassword123!',
-        });
+        await request(app)
+          .post('/api/user/register')
+          .send({
+            username: uname,
+            email: `${uname}@openrouter.test`,
+            password: 'RacerPassword123!',
+          });
+        const login = await request(app)
+          .post('/api/user/login')
+          .send({
+            email: `${uname}@openrouter.test`,
+            password: 'RacerPassword123!',
+          });
         racerBearers.push(`Bearer ${login.body.data.access_token as string}`);
       }
 

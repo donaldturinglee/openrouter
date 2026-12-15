@@ -36,26 +36,10 @@ export function AuthShell(props: {
     (state) => state.privacyPolicyEnabled,
   );
 
-  const defaultSubtitle =
-    language === 'zh-CN' ? (
-      <>
-        <span className="sm:whitespace-nowrap">
-          一个 {systemName} 账户，畅享控制台、
-        </span>
-        <span className="sm:block">
-          AI&nbsp;演练场与统一&nbsp;API&nbsp;网关
-        </span>
-      </>
-    ) : (
-      <>
-        <span className="sm:whitespace-nowrap">
-          One {systemName} account for the console,
-        </span>{' '}
-        <span className="sm:block">
-          AI&nbsp;Playground and the API&nbsp;Gateway
-        </span>
-      </>
-    );
+  const defaultSubtitle = t(
+    'One {{systemName}} account for the console and API gateway',
+    {systemName},
+  );
 
   return (
     <div
@@ -81,7 +65,7 @@ export function AuthShell(props: {
             {props.title}
           </h1>
 
-          <p className="m-0 mt-4 w-full text-center font-serif text-base leading-[1.35] font-normal text-[var(--gc-signin-text-primary)] md:text-lg">
+          <p className="m-0 mt-4 w-full text-center font-serif text-base leading-[1.35] font-normal text-balance text-[var(--gc-signin-text-primary)] md:text-lg">
             {props.subtitle ?? defaultSubtitle}
           </p>
 

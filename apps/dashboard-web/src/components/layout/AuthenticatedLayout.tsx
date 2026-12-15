@@ -62,12 +62,6 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         icon: GaugeRegular,
       },
       {
-        key: 'playground',
-        labelKey: 'Playground',
-        to: '/playground',
-        icon: CodeRegular,
-      },
-      {
         key: 'pricing',
         labelKey: 'Model Square',
         to: '/pricing',
@@ -164,12 +158,6 @@ const SIDEBAR_GROUPS: ReadonlyArray<{
         labelKey: 'Request Processing',
         to: '/request-processing',
         icon: CodeRegular,
-      },
-      {
-        key: 'deployments',
-        labelKey: 'Model Deployments',
-        to: '/models/deployments',
-        icon: AppsRegular,
       },
       {
         key: 'system-info',
@@ -381,12 +369,6 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
               </div>
               <Link to="/" className="gc-nav-pill hidden sm:inline-flex">
                 {t('Home')}
-              </Link>
-              <Link
-                to="/playground"
-                className="gc-nav-pill hidden md:inline-flex"
-              >
-                {t('Playground')}
               </Link>
             </div>
 

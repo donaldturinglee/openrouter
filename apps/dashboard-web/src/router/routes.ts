@@ -90,12 +90,6 @@ const LazySystemInfo = lazy(async () => {
   return {default: SystemInfoPage};
 });
 
-const LazyIoNetDeployments = lazy(async () => {
-  const {IoNetDeploymentsPage} =
-    await import('@/features/operations/ClusterAndPeripheralPages');
-  return {default: IoNetDeploymentsPage};
-});
-
 const LazyAbout = lazy(async () => {
   const {AboutPage} =
     await import('@/features/operations/ClusterAndPeripheralPages');
@@ -166,11 +160,6 @@ const LazyModelsMetadata = lazy(async () => {
 const LazyVendors = lazy(async () => {
   const {VendorsPage} = await import('@/features/models/VendorsPage');
   return {default: VendorsPage};
-});
-
-const LazyPlayground = lazy(async () => {
-  const {PlaygroundPage} = await import('@/features/playground/PlaygroundPage');
-  return {default: PlaygroundPage};
 });
 
 const LazyUsageLogs = lazy(async () => {
@@ -445,12 +434,6 @@ export const ROUTES = [
     layout: 'authenticated',
   },
   {
-    key: 'playground',
-    path: '/playground',
-    component: LazyPlayground,
-    layout: 'authenticated',
-  },
-  {
     key: 'usage-logs-common',
     path: '/usage-logs/common',
     component: LazyUsageLogs,
@@ -516,13 +499,6 @@ export const ROUTES = [
     key: 'models-vendors',
     path: '/models/vendors',
     component: LazyVendors,
-    layout: 'authenticated',
-    minRole: 10,
-  },
-  {
-    key: 'models-deployments',
-    path: '/models/deployments',
-    component: LazyIoNetDeployments,
     layout: 'authenticated',
     minRole: 10,
   },

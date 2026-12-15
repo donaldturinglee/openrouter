@@ -352,12 +352,13 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       // 1. Setup root account & configure ServerAddress + OAuth providers
       await createRootAccount(db, {
         username: 'rootp8',
+        email: 'rootp8@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const rootLogin1 = await request(app).post('/api/user/login').send({
-        username: 'rootp8',
+        email: 'rootp8@openrouter.test',
         password: 'RootPassword123!',
       });
       expect(rootLogin1.status).toBe(200);
@@ -429,14 +430,15 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       // 3. TOTP 2FA ceremony (`auth_flows` never stores plaintext secret!) + `X-Security-Proof` regression matrix!
       await request(app).post('/api/user/register').send({
         username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
       });
       const aliceLoginA = await request(app).post('/api/user/login').send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
       });
       const aliceLoginB = await request(app).post('/api/user/login').send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
       });
       let aliceBearerA = `Bearer ${aliceLoginA.body.data.access_token as string}`;
@@ -702,10 +704,10 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
         .expect(200);
 
       // 5. Authenticated Email Binding & Change (`ROADMAP.md:342`):
-      // - First bind `alice@old.test` (MFA active -> single code on new email)
+      // - Change the registration email (MFA active -> single code on new email)
       // - On a non-MFA user (`bob`) who already has an email, changing email under password step-up requires BOTH old & new email codes!
       const aliceRelogin = await request(app).post('/api/user/login').send({
-        username: 'alice',
+        email: 'alice@openrouter.test',
         password: 'AlicePassword123!',
       });
       expect(aliceRelogin.body.data.mfa_required).toBe(true);
@@ -787,13 +789,14 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
         .set('Authorization', rootBearer)
         .send({
           username: 'opsadmin',
+          email: 'opsadmin@openrouter.test',
           password: 'AdminPassword123!',
           role: USER_ROLE.ADMIN,
         })
         .expect(200);
 
       const adminLogin = await request(app).post('/api/user/login').send({
-        username: 'opsadmin',
+        email: 'opsadmin@openrouter.test',
         password: 'AdminPassword123!',
       });
       const adminBearer = `Bearer ${adminLogin.body.data.access_token as string}`;
@@ -932,7 +935,7 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       // (6h) Audit log visibility isolation (`ROADMAP.md:359, 367`):
       // Non-root admin WITH `audit:read` CANNOT see ANY root events (`actor_role >= 100` or targeting root)!
       const adminRelogin = await request(app).post('/api/user/login').send({
-        username: 'opsadmin',
+        email: 'opsadmin@openrouter.test',
         password: 'AdminNewPassword456!',
       });
       const adminBearer2 = `Bearer ${adminRelogin.body.data.access_token as string}`;
@@ -1006,13 +1009,13 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       // Branch B: user without MFA (`nomfa_gh_user`) with `github_id = 'legacy_nomfa_octocat'` & matching verified email `'nomfa@github.test'`
       await request(app).post('/api/user/register').send({
         username: 'nomfa_gh',
+        email: 'nomfa@github.test',
         password: 'NoMfaPassword123!',
       });
       await db
         .update(users)
         .set({
           githubId: 'legacy_nomfa_octocat',
-          email: 'nomfa@github.test',
         })
         .where(eq(users.username, 'nomfa_gh'));
       const ghStateNoMfa = await request(app)
@@ -1089,7 +1092,7 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       rootBearer = `Bearer ${
         (
           await request(app).post('/api/user/login').send({
-            username: 'rootp8',
+            email: 'rootp8@openrouter.test',
             password: 'RootPassword123!',
           })
         ).body.data.access_token as string

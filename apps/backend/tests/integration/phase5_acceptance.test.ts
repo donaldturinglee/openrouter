@@ -829,12 +829,13 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
       // --- 2. Setup Root Admin & Create Relay API Token ---
       await createRootAccount(db, {
         username: 'rootp5',
+        email: 'rootp5@openrouter.test',
         password: 'RootPassword123!',
         argon2Overrides: FAST_ARGON2,
       });
 
       const loginRes = await request(app).post('/api/user/login').send({
-        username: 'rootp5',
+        email: 'rootp5@openrouter.test',
         password: 'RootPassword123!',
       });
       expect(loginRes.status).toBe(200);

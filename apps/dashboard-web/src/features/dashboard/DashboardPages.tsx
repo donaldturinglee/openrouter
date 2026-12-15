@@ -227,20 +227,12 @@ export function DashboardOverviewPage() {
             {t('Dashboard')}
           </h1>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Link
-            to="/keys"
-            className="gc-btn-secondary min-h-[2.125rem] px-3.5 py-1.5 text-[13px]"
-          >
-            {t('API Keys')}
-          </Link>
-          <Link
-            to="/playground"
-            className="gc-btn-primary min-h-[2.125rem] px-3.5 py-1.5 text-[13px]"
-          >
-            {t('Playground')}
-          </Link>
-        </div>
+        <Link
+          to="/keys"
+          className="gc-btn-primary min-h-[2.125rem] px-3.5 py-1.5 text-[13px]"
+        >
+          {t('API Keys')}
+        </Link>
       </div>
 
       <DashboardSubNav />
