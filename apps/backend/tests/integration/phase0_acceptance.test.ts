@@ -28,8 +28,8 @@ import {
   SENSITIVE_OPTION_SUFFIXES,
 } from '../../services/system_service/service/option_service.js';
 import {
-  INITIAL_ROOT_USER_QUOTA,
   insertUser,
+  selectUsers,
 } from '../../services/user_service/repository/user_repository.js';
 import {users} from '../../services/user_service/domain/user.js';
 
@@ -84,15 +84,15 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     const badPg = new PGlite();
     const badDb = drizzle({client: badPg}) as unknown as DatabaseClient;
     await badDb.execute(
-      sql`CREATE TABLE users (id SERIAL PRIMARY KEY, quota INTEGER NOT NULL DEFAULT 0)`,
+      sql`CREATE TABLE users (id SERIAL PRIMARY KEY, used_quota INTEGER NOT NULL DEFAULT 0)`,
     );
     await expect(ensureUserQuotaColumnsBigInt(badDb)).rejects.toThrow(
-      /users\.quota uses integer; 32-bit is not supported/,
+      /users\.used_quota uses integer; 32-bit is not supported/,
     );
     await badPg.close();
   });
 
-  it('creates root administrator via create-root CLI command (100_000_000 quota), rejects invalid/duplicate input, and exposes no /api/setup endpoint', async () => {
+  it('creates root administrator via create-root CLI command, rejects invalid/duplicate input, and exposes no /api/setup endpoint', async () => {
     const config = loadAppConfig({
       SESSION_SECRET: 'test-phase0-session-secret',
       VERSION: '0.1.0-test',
@@ -152,7 +152,7 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
       }),
     ).rejects.toThrow(/invalid email address/i);
 
-    // 3. Interactive create-root creates ROOT user with 100_000_000 quota
+    // 3. Interactive create-root creates ROOT user
     const out: string[] = [];
     const err: string[] = [];
     const createCode = await runCreateRootCommand({
@@ -171,13 +171,12 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
       'Added rootadmin (root@example.com) as root.',
     );
 
-    const createdUsers = await db.select().from(users);
+    const createdUsers = await selectUsers(db);
     expect(createdUsers).toHaveLength(1);
     expect(createdUsers[0]?.username).toBe('rootadmin');
     expect(createdUsers[0]?.email).toBe('root@example.com');
     expect(createdUsers[0]?.role).toBe(USER_ROLE.ROOT);
-    expect(createdUsers[0]?.quota).toBe(INITIAL_ROOT_USER_QUOTA);
-    expect(createdUsers[0]?.quota).toBe(100_000_000);
+    expect(createdUsers[0]).not.toHaveProperty('quota');
 
     // 4. Duplicate username or email is rejected cleanly
     await expect(
@@ -206,10 +205,9 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
       silentAccessLogs: true,
     });
 
-    const [rootUser] = await db
-      .select()
-      .from(users)
-      .where(eq(users.username, 'rootadmin'));
+    const [rootUser] = await selectUsers(db).where(
+      eq(users.username, 'rootadmin'),
+    );
     const adminUser = await insertUser(db, {
       username: 'phase0admin',
       passwordHash: rootUser.password,
@@ -295,8 +293,8 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     await reloadedCenter.loadFromDatabase(db);
     expect(reloadedCenter.get('About')).toBe('');
 
-    // Ensure root creation helper also works with custom quota in isolated transaction
-    const extraCheckUsers = await db.select().from(users);
+    // Ensure root creation helper also works in isolated transaction
+    const extraCheckUsers = await selectUsers(db);
     expect(extraCheckUsers.length).toBeGreaterThanOrEqual(1);
   });
 
@@ -425,10 +423,9 @@ describe('Phase 0 end-to-end backend acceptance criteria', () => {
     expect(pngRes.headers['content-encoding']).toBeUndefined();
 
     // 5. Admin GET /api/status/test returns active_connections and throttles DB ping to 10s
-    const [existingAdmin] = await db
-      .select()
-      .from(users)
-      .where(eq(users.username, 'phase0admin'));
+    const [existingAdmin] = await selectUsers(db).where(
+      eq(users.username, 'phase0admin'),
+    );
     const adminSession = await authSession.createLoginSession({
       user: existingAdmin,
       loginMethod: 'password',

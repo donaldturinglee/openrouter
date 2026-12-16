@@ -259,23 +259,11 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
       expect(loginRes.status).toBe(200);
       const rootJwt = loginRes.body.data.access_token as string;
 
-      await request(nodeA.app)
-        .post('/api/user/setting')
-        .set('Authorization', `Bearer ${rootJwt}`)
-        .send({
-          notify_type: 'email',
-          quota_warning_threshold: 500_000,
-          accept_unset_model_ratio_model: true,
-        })
-        .expect(200);
-
       const createKeyRes = await request(nodeA.app)
         .post('/api/token/')
         .set('Authorization', `Bearer ${rootJwt}`)
         .send({
           name: 'phase6-key',
-          unlimited_quota: true,
-          remain_quota: 0,
         });
       expect(createKeyRes.status).toBe(200);
       const tokenListRes = await request(nodeA.app)
@@ -329,10 +317,18 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
       expect(missingModelImg.status).toBe(400);
       expect(missingModelImg.body.error.message).toMatch(/model is required/i);
 
-      // 4. Image Generations: ParamOverride raises `n` from 1 -> 3 (`OutboundImageCount` top-up),
+      // 4. Image Generations: ParamOverride raises `n` from 1 -> 3 (outbound image count),
       //    and array response with 2 non-empty URLs + 2 empty objects settles on 2 (never `data.length = 4`!)
       //    (`dall-e-3` price = $0.04 = 20,000 quota per image -> 2 images = 40,000 quota)
-      const userBeforeImg = await nodeA.quotaStore.getUserQuota(1, true);
+      const readUsage = async () =>
+        Number(
+          (
+            await pglite.query<{used_quota: number}>(
+              'SELECT used_quota FROM users WHERE id=1',
+            )
+          ).rows[0]!.used_quota,
+        );
+      const userBeforeImg = await readUsage();
       upstreamFetchHandler = async (_url, init) => {
         const sent = JSON.parse(String(init?.body ?? '{}')) as {n?: number};
         expect(sent.n).toBe(3);
@@ -355,8 +351,8 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
         .set('Authorization', `Bearer ${apiKey}`)
         .send({model: 'dall-e-3', prompt: 'two lighthouses', n: 1});
       expect(imgGenRes.status).toBe(200);
-      const userAfterImg = await nodeA.quotaStore.getUserQuota(1, true);
-      expect(userBeforeImg - userAfterImg).toBe(40_000); // 2 * $0.04 * 500,000!
+      const userAfterImg = await readUsage();
+      expect(userAfterImg - userBeforeImg).toBe(40_000); // 2 * $0.04 * 500,000!
 
       // 5. Image Generations with `stream: true` over JSON upstream -> re-emits SSE dropping entries without payload
       const imgSseReemit = await request(nodeA.app)
@@ -372,8 +368,8 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
         .filter((l) => l.startsWith('data: ') && !l.includes('[DONE]'));
       expect(emittedDataLines).toHaveLength(2); // Empty `{}` & prompt-only entries dropped!
 
-      // 6. Real SSE Image stream producing 4 images when 3 were reserved -> charges all 4 (80,000 quota)!
-      const userBeforeExtraSse = await nodeA.quotaStore.getUserQuota(1, true);
+      // 6. Real SSE Image stream producing 4 images when 3 were requested -> charges all 4 (80,000 quota)!
+      const userBeforeExtraSse = await readUsage();
       upstreamFetchHandler = async () =>
         makeSseStreamResponse([
           `data: ${JSON.stringify({type: 'image_generation.partial_image', partial_image_index: 0, b64_json: 'PARTIAL'})}\n\n`,
@@ -389,8 +385,8 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
         .set('Authorization', `Bearer ${apiKey}`)
         .send({model: 'dall-e-3', prompt: '4 streamed images', stream: true});
       expect(realImgSse.status).toBe(200);
-      const userAfterExtraSse = await nodeA.quotaStore.getUserQuota(1, true);
-      expect(userBeforeExtraSse - userAfterExtraSse).toBe(80_000); // 4 * 20,000!
+      const userAfterExtraSse = await readUsage();
+      expect(userAfterExtraSse - userBeforeExtraSse).toBe(80_000); // 4 * 20,000!
 
       // 7. `POST /v1/images/edits` with `multipart/form-data`
       upstreamFetchHandler = async (_url, init) => {
@@ -423,31 +419,29 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
         .send({input: 'Hello world', voice: 'alloy'});
       expect(speechNoModel.status).toBe(400);
 
-      // Valid `tts-1` speech (10 Unicode chars * ModelRatio 7.5 = 75 quota; `AudioCompletionRatio['tts-1'] === 0`)
       const wavOut = buildWavBytes(6, 8000);
       upstreamFetchHandler = async () =>
         new Response(wavOut, {
           status: 200,
           headers: {'Content-Type': 'audio/wav'},
         });
-      const beforeTts = await nodeA.quotaStore.getUserQuota(1, true);
+      const beforeTts = await readUsage();
       const speechRes = await request(nodeA.app)
         .post('/v1/audio/speech')
         .set('Authorization', `Bearer ${apiKey}`)
         .send({model: 'tts-1', input: '你好世界Hello!', voice: 'alloy'});
       expect(speechRes.status).toBe(200);
       expect(speechRes.headers['content-type']).toContain('audio/wav');
-      const afterTts = await nodeA.quotaStore.getUserQuota(1, true);
-      expect(beforeTts - afterTts).toBe(75); // 10 Unicode codepoints * 7.5!
+      const afterTts = await readUsage();
+      expect(afterTts - beforeTts).toBe(75); // 10 Unicode codepoints * 7.5!
 
-      // `whisper-1` transcription: 60s WAV -> 1,000 tokens * ModelRatio 15 = 15,000 quota
       upstreamFetchHandler = async () =>
         new Response(JSON.stringify({text: 'transcribed hello'}), {
           status: 200,
           headers: {'Content-Type': 'application/json'},
         });
       const wav60 = buildWavBytes(60, 8000);
-      const beforeWhisper = await nodeA.quotaStore.getUserQuota(1, true);
+      const beforeWhisper = await readUsage();
       const sttRes = await request(nodeA.app)
         .post('/v1/audio/transcriptions')
         .set('Authorization', `Bearer ${apiKey}`)
@@ -458,8 +452,8 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
         });
       expect(sttRes.status).toBe(200);
       expect(sttRes.body.text).toBe('transcribed hello');
-      const afterWhisper = await nodeA.quotaStore.getUserQuota(1, true);
-      expect(beforeWhisper - afterWhisper).toBe(15_000);
+      const afterWhisper = await readUsage();
+      expect(afterWhisper - beforeWhisper).toBe(15_000);
 
       // `.webm` transcription rejected with 400
       const webmRes = await request(nodeA.app)
@@ -474,7 +468,7 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
 
       // 9. Realtime WebSocket (`GET /v1/realtime?model=gpt-4o-realtime-preview`) on Node B across 2 turns
       //    Authenticating via `Sec-WebSocket-Protocol: realtime, openai-insecure-api-key.<key>`
-      const beforeRealtime = await nodeB.quotaStore.getUserQuota(1, true);
+      const beforeRealtime = await readUsage();
       const rtWs = new WebSocket(
         `ws://127.0.0.1:${portB}/v1/realtime?model=gpt-4o-realtime-preview`,
         ['realtime', `openai-insecure-api-key.${apiKey}`],
@@ -516,10 +510,8 @@ describe('Phase 6 end-to-end multimodal (image/audio), Realtime & Responses WebS
       });
       // Allow async close settlement queue to flush
       await new Promise<void>((resolve) => setTimeout(resolve, 60));
-      const afterRealtime = await nodeB.quotaStore.getUserQuota(1, true);
-      // Each turn: inText=20, inAudio=100 (audioRatio=8 -> 800), outText=10 (locked compRatio=4 -> 40), outAudio=50 (audioRatio=8 * audioCompRatio=1 -> 400)
-      // Per turn weighted tokens = 20 + 800 + 40 + 400 = 1260; 2 turns = 2520 * ModelRatio(2.5) = 6,300 quota (charged once across PreWss + PostWss)!
-      expect(beforeRealtime - afterRealtime).toBe(6_300);
+      const afterRealtime = await readUsage();
+      expect(afterRealtime - beforeRealtime).toBe(6_300);
 
       // 10. Responses WebSocket (`GET /v1/responses`) on Node B:
       //     multi-turn, 409 overlap rejection, and <1s cluster-wide eviction when Node A disables the channel!

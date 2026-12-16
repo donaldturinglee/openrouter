@@ -19,24 +19,14 @@ import {
   CHANNEL_STATUS_ENABLED,
   CHANNEL_STATUS_MANUALLY_DISABLED,
   channels,
-  normalizeChannelInfo,
   parseChannelModels,
   type ChannelRow,
   type NewChannelRow,
 } from '../domain/channel.js';
 
-/** Redacts secret fields (`key` and volatile disabled maps) for console list/get/search responses. */
+/** Redacts the upstream credential in console list/get/search responses. */
 export function sanitizeChannelForResponse(row: ChannelRow): ChannelRow {
-  const info = normalizeChannelInfo(row.channelInfo);
-  if (info.is_multi_key) {
-    info.multi_key_disabled_reason = null;
-    info.multi_key_disabled_time = null;
-  }
-  return {
-    ...row,
-    key: '',
-    channelInfo: info,
-  };
+  return {...row, key: ''};
 }
 
 /** Parses console `status` filter (`'enabled'|'1'` -> `1`, `'disabled'|'0'` -> `0`, else `-1`). */
@@ -109,11 +99,7 @@ function buildChannelSortOrder(params: {
 export async function findAllChannels(
   db: QueryExecutor,
 ): Promise<ChannelRow[]> {
-  const rows = await db.select().from(channels).orderBy(asc(channels.id));
-  return rows.map((r) => ({
-    ...r,
-    channelInfo: normalizeChannelInfo(r.channelInfo),
-  }));
+  return db.select().from(channels).orderBy(asc(channels.id));
 }
 
 /** Finds a channel by `id`, optionally redacting `key` for console responses. */
@@ -130,11 +116,7 @@ export async function findChannelById(
   if (!rows[0]) {
     return undefined;
   }
-  const normalized: ChannelRow = {
-    ...rows[0],
-    channelInfo: normalizeChannelInfo(rows[0].channelInfo),
-  };
-  return includeKey ? normalized : sanitizeChannelForResponse(normalized);
+  return includeKey ? rows[0] : sanitizeChannelForResponse(rows[0]);
 }
 
 /** Finds multiple channels by `ids`, optionally redacting `key`. */
@@ -150,13 +132,7 @@ export async function findChannelsByIds(
     .select()
     .from(channels)
     .where(inArray(channels.id, [...ids]));
-  return rows.map((row) => {
-    const normalized: ChannelRow = {
-      ...row,
-      channelInfo: normalizeChannelInfo(row.channelInfo),
-    };
-    return includeKey ? normalized : sanitizeChannelForResponse(normalized);
-  });
+  return includeKey ? rows : rows.map(sanitizeChannelForResponse);
 }
 
 /** Paginated channel listing (`GET /api/channel/`), supporting `tag_mode`, sorting, and `type_counts`. */
@@ -369,28 +345,7 @@ export async function insertChannel(
   values: NewChannelRow,
 ): Promise<ChannelRow> {
   const inserted = await db.insert(channels).values(values).returning();
-  return {
-    ...inserted[0],
-    channelInfo: normalizeChannelInfo(inserted[0].channelInfo),
-  };
-}
-
-/** Inserts multiple channel rows inside a transaction and returns the persisted records. */
-export async function insertChannelsBatch(
-  db: QueryExecutor,
-  valuesList: readonly NewChannelRow[],
-): Promise<ChannelRow[]> {
-  if (valuesList.length === 0) {
-    return [];
-  }
-  const inserted = await db
-    .insert(channels)
-    .values([...valuesList])
-    .returning();
-  return inserted.map((r) => ({
-    ...r,
-    channelInfo: normalizeChannelInfo(r.channelInfo),
-  }));
+  return inserted[0]!;
 }
 
 /** Updates a channel row by `id` (explicitly omitting `key` unless `patch.key` is provided) and returns it. */
@@ -404,13 +359,7 @@ export async function updateChannelById(
     .set(patch)
     .where(eq(channels.id, id))
     .returning();
-  if (!updated[0]) {
-    return undefined;
-  }
-  return {
-    ...updated[0],
-    channelInfo: normalizeChannelInfo(updated[0].channelInfo),
-  };
+  return updated[0];
 }
 
 /** Deletes a single channel row by `id`. */
@@ -490,13 +439,7 @@ export async function findChannelsByTag(
     .from(channels)
     .where(eq(channels.tag, tag))
     .orderBy(asc(channels.id));
-  return rows.map((r) => {
-    const normalized: ChannelRow = {
-      ...r,
-      channelInfo: normalizeChannelInfo(r.channelInfo),
-    };
-    return includeKey ? normalized : sanitizeChannelForResponse(normalized);
-  });
+  return includeKey ? rows : rows.map(sanitizeChannelForResponse);
 }
 
 /** Updates `status` across a batch of `channelIds`. */
@@ -530,15 +473,13 @@ export async function batchSetChannelsTag(
     .set({tag})
     .where(inArray(channels.id, [...channelIds]))
     .returning();
-  return updated.map((r) => ({
-    ...r,
-    channelInfo: normalizeChannelInfo(r.channelInfo),
-  }));
+  return updated;
 }
 
 /** Lists `id` and `models` for all channels (used to build `configured` model-to-channel maps without reading keys). */
 export async function listChannelModelAssignments(
   db: QueryExecutor,
+  channelType?: number,
 ): Promise<Array<{id: number; status: number; models: string[]}>> {
   const rows = await db
     .select({
@@ -547,6 +488,9 @@ export async function listChannelModelAssignments(
       models: channels.models,
     })
     .from(channels)
+    .where(
+      channelType === undefined ? undefined : eq(channels.type, channelType),
+    )
     .orderBy(asc(channels.id));
   return rows.map((r) => ({
     id: r.id,

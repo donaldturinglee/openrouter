@@ -4,29 +4,20 @@ import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import {channels} from '../../channel_service/domain/channel.js';
 import {tokens} from '../../token_service/domain/token.js';
 import {users} from '../../user_service/domain/user.js';
-import {
-  MAX_QUOTA,
-  MAX_WALLET_QUOTA,
-  MIN_QUOTA,
-  MIN_WALLET_QUOTA,
-} from '../domain/quota_math.js';
+import {MAX_QUOTA, MIN_QUOTA} from '../domain/quota_math.js';
 
-/** The 5 batch persistence bucket types (`new-api/model/utils.go:15-22`). */
 export enum BatchUpdateType {
-  UserQuota = 0,
-  TokenQuota = 1,
-  UsedQuota = 2,
-  ChannelUsedQuota = 3,
-  RequestCount = 4,
+  TokenUsage,
+  UsedQuota,
+  ChannelUsedQuota,
+  RequestCount,
 }
-
-const BUCKET_COUNT = 5;
+const BUCKET_COUNT = BatchUpdateType.RequestCount + 1;
 
 function bucketBounds(type: BatchUpdateType): {min: number; max: number} {
-  if (type === BatchUpdateType.RequestCount) {
-    return {min: MIN_QUOTA, max: MAX_QUOTA};
-  }
-  return {min: MIN_WALLET_QUOTA, max: MAX_WALLET_QUOTA};
+  return type === BatchUpdateType.RequestCount
+    ? {min: MIN_QUOTA, max: MAX_QUOTA}
+    : {min: Number.MIN_SAFE_INTEGER, max: Number.MAX_SAFE_INTEGER};
 }
 
 /** Dependencies for `BatchUpdateManager`. */
@@ -40,7 +31,7 @@ export interface BatchUpdateManagerDeps {
 
 /**
  * Asynchronous quota batch persistence buffer (`BATCH_UPDATE_ENABLED`, default off, `5s` interval).
- * Accumulates 5 saturating buckets and merges each user's `quota`, `used_quota`, and `request_count`
+ * Merges each user's `used_quota` and `request_count`
  * into a single SQL `UPDATE` statement at flush time (`new-api/model/utils.go`).
  */
 export class BatchUpdateManager {
@@ -166,7 +157,7 @@ export class BatchUpdateManager {
     const nowSec = this.nowSeconds();
 
     // 1. Flush token deltas per token entity
-    const tokenStore = swapped[BatchUpdateType.TokenQuota]!;
+    const tokenStore = swapped[BatchUpdateType.TokenUsage]!;
     for (const [tokenId, delta] of tokenStore.entries()) {
       if (delta === 0) {
         continue;
@@ -175,8 +166,7 @@ export class BatchUpdateManager {
         await this.deps.db
           .update(tokens)
           .set({
-            remainQuota: sql`${tokens.remainQuota} + ${delta}`,
-            usedQuota: sql`${tokens.usedQuota} - ${delta}`,
+            usedQuota: sql`GREATEST(0, ${tokens.usedQuota} + ${delta})`,
             accessedTime: nowSec,
           })
           .where(and(eq(tokens.id, tokenId), isNull(tokens.deletedAt)));
@@ -197,7 +187,7 @@ export class BatchUpdateManager {
         await this.deps.db
           .update(channels)
           .set({
-            usedQuota: sql`${channels.usedQuota} + ${delta}`,
+            usedQuota: sql`GREATEST(0, ${channels.usedQuota} + ${delta})`,
           })
           .where(eq(channels.id, channelId));
       } catch (err) {
@@ -207,35 +197,28 @@ export class BatchUpdateManager {
       }
     }
 
-    // 3. Merge each user's `quota`, `used_quota`, and `request_count` into ONE SQL UPDATE statement!
-    const userQuotaStore = swapped[BatchUpdateType.UserQuota]!;
+    // 3. Merge each user's `used_quota` and `request_count` into ONE SQL UPDATE statement!
     const usedQuotaStore = swapped[BatchUpdateType.UsedQuota]!;
     const requestCountStore = swapped[BatchUpdateType.RequestCount]!;
 
     const userIds = new Set<number>([
-      ...userQuotaStore.keys(),
       ...usedQuotaStore.keys(),
       ...requestCountStore.keys(),
     ]);
 
     for (const userId of userIds) {
-      const qDelta = userQuotaStore.get(userId) ?? 0;
       const usedDelta = usedQuotaStore.get(userId) ?? 0;
       const reqDelta = requestCountStore.get(userId) ?? 0;
-      if (qDelta === 0 && usedDelta === 0 && reqDelta === 0) {
+      if (usedDelta === 0 && reqDelta === 0) {
         continue;
       }
 
       const patch: {
-        quota?: SQL;
         usedQuota?: SQL;
         requestCount?: SQL;
       } = {};
-      if (qDelta !== 0) {
-        patch.quota = sql`${users.quota} + ${qDelta}`;
-      }
       if (usedDelta !== 0) {
-        patch.usedQuota = sql`${users.usedQuota} + ${usedDelta}`;
+        patch.usedQuota = sql`GREATEST(0, ${users.usedQuota} + ${usedDelta})`;
       }
       if (reqDelta !== 0) {
         patch.requestCount = sql`${users.requestCount} + ${reqDelta}`;

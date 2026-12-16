@@ -35,10 +35,6 @@ export const BACKEND_LOCALES: Readonly<
     'distributor.no_available_channel':
       'No available channel for model {{.Model}} (distributor)',
     'distributor.invalid_request_parse_model': 'unable to parse model',
-    'quota.user_insufficient':
-      'Insufficient user quota, remaining quota: {{.Remaining}}',
-    'quota.pre_consume_insufficient':
-      'Not enough quota to pre-consume for this request: {{.Remaining}} remaining, {{.Required}} required',
     'relay.model_price_not_configured':
       'Model {{.Model}} has not been priced by the administrator yet. Please contact the site administrator to enable this model.',
     'relay.model_price_not_configured_admin':
@@ -86,13 +82,6 @@ export const BACKEND_LOCALES: Readonly<
     'email.security_event.login_linked': 'Login account linked: {{.Provider}}',
     'email.security_event.login_unlinked': 'Login account unlinked',
     'email.security_event.wechat_linked': 'WeChat account linked',
-    'notify.quota_low_title': 'Your quota is running low',
-    'notify.quota_low_bark':
-      '{{.Prompt}}, remaining quota: {{.Quota}}. Contact your administrator for additional quota',
-    'notify.quota_low_gotify':
-      '{{.Prompt}}. Your remaining quota is {{.Quota}}. Contact your administrator for additional quota.',
-    'notify.quota_low_email':
-      "{{.Prompt}}. Your remaining quota is {{.Quota}}. Contact your administrator for additional quota.<br/>View balance: <a href='{{.Link}}'>{{.Link}}</a>",
     'channel.notify_disabled_subject':
       'Channel "{{.Name}}" (#{{.Id}}) has been disabled',
     'channel.notify_disabled_content':
@@ -146,9 +135,6 @@ export const BACKEND_LOCALES: Readonly<
     'distributor.no_available_channel':
       '模型 {{.Model}} 无可用渠道（distributor）',
     'distributor.invalid_request_parse_model': '无法解析模型',
-    'quota.user_insufficient': '用户额度不足, 剩余额度: {{.Remaining}}',
-    'quota.pre_consume_insufficient':
-      '预扣费额度失败, 用户剩余额度: {{.Remaining}}, 需要预扣费额度: {{.Required}}',
     'relay.model_price_not_configured':
       '模型 {{.Model}} 尚未定价，暂时无法使用，请联系站点管理员启用该模型。',
     'relay.model_price_not_configured_admin':
@@ -192,13 +178,6 @@ export const BACKEND_LOCALES: Readonly<
     'email.security_event.login_linked': '已绑定登录账号 {{.Provider}}',
     'email.security_event.login_unlinked': '已解绑登录账号',
     'email.security_event.wechat_linked': '已绑定微信账号',
-    'notify.quota_low_title': '您的额度即将用尽',
-    'notify.quota_low_bark':
-      '{{.Prompt}}，剩余额度：{{.Quota}}，如需增加额度，请联系管理员',
-    'notify.quota_low_gotify':
-      '{{.Prompt}}，当前剩余额度为 {{.Quota}}，如需增加额度，请联系管理员。',
-    'notify.quota_low_email':
-      "{{.Prompt}}，当前剩余额度为 {{.Quota}}，如需增加额度，请联系管理员。<br/>查看余额：<a href='{{.Link}}'>{{.Link}}</a>",
     'channel.notify_disabled_subject': '通道「{{.Name}}」（#{{.Id}}）已被禁用',
     'channel.notify_disabled_content':
       '通道「{{.Name}}」（#{{.Id}}）已被禁用，原因：{{.Reason}}',

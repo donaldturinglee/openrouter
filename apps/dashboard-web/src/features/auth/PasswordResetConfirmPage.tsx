@@ -96,9 +96,9 @@ export function PasswordResetConfirmPage() {
             </Button>
           </div>
 
-          <Button as={Link} to="/signin" variant="primary" block>
+          <Link to="/signin" className="gc-auth-btn-primary">
             {t('Proceed to Sign in')}
-          </Button>
+          </Link>
         </div>
       ) : (
         <div className="space-y-4">
@@ -107,17 +107,17 @@ export function PasswordResetConfirmPage() {
             <TextInput id="reset-email" value={email} readOnly block />
           </FormControl>
 
-          <Button
+          <button
             type="button"
-            variant="primary"
-            block
+            className="gc-auth-btn-primary"
+            aria-busy={isSubmitting}
             disabled={isSubmitting}
             onClick={handleConfirmReset}
           >
             {isSubmitting
               ? t('Resetting password...')
               : t('Confirm password reset')}
-          </Button>
+          </button>
         </div>
       )}
     </AuthShell>

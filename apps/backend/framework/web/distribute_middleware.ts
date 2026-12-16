@@ -42,8 +42,6 @@ export interface SelectedChannelState {
   readonly upstreamModelName: string;
   readonly isModelMapped: boolean;
   readonly apiKey: string;
-  readonly isMultiKey: boolean;
-  readonly multiKeyIndex: number;
   readonly baseUrl: string;
   readonly organization?: string;
   readonly autoBan: boolean;
@@ -218,19 +216,13 @@ async function resolveModelRequest(
   return {model, shouldSelectChannel};
 }
 
-/**
- * Populates `SelectedChannelState` for a chosen `CachedChannelEntry`, rotating multi-key credentials
- * and resolving chained `model_mapping` (with cycle detection).
- */
-export async function setupContextForSelectedChannel(params: {
-  channelCache: ChannelCacheManager;
+/** Resolves the selected channel and its chained model mapping. */
+export function setupContextForSelectedChannel(params: {
   channel: CachedChannelEntry;
   originModelName: string;
   retryParam: RetryParam;
-}): Promise<SelectedChannelState> {
-  const {channelCache, channel, originModelName, retryParam} = params;
-
-  const keySelection = await channelCache.selectNextEnabledKey(channel);
+}): SelectedChannelState {
+  const {channel, originModelName, retryParam} = params;
   const mapped = resolveChainedModelMapping(
     originModelName,
     channel.row.modelMapping,
@@ -270,9 +262,7 @@ export async function setupContextForSelectedChannel(params: {
     originModelName,
     upstreamModelName: mapped.upstreamModelName,
     isModelMapped: mapped.isModelMapped,
-    apiKey: keySelection.key,
-    isMultiKey: keySelection.isMultiKey,
-    multiKeyIndex: keySelection.index,
+    apiKey: channel.row.key,
     baseUrl: resolveChannelBaseUrl(channel.row),
     organization: channel.row.openaiOrganization || undefined,
     autoBan: (channel.row.autoBan ?? 1) === 1,
@@ -445,8 +435,7 @@ export function createDistributeMiddleware(
         }
 
         try {
-          const selectedState = await setupContextForSelectedChannel({
-            channelCache: deps.channelCache,
+          const selectedState = setupContextForSelectedChannel({
             channel: selection.channel,
             originModelName: modelRequest.model,
             retryParam,

@@ -1,6 +1,11 @@
 import * as crypto from 'node:crypto';
 
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
+import {
+  describeModelTokenPricing,
+  type ModelTokenPricing,
+} from '../../billing_service/service/model_token_pricing.js';
+import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {createMessage} from '../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
 import {
@@ -173,6 +178,7 @@ export interface ModelMetaVo {
   readonly has_metadata: boolean;
   readonly configured_channel_count: number;
   readonly square_state: ModelSquareState;
+  readonly token_pricing?: ModelTokenPricing;
 }
 
 /** Bulk vendor operation DTO (`assign`, `merge`, `delete`). */
@@ -240,15 +246,18 @@ function formatVendorVo(row: VendorRow, modelCount: number): VendorVo {
 /** Domain service for vendors, model catalog metadata, official upstream sync, missing models, and prefill groups. */
 export class MetadataService {
   private readonly db: DatabaseClient;
+  private readonly optionCenter: OptionCenter;
   private readonly fetchFn: typeof fetch;
   private readonly nowSeconds: () => number;
 
   constructor(deps: {
     db: DatabaseClient;
+    optionCenter: OptionCenter;
     fetchFn?: typeof fetch;
     nowSeconds?: () => number;
   }) {
     this.db = deps.db;
+    this.optionCenter = deps.optionCenter;
     this.fetchFn = deps.fetchFn ?? fetch;
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   }
@@ -630,7 +639,7 @@ export class MetadataService {
 
   // ==================== Models (`DashboardListModels` + Metadata CRUD + Sync) ====================
 
-  /** `GET /api/models` (no trailing slash, `UserAuth`) -> `Record<channelType, string[]>`. */
+  /** `GET /api/models` (no trailing slash, `AdminAuth`) -> `Record<channelType, string[]>`. */
   async getDashboardModelsByChannelType(): Promise<Record<number, string[]>> {
     const result: Record<number, string[]> = {};
     for (const [typeKey, modelsList] of Object.entries(
@@ -871,6 +880,17 @@ export class MetadataService {
     return {allItems, vendorCounts};
   }
 
+  private withTokenPricing(item: ModelMetaVo): ModelMetaVo {
+    if (item.name_rule !== NAME_RULE_EXACT) return item;
+    return {
+      ...item,
+      token_pricing: describeModelTokenPricing(
+        item.model_name,
+        this.optionCenter,
+      ),
+    };
+  }
+
   /** `GET /api/models/` & `GET /api/models/search` (`AdminAuth`). */
   async listModelsMeta(params: {
     keyword?: string;
@@ -928,7 +948,9 @@ export class MetadataService {
     const end = Math.min(start + safePageSize, total);
 
     return {
-      items: allItems.slice(start, end),
+      items: allItems
+        .slice(start, end)
+        .map((item) => this.withTokenPricing(item)),
       total,
       page: safePage,
       page_size: safePageSize,
@@ -970,7 +992,7 @@ export class MetadataService {
       });
     }
     const {allItems} = await this.enrichModelMetaRows([row], false);
-    return allItems[0];
+    return this.withTokenPricing(allItems[0]);
   }
 
   private validateNameRule(rule: number): number {

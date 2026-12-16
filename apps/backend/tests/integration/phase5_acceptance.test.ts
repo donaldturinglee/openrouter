@@ -766,6 +766,26 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
 
     const optionCenter = new OptionCenter();
     await optionCenter.loadFromDatabase(db);
+    // Give the mock channel models an explicit test price.
+    await optionCenter.updateSingleOption(
+      db,
+      'ModelPrice',
+      JSON.stringify({
+        ...JSON.parse(optionCenter.get('ModelPrice')),
+        'claude-sonnet-4-5': 0.001,
+        'gemini-2.5-pro-strict': 0.001,
+        'gemini-strict-only': 0.001,
+        'bedrock-claude': 0.001,
+        'nova-pro': 0.001,
+        'llama3.3': 0.001,
+        'gpt-5-codex': 0.001,
+        'Qwen/Qwen3-32B': 0.001,
+        'bge-reranker-sglang': 0.001,
+        'adv-claude-model': 0.001,
+        'gpt-passthrough': 0.001,
+        'gpt-redirect': 0.001,
+      }),
+    );
 
     const channelCache = new ChannelCacheManager({
       db,
@@ -841,16 +861,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
       expect(loginRes.status).toBe(200);
       const rootBearer = `Bearer ${loginRes.body.data.access_token as string}`;
 
-      await request(app)
-        .post('/api/user/setting')
-        .set('Authorization', rootBearer)
-        .send({
-          notify_type: 'email',
-          quota_warning_threshold: 500_000,
-          accept_unset_model_ratio_model: true,
-        })
-        .expect(200);
-
       // Give root user generous quota for all Phase 5 relay calls
       const selfRes = await request(app)
         .get('/api/user/self')
@@ -866,8 +876,6 @@ describe('Phase 5 end-to-end protocol conversion, provider adaptors, and channel
         .set('Authorization', rootBearer)
         .send({
           name: 'phase5-all-access',
-          remain_quota: 250_000_000,
-          unlimited_quota: true,
         });
       expect(createTokRes.status).toBe(200);
 

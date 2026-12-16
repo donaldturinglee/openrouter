@@ -124,13 +124,10 @@ import {
   createTokenRouter,
 } from './services/token_service/transport/http/token_controller.js';
 import {setQuotaSysErrorLogger} from './services/billing_service/domain/quota_math.js';
-import {QuotaAccountingStore} from './services/billing_service/repository/quota_reserve_repository.js';
+import {UsageStore} from './services/billing_service/repository/usage_repository.js';
 import {BatchUpdateManager} from './services/billing_service/service/batch_update_service.js';
 import {UserNotificationService} from './services/billing_service/service/notification_service.js';
-import {CheckinService} from './services/billing_service/service/checkin_service.js';
 import {PricingCatalogService} from './services/billing_service/service/pricing_catalog_service.js';
-import {RatioSyncService} from './services/billing_service/service/ratio_sync_service.js';
-import {createCheckinRouter} from './services/billing_service/transport/http/checkin_controller.js';
 import {createPricingRouter} from './services/billing_service/transport/http/pricing_controller.js';
 import {TASK_ROUTES} from './services/task_service/service/task_drivers.js';
 import {AsyncTaskService} from './services/task_service/service/async_task_service.js';
@@ -217,11 +214,9 @@ export interface CreatedApp {
   readonly tokenCache: TokenCacheManager;
   readonly channelCache: ChannelCacheManager;
   readonly batchUpdateManager: BatchUpdateManager;
-  readonly quotaStore: QuotaAccountingStore;
+  readonly usageStore: UsageStore;
   readonly notificationService: UserNotificationService;
   readonly pricingService: PricingCatalogService;
-  readonly ratioSyncService: RatioSyncService;
-  readonly checkinService: CheckinService;
   readonly auditLogService: AuditLogService;
   readonly authzPatService: AuthzAndPatService;
   readonly mfaPasskeyService: MfaPasskeyVerifyService;
@@ -382,7 +377,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   const userService = new UserService({
     db,
-    logDb,
     optionCenter,
     authCache,
     authSession,
@@ -418,6 +412,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
 
   const metadataService = new MetadataService({
     db,
+    optionCenter,
     fetchFn: deps.fetchFn,
     nowSeconds,
   });
@@ -437,16 +432,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     batchUpdateManager.start();
   }
 
-  const quotaStore = new QuotaAccountingStore({
-    db,
-    valkey: deps.valkeyClient,
-    cryptoSecret: config.cryptoSecret,
-    authCache,
-    tokenCache,
-    batchUpdateManager,
-    nowSeconds,
-    onLog: deps.writeLogLine,
-  });
+  const usageStore = new UsageStore({db, batchUpdateManager, nowSeconds});
 
   const notificationService = new UserNotificationService({
     db,
@@ -463,21 +449,6 @@ export function createApp(deps: AppDependencies): CreatedApp {
     optionCenter,
     nowMs,
     onLog: deps.writeLogLine,
-  });
-
-  const ratioSyncService = new RatioSyncService({
-    db,
-    optionCenter,
-    pricingService,
-    fetchFn: deps.fetchFn,
-  });
-
-  const checkinService = new CheckinService({
-    db,
-    logDb,
-    optionCenter,
-    authCache,
-    nowSeconds,
   });
 
   const logService = new LogService({
@@ -507,7 +478,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     db,
     optionCenter,
     requestPipeline: requestPluginPipeline,
-    quotaStore,
+    usageStore,
     logService,
     sessionSecret: config.sessionSecret,
     ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
@@ -518,7 +489,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     db,
     optionCenter,
     requestPipeline: requestPluginPipeline,
-    quotaStore,
+    usageStore,
     ...(deps.fetchFn ? {fetchFn: deps.fetchFn} : {}),
     nowSeconds,
   });
@@ -611,7 +582,7 @@ export function createApp(deps: AppDependencies): CreatedApp {
     tokenCache,
     authCache,
     logService,
-    quotaStore,
+    usageStore,
     notificationService,
     requestPluginHooks: effectiveRequestPluginHooks,
     affinityResolver: deps.affinityResolver ?? affinityService,
@@ -683,11 +654,10 @@ export function createApp(deps: AppDependencies): CreatedApp {
     authCache,
     tokenCache,
     channelCache,
-    quotaStore,
+    usageStore,
     logService,
     wsManager,
     rateLimiters,
-    notificationService,
     requestPluginHooks: effectiveRequestPluginHooks,
     affinityResolver: deps.affinityResolver,
     fetchFn: deps.fetchFn,
@@ -831,18 +801,8 @@ export function createApp(deps: AppDependencies): CreatedApp {
   apiRouter.use(
     createPricingRouter({
       pricingService,
-      ratioSyncService,
       resolveActor,
-      optionCenter,
       perfMetricsService,
-    }),
-  );
-  apiRouter.use(
-    createCheckinRouter({
-      checkinService,
-      resolveActor,
-      rateLimiters,
-      turnstileMiddleware,
     }),
   );
   apiRouter.use((req, res, next) => {
@@ -1070,11 +1030,9 @@ export function createApp(deps: AppDependencies): CreatedApp {
     tokenCache,
     channelCache,
     batchUpdateManager,
-    quotaStore,
+    usageStore,
     notificationService,
     pricingService,
-    ratioSyncService,
-    checkinService,
     auditLogService,
     authzPatService,
     mfaPasskeyService,

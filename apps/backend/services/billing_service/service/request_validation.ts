@@ -20,7 +20,7 @@ const TOKEN_LIMIT_FIELDS = [
   'max_output_tokens',
 ] as const;
 
-function invalidRequestMultiplierError(message: string): NewApiError {
+function invalidRequestQuantityError(message: string): NewApiError {
   return new NewApiError(message, {
     statusCode: 400,
     errorType: 'invalid_request_error',
@@ -45,7 +45,7 @@ function validateNonNegativeIntBound(
     value < 0 ||
     value > maxLimit
   ) {
-    throw invalidRequestMultiplierError(
+    throw invalidRequestQuantityError(
       `${fieldName} must be an integer between 0 and ${maxLimit}`,
     );
   }
@@ -66,7 +66,7 @@ export function resolveImageRequestCount(
       rawParametersN < 1 ||
       rawParametersN > MAX_IMAGE_N
     ) {
-      throw invalidRequestMultiplierError(
+      throw invalidRequestQuantityError(
         `parameters.n must be an integer between 1 and ${MAX_IMAGE_N}`,
       );
     }
@@ -82,7 +82,7 @@ export function resolveImageRequestCount(
     rawN < 0 ||
     rawN > MAX_IMAGE_N
   ) {
-    throw invalidRequestMultiplierError(
+    throw invalidRequestQuantityError(
       `n must be an integer between 1 and ${MAX_IMAGE_N}`,
     );
   }
@@ -90,7 +90,7 @@ export function resolveImageRequestCount(
 }
 
 /**
- * Validates a task `seconds` / `duration` multiplier (`[0, 3600]`, where `0` means omitted
+ * Validates a task `seconds` / `duration` value (`[0, 3600]`, where `0` means omitted
  * and `-1` reserves the model's longest configured duration).
  */
 export function resolveTaskDurationSeconds(
@@ -104,7 +104,7 @@ export function resolveTaskDurationSeconds(
     return 0;
   }
   if (typeof rawSeconds !== 'number' || !Number.isFinite(rawSeconds)) {
-    throw invalidRequestMultiplierError(
+    throw invalidRequestQuantityError(
       `seconds must be between 0 and ${MAX_TASK_DURATION_SECONDS}`,
     );
   }
@@ -121,7 +121,7 @@ export function resolveTaskDurationSeconds(
     return Math.ceil(longest);
   }
   if (rawSeconds < 0 || rawSeconds > MAX_TASK_DURATION_SECONDS) {
-    throw invalidRequestMultiplierError(
+    throw invalidRequestQuantityError(
       `seconds must be between 0 and ${MAX_TASK_DURATION_SECONDS}`,
     );
   }
@@ -129,10 +129,10 @@ export function resolveTaskDurationSeconds(
 }
 
 /**
- * Validates all user-controlled request billing multipliers on a parsed JSON request payload
+ * Validates all user-controlled request quantities on a parsed JSON request payload
  * before `prepareRequestBilling` runs (`ROADMAP.md:220`).
  */
-export function validateRequestBillingMultipliers(
+export function validateRequestQuantities(
   payload: Record<string, unknown>,
   options?: {isImageRequest?: boolean},
 ): void {
@@ -169,7 +169,7 @@ export function validateRequestBillingMultipliers(
         cc < 1 ||
         cc > MAX_IMAGE_N
       ) {
-        throw invalidRequestMultiplierError(
+        throw invalidRequestQuantityError(
           `generationConfig.candidateCount must be an integer between 1 and ${MAX_IMAGE_N}`,
         );
       }
@@ -180,7 +180,7 @@ export function validateRequestBillingMultipliers(
   if (paramsObj !== undefined && paramsObj !== null) {
     if (typeof paramsObj !== 'object' || Array.isArray(paramsObj)) {
       if (options?.isImageRequest) {
-        throw invalidRequestMultiplierError('parameters must be a JSON object');
+        throw invalidRequestQuantityError('parameters must be a JSON object');
       }
     } else {
       const rec = paramsObj as Record<string, unknown>;
@@ -204,7 +204,7 @@ export function validateRequestBillingMultipliers(
       chatN < 1 ||
       chatN > MAX_IMAGE_N
     ) {
-      throw invalidRequestMultiplierError(
+      throw invalidRequestQuantityError(
         `n must be an integer between 1 and ${MAX_IMAGE_N}`,
       );
     }

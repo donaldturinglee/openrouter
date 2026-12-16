@@ -44,7 +44,7 @@ export class AudioDurationParseError extends NewApiError {
 /**
  * Converts an audio duration in seconds to billable input tokens (`ROADMAP.md:284`):
  * clamps negative durations to `0` and evaluates `QuotaRound(ceil(duration) / 60 * 1000)`
- * (**1,000 input tokens per minute**, billed downstream at `ModelRatio`).
+ * (**1,000 input tokens per minute**).
  */
 export function convertAudioDurationToTokens(
   durationSeconds: number,

@@ -2,7 +2,7 @@ import {
   baseModelName,
   formatMatchingModelName,
   routingMatchModelName,
-} from '../../system_service/service/default_ratios.js';
+} from '../../system_service/service/default_pricing.js';
 import {CHANNEL_STATUS_ENABLED} from '../domain/channel.js';
 import {
   channelSatisfiesFilters,

@@ -5,6 +5,8 @@ import {
   count,
   desc,
   eq,
+  getTableColumns,
+  inArray,
   ilike,
   isNotNull,
   isNull,
@@ -20,22 +22,81 @@ import type {
   DatabaseTransaction,
   QueryExecutor,
 } from '../../../framework/database/postgresql.js';
+import {
+  roles,
+  userRoles,
+  userAccessTokens,
+} from '../domain/access_token_rbac.js';
 import {authFlows} from '../domain/auth_flow.js';
+import {externalIdentityClaims, userOauthBindings} from '../domain/oauth.js';
+import {
+  passkeyCredentials,
+  twoFaBackupCodes,
+  twoFas,
+} from '../domain/security_mfa.js';
 import {
   parseUserSetting,
+  accounts,
   users,
-  type NewUserRow,
   type UserRow,
   type UserSettingJson,
 } from '../domain/user.js';
 import {userSessions} from '../domain/user_session.js';
 import {tokens} from '../../token_service/domain/token.js';
 
-/** Initial root account quota (`100_000_000` units = `$200.00 USD` at `500_000` units/USD). */
-export const INITIAL_ROOT_USER_QUOTA = 100_000_000;
+// Resolve one console level for a user even if several roles are assigned.
+// A correlated aggregate keeps pagination and row locks on the underlying records.
+export const userLevel = sql<number>`(SELECT COALESCE(max(r.level),0)
+  FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+  WHERE ur.user_id = "users"."id" AND r.owner_user_id IS NULL)`;
 
-/** Maximum symmetric safe integer wallet quota (`±9_007_199_254_740_991`). */
-export const MAX_WALLET_QUOTA = Number.MAX_SAFE_INTEGER;
+const {userId: _userId, ...accountColumns} = getTableColumns(accounts);
+export const userFields = {
+  ...getTableColumns(users),
+  ...accountColumns,
+  role: userLevel,
+};
+
+export function selectUsers(db: QueryExecutor) {
+  return db
+    .select(userFields)
+    .from(users)
+    .innerJoin(accounts, eq(accounts.userId, users.id));
+}
+
+async function assignBuiltinRole(
+  tx: DatabaseTransaction,
+  userId: number,
+  level: number,
+) {
+  const [role] = await tx
+    .select({id: roles.id})
+    .from(roles)
+    .where(and(eq(roles.level, level), eq(roles.builtin, true)))
+    .limit(1);
+  if (!role) throw new Error('Unknown console role');
+  await tx.insert(userRoles).values({userId, roleId: role.id});
+}
+
+/** Change the console role without deleting custom permissions or other memberships. */
+export async function replaceBuiltinRole(
+  tx: DatabaseTransaction,
+  userId: number,
+  level: number,
+) {
+  await tx
+    .delete(userRoles)
+    .where(
+      and(
+        eq(userRoles.userId, userId),
+        inArray(
+          userRoles.roleId,
+          tx.select({id: roles.id}).from(roles).where(eq(roles.builtin, true)),
+        ),
+      ),
+    );
+  await assignBuiltinRole(tx, userId, level);
+}
 
 const ALPHANUMERIC_CHARS =
   '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -91,7 +152,7 @@ export async function rootUserExists(db: QueryExecutor): Promise<boolean> {
   const rows = await db
     .select({id: users.id})
     .from(users)
-    .where(and(eq(users.role, USER_ROLE.ROOT), isNull(users.deletedAt)))
+    .where(and(eq(userLevel, USER_ROLE.ROOT), isNull(users.deletedAt)))
     .limit(1);
   return rows.length > 0;
 }
@@ -104,26 +165,14 @@ export async function createRootUser(
     passwordHash: string;
     email: string;
     displayName?: string;
-    quota?: number;
     createdAtSeconds?: number;
   },
 ): Promise<UserRow> {
-  const nowSeconds = params.createdAtSeconds ?? Math.floor(Date.now() / 1000);
-  const [inserted] = await db
-    .insert(users)
-    .values({
-      username: params.username,
-      password: params.passwordHash,
-      email: normalizeEmail(params.email),
-      displayName: params.displayName ?? 'Root User',
-      role: USER_ROLE.ROOT,
-      status: USER_STATUS.ENABLED,
-      quota: params.quota ?? INITIAL_ROOT_USER_QUOTA,
-      createdAt: nowSeconds,
-      authVersion: 1,
-    })
-    .returning();
-  return inserted;
+  return insertUser(db, {
+    ...params,
+    displayName: params.displayName ?? 'Root User',
+    role: USER_ROLE.ROOT,
+  });
 }
 
 /** Lazily loads a user's preferred interface/relay language from `users.setting` JSONB. */
@@ -148,9 +197,7 @@ export async function findUserById(
   db: QueryExecutor,
   userId: number,
 ): Promise<UserRow | undefined> {
-  const rows = await db
-    .select()
-    .from(users)
+  const rows = await selectUsers(db)
     .where(and(eq(users.id, userId), isNull(users.deletedAt)))
     .limit(1);
   return rows[0];
@@ -161,11 +208,7 @@ export async function findUserByIdUnscoped(
   db: QueryExecutor,
   userId: number,
 ): Promise<UserRow | undefined> {
-  const rows = await db
-    .select()
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
+  const rows = await selectUsers(db).where(eq(users.id, userId)).limit(1);
   return rows[0];
 }
 
@@ -174,9 +217,7 @@ export async function findUserByIdForUpdate(
   tx: DatabaseTransaction,
   userId: number,
 ): Promise<UserRow | undefined> {
-  const rows = await tx
-    .select()
-    .from(users)
+  const rows = await selectUsers(tx)
     .where(and(eq(users.id, userId), isNull(users.deletedAt)))
     .for('update');
   return rows[0];
@@ -195,14 +236,12 @@ export async function findUniqueUserByEmail(
   if (!normalized) {
     return {kind: 'not_found'};
   }
-  const rows = await db
-    .select()
-    .from(users)
+  const rows = await selectUsers(db)
     .where(
       and(
         isNull(users.deletedAt),
-        ne(users.email, ''),
-        sql`LOWER(${users.email}) = ${normalized}`,
+        ne(accounts.email, ''),
+        sql`LOWER(${accounts.email}) = ${normalized}`,
       ),
     )
     .limit(2);
@@ -226,15 +265,15 @@ export async function isEmailAlreadyTaken(
     return false;
   }
   const conditions: SQL<unknown>[] = [
-    ne(users.email, ''),
-    sql`LOWER(${users.email}) = ${normalized}`,
+    ne(accounts.email, ''),
+    sql`LOWER(${accounts.email}) = ${normalized}`,
   ];
   if (excludeUserId > 0) {
-    conditions.push(ne(users.id, excludeUserId));
+    conditions.push(ne(accounts.userId, excludeUserId));
   }
   const rows = await db
     .select({total: count()})
-    .from(users)
+    .from(accounts)
     .where(and(...conditions));
   return Number(rows[0]?.total ?? 0) > 0;
 }
@@ -280,40 +319,46 @@ export async function insertUser(
     email?: string;
     role?: number;
     status?: number;
-    quota?: number;
     remark?: string;
     createdAtSeconds?: number;
   },
 ): Promise<UserRow> {
   const role = values.role ?? USER_ROLE.COMMON;
   const nowSeconds = values.createdAtSeconds ?? Math.floor(Date.now() / 1000);
-  const insertValues: NewUserRow = {
-    username: values.username,
-    password: values.passwordHash,
-    displayName: values.displayName ?? values.username,
-    email: values.email ? normalizeEmail(values.email) : '',
-    role,
-    status: values.status ?? USER_STATUS.ENABLED,
-    quota: values.quota ?? 0,
-    setting: buildDefaultUserSetting(role),
-    remark: values.remark ?? '',
-    createdAt: nowSeconds,
-    authVersion: 1,
-  };
-  const [created] = await db.insert(users).values(insertValues).returning();
-  return created;
+  return db.transaction(async (tx) => {
+    const [profile] = await tx
+      .insert(users)
+      .values({
+        username: values.username,
+        displayName: values.displayName ?? values.username,
+        setting: buildDefaultUserSetting(role),
+        remark: values.remark ?? '',
+        createdAt: nowSeconds,
+      })
+      .returning({id: users.id});
+    await tx.insert(accounts).values({
+      userId: profile.id,
+      password: values.passwordHash,
+      email: normalizeEmail(values.email ?? ''),
+      status: values.status ?? USER_STATUS.ENABLED,
+    });
+    await assignBuiltinRole(tx, profile.id, role);
+    const created = await findUserById(tx, profile.id);
+    if (!created) throw new Error('Failed to initialize account');
+    return created;
+  });
 }
 
-/** Atomically increments `users.auth_version` inside a transaction and returns the new version. */
+/** Atomically increments `accounts.auth_version` inside a transaction and returns the new version. */
 export async function incrementUserAuthVersionInTx(
   tx: DatabaseTransaction,
   userId: number,
 ): Promise<number> {
   const updated = await tx
-    .update(users)
-    .set({authVersion: sql`${users.authVersion} + 1`})
-    .where(eq(users.id, userId))
-    .returning({authVersion: users.authVersion});
+    .update(accounts)
+    .set({authVersion: sql`${accounts.authVersion} + 1`})
+    .where(eq(accounts.userId, userId))
+    .returning({authVersion: accounts.authVersion});
   if (!updated[0]) {
     throw new Error(`User ${userId} not found when incrementing auth_version`);
   }
@@ -327,15 +372,14 @@ export async function updateUserLastLoginAt(
   nowSeconds: number,
 ): Promise<void> {
   await db
-    .update(users)
+    .update(accounts)
     .set({lastLoginAt: nowSeconds})
-    .where(eq(users.id, userId));
+    .where(eq(accounts.userId, userId));
 }
 
 const ALLOWED_USER_SORT_FIELDS = new Set([
   'id',
   'username',
-  'quota',
   'created_at',
   'last_login_at',
 ]);
@@ -353,12 +397,10 @@ function buildUserOrderBy(sortByRaw?: string, sortOrderRaw?: string): SQL[] {
     switch (sortBy) {
       case 'username':
         return dir(users.username);
-      case 'quota':
-        return dir(users.quota);
       case 'created_at':
         return dir(users.createdAt);
       case 'last_login_at':
-        return dir(users.lastLoginAt);
+        return dir(accounts.lastLoginAt);
       default:
         return dir(users.id);
     }
@@ -379,10 +421,11 @@ export async function listUsersPage(
 ): Promise<{items: UserRow[]; total: number}> {
   const offset = (params.page - 1) * params.pageSize;
   const [totalRows, items] = await Promise.all([
-    db.select({total: count()}).from(users),
     db
-      .select()
+      .select({total: count()})
       .from(users)
+      .innerJoin(accounts, eq(accounts.userId, users.id)),
+    selectUsers(db)
       .orderBy(...buildUserOrderBy(params.sortBy, params.sortOrder))
       .limit(params.pageSize)
       .offset(offset),
@@ -412,7 +455,7 @@ export async function searchUsersPage(
     const pattern = `%${kw}%`;
     const kwConditions: SQL<unknown>[] = [
       ilike(users.username, pattern),
-      ilike(users.email, pattern),
+      ilike(accounts.email, pattern),
       ilike(users.displayName, pattern),
     ];
     if (/^\d+$/.test(kw)) {
@@ -428,14 +471,14 @@ export async function searchUsersPage(
   }
 
   if (params.role !== undefined && !Number.isNaN(params.role)) {
-    filters.push(eq(users.role, params.role));
+    filters.push(eq(userLevel, params.role));
   }
   if (params.status !== undefined && !Number.isNaN(params.status)) {
     if (params.status === -1) {
       filters.push(isNotNull(users.deletedAt));
     } else {
       filters.push(isNull(users.deletedAt));
-      filters.push(eq(users.status, params.status));
+      filters.push(eq(accounts.status, params.status));
     }
   }
 
@@ -444,12 +487,16 @@ export async function searchUsersPage(
 
   const [totalRows, items] = await Promise.all([
     whereClause
-      ? db.select({total: count()}).from(users).where(whereClause)
-      : db.select({total: count()}).from(users),
-    (whereClause
-      ? db.select().from(users).where(whereClause)
-      : db.select().from(users)
-    )
+      ? db
+          .select({total: count()})
+          .from(users)
+          .innerJoin(accounts, eq(accounts.userId, users.id))
+          .where(whereClause)
+      : db
+          .select({total: count()})
+          .from(users)
+          .innerJoin(accounts, eq(accounts.userId, users.id)),
+    (whereClause ? selectUsers(db).where(whereClause) : selectUsers(db))
       .orderBy(...buildUserOrderBy(params.sortBy, params.sortOrder))
       .limit(params.pageSize)
       .offset(offset),
@@ -478,6 +525,18 @@ export async function hardDeleteUserAndAuthArtifactsInTx(
   tx: DatabaseTransaction,
   userId: number,
 ): Promise<void> {
+  await tx
+    .delete(externalIdentityClaims)
+    .where(eq(externalIdentityClaims.userId, userId));
+  await tx
+    .delete(userOauthBindings)
+    .where(eq(userOauthBindings.userId, userId));
+  await tx
+    .delete(passkeyCredentials)
+    .where(eq(passkeyCredentials.userId, userId));
+  await tx.delete(twoFaBackupCodes).where(eq(twoFaBackupCodes.userId, userId));
+  await tx.delete(twoFas).where(eq(twoFas.userId, userId));
+  await tx.delete(userAccessTokens).where(eq(userAccessTokens.userId, userId));
   await tx.delete(tokens).where(eq(tokens.userId, userId));
   await tx.delete(userSessions).where(eq(userSessions.userId, userId));
   await tx.delete(authFlows).where(eq(authFlows.userId, userId));

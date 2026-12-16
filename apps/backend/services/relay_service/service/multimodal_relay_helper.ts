@@ -28,7 +28,7 @@ import {
 } from '../../billing_service/service/image_billing_service.js';
 import {
   resolveImageRequestCount,
-  validateRequestBillingMultipliers,
+  validateRequestQuantities,
 } from '../../billing_service/service/request_validation.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {RelayMode, type RelayModeValue} from '../domain/relay_mode.js';
@@ -210,7 +210,7 @@ export function parseMultimodalProtocolPayload(params: {
       throw invalidRequestError('field prompt is required');
     }
 
-    validateRequestBillingMultipliers(rawRecord);
+    validateRequestQuantities(rawRecord);
     const imageRequestCount =
       rawRecord.n !== undefined && rawRecord.n !== null
         ? resolveImageRequestCount(rawRecord.n)
@@ -319,7 +319,7 @@ export function parseMultimodalProtocolPayload(params: {
       throw invalidRequestError('field voice is required');
     }
 
-    validateRequestBillingMultipliers(rawRecord);
+    validateRequestQuantities(rawRecord);
     // `ROADMAP.md:175, 282`: input counted in Unicode characters (`TOKEN_TYPE_TEXT_NUMBER`),
     // EXCEPT `gpt` models (e.g. `gpt-4o-mini-tts`), which use the tokenizer!
     const usesTokenizer = bodyModel.toLowerCase().includes('gpt');

@@ -13,13 +13,10 @@ export const REGISTERED_CONFIG_MODULES = [
   'claude',
   'gemini',
   'global',
-  'grok',
   'channel_affinity_setting',
-  'checkin_setting',
   'general_setting',
   'log_setting',
   'monitor_setting',
-  'quota_setting',
   'system_task_setting',
   'token_setting',
   'tool_price_setting',
@@ -32,7 +29,6 @@ export const REGISTERED_CONFIG_MODULES = [
   'oidc',
   'passkey',
   'telegram',
-  'task_pricing_setting',
 ] as const;
 
 /** A registered `<module>` prefix in `GlobalConfig`. */
@@ -244,7 +240,7 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     field: 'billing_mode',
     defaultValue: '{}',
     validate: jsonValidator(
-      z.record(z.string(), z.enum(['ratio', 'tiered_expr'])),
+      z.record(z.string(), z.enum(['unit_price', 'tiered_expr'])),
     ),
   },
   {
@@ -463,20 +459,6 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     ),
   },
 
-  // 6. grok
-  {
-    module: 'grok',
-    field: 'violation_deduction_enabled',
-    defaultValue: 'true',
-    validate: boolStringValidator,
-  },
-  {
-    module: 'grok',
-    field: 'violation_deduction_amount',
-    defaultValue: '0.05',
-    validate: floatValidator({min: 0}),
-  },
-
   // 7. channel_affinity_setting
   {
     module: 'channel_affinity_setting',
@@ -522,26 +504,6 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     field: 'rules',
     defaultValue: DEFAULT_AFFINITY_RULES_JSON,
     validate: jsonValidator(z.array(z.record(z.string(), z.unknown()))),
-  },
-
-  // 8. checkin_setting
-  {
-    module: 'checkin_setting',
-    field: 'enabled',
-    defaultValue: 'false',
-    validate: boolStringValidator,
-  },
-  {
-    module: 'checkin_setting',
-    field: 'min_quota',
-    defaultValue: '1000',
-    validate: intValidator({min: 0}),
-  },
-  {
-    module: 'checkin_setting',
-    field: 'max_quota',
-    defaultValue: '10000',
-    validate: intValidator({min: 0}),
   },
 
   // 9. general_setting
@@ -633,26 +595,6 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
       max: 32,
       customError: 'channel test concurrency must be between 1 and 32',
     }),
-  },
-
-  // 12. quota_setting
-  {
-    module: 'quota_setting',
-    field: 'enable_free_model_pre_consume',
-    defaultValue: 'true',
-    validate: boolStringValidator,
-  },
-  {
-    module: 'quota_setting',
-    field: 'trust_quota_usd',
-    defaultValue: '10',
-    validate: floatValidator({min: 0}),
-  },
-  {
-    module: 'quota_setting',
-    field: 'pre_consume_multiplier',
-    defaultValue: '1',
-    validate: floatValidator({positiveOnly: true}),
   },
 
   // 13. system_task_setting
@@ -971,25 +913,6 @@ const ALL_FIELD_SPECS: readonly ConfigFieldSpec[] = [
     field: 'client_secret',
     defaultValue: '',
     validate: anyStringValidator,
-  },
-
-  // 25. task_pricing_setting
-  {
-    module: 'task_pricing_setting',
-    field: 'sora_size_ratio',
-    defaultValue: '{"1024x1792":1.666667,"1792x1024":1.666667}',
-    validate: jsonValidator(
-      z.record(z.string(), z.number().finite().positive()),
-    ),
-  },
-  {
-    module: 'task_pricing_setting',
-    field: 'vertex_resolution_4k_ratio',
-    defaultValue:
-      '{"veo-3.1":1.5,"veo-3.1-fast-generate":2.333333,"veo-3.1-generate":1.5}',
-    validate: jsonValidator(
-      z.record(z.string(), z.number().finite().positive()),
-    ),
   },
 ];
 

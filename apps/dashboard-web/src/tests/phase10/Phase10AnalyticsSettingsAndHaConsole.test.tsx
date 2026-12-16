@@ -11,7 +11,7 @@ import {buildRoutes} from '@/router';
 import {useAuthStore} from '@/stores/auth';
 import {api} from '@/utilities/http';
 
-describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, role-isolated Sankey /dashboard/flow, /rankings, /pricing/:modelId sparklines, and /system-info cluster convergence', () => {
+describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, role-isolated Sankey /dashboard/flow, /models/detail/:modelId sparklines, and /system-info cluster convergence', () => {
   const originalAdapter = api.defaults.adapter;
 
   beforeEach(() => {
@@ -32,20 +32,20 @@ describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, r
     api.defaults.adapter = originalAdapter;
   });
 
-  it('registers all 36 sections across 8 categories and submits ONLY dirty fields with an unsaved-changes leave guard', async () => {
+  it('registers all 34 sections across 8 categories and submits ONLY dirty fields with an unsaved-changes leave guard', async () => {
     expect(SETTINGS_CATEGORIES.length).toBe(8);
-    expect(SYSTEM_SETTINGS_SECTIONS.length).toBe(36);
+    expect(SYSTEM_SETTINGS_SECTIONS.length).toBe(34);
     expect(
-      SYSTEM_SETTINGS_SECTIONS.some(
-        ({section}) => section === 'payment' || section === 'group-pricing',
+      SYSTEM_SETTINGS_SECTIONS.some(({section}) =>
+        ['payment', 'group-pricing', 'checkin', 'grok'].includes(section),
       ),
     ).toBe(false);
 
     const expectedCounts: Record<string, number> = {
       site: 4,
       auth: 5,
-      billing: 4,
-      models: 4,
+      billing: 3,
+      models: 3,
       'request-policies': 2,
       security: 3,
       content: 7,
@@ -61,7 +61,7 @@ describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, r
     );
     expect(pricing?.fields).toContainEqual(
       expect.objectContaining({
-        optionKey: 'task_pricing_setting.vertex_resolution_4k_ratio',
+        optionKey: 'tool_price_setting.prices',
         kind: 'json',
       }),
     );
@@ -162,7 +162,7 @@ describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, r
     ]);
   });
 
-  it('renders role-isolated Traffic Sankey (/dashboard/flow), single-instance runtime health (/system-info), and model detail (/pricing/gpt-4o)', async () => {
+  it('renders role-isolated Traffic Sankey (/dashboard/flow), single-instance runtime health (/system-info), and model detail (/models/detail/gpt-4o)', async () => {
     api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
       const url = config.url ?? '';
       if (url.startsWith('/api/data/sankey')) {
@@ -287,7 +287,7 @@ describe('Phase 10 Console: /system-settings/* dirty-field diff & leave guard, r
     unmountRemoved();
 
     const detailRouter = createMemoryRouter(buildRoutes(), {
-      initialEntries: ['/pricing/gpt-4o'],
+      initialEntries: ['/models/detail/gpt-4o'],
     });
     render(<RouterProvider router={detailRouter} />);
     expect(

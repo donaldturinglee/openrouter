@@ -1,4 +1,4 @@
-/** Match the account email format and the users.email column limit. */
+/** Match the account email format and the accounts.email column limit. */
 export function isValidAccountEmail(raw: string): boolean {
   const email = raw.trim();
   return (

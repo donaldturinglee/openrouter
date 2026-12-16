@@ -16,7 +16,6 @@ export interface AuthUser {
   role: number;
   status: number;
   email?: string;
-  quota?: number;
   used_quota?: number;
   request_count?: number;
   setting?: string;

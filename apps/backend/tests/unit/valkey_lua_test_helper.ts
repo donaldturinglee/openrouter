@@ -5,20 +5,11 @@ import type {
 import {
   PUBLISH_COMMITTED_USER_AUTH_VERSION_LUA,
   SET_USER_AUTH_VERSION_FENCE_LUA,
-  USER_QUOTA_DELTA_LUA,
   WRITE_USER_CACHE_LUA,
   WRITE_USER_SESSION_CACHE_LUA,
 } from '../../services/user_service/service/auth_cache_service.js';
 import {RATE_LIMIT_FIXED_WINDOW_LUA} from '../../framework/web/rate_limit.js';
-import {
-  CACHE_INIT_TOKEN_LUA,
-  TOKEN_QUOTA_DELTA_LUA,
-} from '../../services/token_service/service/token_cache_service.js';
-import {
-  TOKEN_QUOTA_DELTA_RESERVE_LUA,
-  TOKEN_QUOTA_RESERVE_LUA,
-  USER_QUOTA_RESERVE_LUA,
-} from '../../services/billing_service/repository/quota_reserve_repository.js';
+import {CACHE_INIT_TOKEN_LUA} from '../../services/token_service/service/token_cache_service.js';
 import {NOTIFY_LIMIT_LUA} from '../../services/billing_service/service/notification_service.js';
 
 export {PUBLISH_COMMITTED_USER_AUTH_VERSION_LUA};
@@ -26,7 +17,7 @@ export {PUBLISH_COMMITTED_USER_AUTH_VERSION_LUA};
 /**
  * Deterministic in-memory Valkey simulator that executes all 6 Phase 1 Lua scripts
  * (`WRITE_USER_CACHE_LUA`, `SET_USER_AUTH_VERSION_FENCE_LUA`, `PUBLISH_COMMITTED_USER_AUTH_VERSION_LUA`,
- * `USER_QUOTA_DELTA_LUA`, `WRITE_USER_SESSION_CACHE_LUA`, and `RATE_LIMIT_FIXED_WINDOW_LUA`)
+ * `WRITE_USER_SESSION_CACHE_LUA`, and `RATE_LIMIT_FIXED_WINDOW_LUA`)
  * with exact TTL / `PEXPIREAT` semantics.
  */
 export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
@@ -148,15 +139,12 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
           Setting: argv[6],
           AuthVersion: argv[0],
           CacheSchema: argv[7],
-          CacheExpiresAt: argv[11],
-          CacheMAC: argv[12],
+          CacheExpiresAt: argv[10],
+          CacheMAC: argv[11],
         };
         delete nextHash.Group;
-        if (argv[8] === '1' && !/^-?\d+$/.test(existingHash.Quota ?? '')) {
-          nextHash.Quota = argv[9];
-        }
         hashes.set(userKey, nextHash);
-        expiresAtMs.set(userKey, nowMs() + Number(argv[10]) * 1000);
+        expiresAtMs.set(userKey, nowMs() + Number(argv[9]) * 1000);
         return 1;
       }
 
@@ -189,22 +177,6 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
           strings.delete(fenceKey);
           expiresAtMs.delete(fenceKey);
         }
-        return 1;
-      }
-
-      if (script === USER_QUOTA_DELTA_LUA) {
-        const [userKey] = keys;
-        purgeIfExpired(userKey);
-        const hash = hashes.get(userKey);
-        if (
-          !hash ||
-          Number(hash.Id ?? '0') !== Number(argv[1]) ||
-          Number(hash.CacheSchema ?? '0') !== Number(argv[2]) ||
-          hash.Quota === undefined
-        ) {
-          return -1;
-        }
-        hash.Quota = String(Number(hash.Quota) + Number(argv[0]));
         return 1;
       }
 
@@ -275,9 +247,9 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
         const existingHash = hashes.get(cacheKey) ?? {};
         if (
           exists &&
-          (argv[17] !== 'true' || (existingHash.CacheMAC ?? '') !== argv[18])
+          (argv[14] !== 'true' || (existingHash.CacheMAC ?? '') !== argv[15])
         ) {
-          expiresAtMs.set(cacheKey, nowMs() + Number(argv[14]) * 1000);
+          expiresAtMs.set(cacheKey, nowMs() + Number(argv[11]) * 1000);
           return 2;
         }
         const nextHash: Record<string, string> = {
@@ -288,13 +260,11 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
           Name: argv[3],
           CreatedTime: argv[4],
           ExpiredTime: argv[6],
-          UnlimitedQuota: argv[7],
-          ModelLimitsEnabled: argv[8],
-          ModelLimits: argv[9],
-          AllowIps: argv[10],
-          AllowUserQuotaQuery: argv[13],
-          CacheExpiresAt: argv[15],
-          CacheMAC: argv[16],
+          ModelLimitsEnabled: argv[7],
+          ModelLimits: argv[8],
+          AllowIps: argv[9],
+          CacheExpiresAt: argv[12],
+          CacheMAC: argv[13],
         };
         delete nextHash.DeletedAt;
         delete nextHash.Group;
@@ -303,103 +273,12 @@ export function RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(
         if (!/^-?\d+$/.test(nextHash.AccessedTime ?? '')) {
           nextHash.AccessedTime = argv[5];
         }
-        if (!/^-?\d+$/.test(nextHash.RemainQuota ?? '')) {
-          nextHash.RemainQuota = argv[11];
-        }
         if (!/^-?\d+$/.test(nextHash.UsedQuota ?? '')) {
-          nextHash.UsedQuota = argv[12];
+          nextHash.UsedQuota = argv[10];
         }
         hashes.set(cacheKey, nextHash);
-        expiresAtMs.set(cacheKey, nowMs() + Number(argv[14]) * 1000);
+        expiresAtMs.set(cacheKey, nowMs() + Number(argv[11]) * 1000);
         return exists ? 2 : 1;
-      }
-
-      if (script === TOKEN_QUOTA_DELTA_LUA) {
-        const [cacheKey] = keys;
-        purgeIfExpired(cacheKey);
-        const hash = hashes.get(cacheKey);
-        if (!hash || Number(hash.Id ?? '0') !== Number(argv[3])) {
-          return -1;
-        }
-        const remainDelta = Number(argv[0]);
-        const usedDelta = Number(argv[1]);
-        const accessedTime = Number(argv[2]);
-        if (remainDelta !== 0) {
-          hash.RemainQuota = String(
-            Number(hash.RemainQuota ?? '0') + remainDelta,
-          );
-        }
-        if (usedDelta !== 0) {
-          hash.UsedQuota = String(Number(hash.UsedQuota ?? '0') + usedDelta);
-        }
-        if (accessedTime > 0) {
-          hash.AccessedTime = String(accessedTime);
-        }
-        return 1;
-      }
-
-      if (script === USER_QUOTA_RESERVE_LUA) {
-        const [userKey] = keys;
-        purgeIfExpired(userKey);
-        const hash = hashes.get(userKey);
-        if (
-          !hash ||
-          Number(hash.Id ?? '0') !== Number(argv[1]) ||
-          Number(hash.CacheSchema ?? '0') !== Number(argv[2]) ||
-          hash.Quota === undefined
-        ) {
-          return -1;
-        }
-        const quota = Number(hash.Quota);
-        const amount = Number(argv[0]);
-        if (!Number.isFinite(quota) || quota < amount) {
-          return 0;
-        }
-        hash.Quota = String(quota - amount);
-        return 1;
-      }
-
-      if (script === TOKEN_QUOTA_RESERVE_LUA) {
-        const [cacheKey] = keys;
-        purgeIfExpired(cacheKey);
-        const hash = hashes.get(cacheKey);
-        if (
-          !hash ||
-          Number(hash.Id ?? '0') !== Number(argv[1]) ||
-          hash.RemainQuota === undefined ||
-          hash.UsedQuota === undefined
-        ) {
-          return -1;
-        }
-        const remain = Number(hash.RemainQuota);
-        const used = Number(hash.UsedQuota);
-        const amount = Number(argv[0]);
-        if (!Number.isFinite(remain) || remain < amount) {
-          return 0;
-        }
-        hash.RemainQuota = String(remain - amount);
-        hash.UsedQuota = String(used + amount);
-        hash.AccessedTime = argv[2];
-        return 1;
-      }
-
-      if (script === TOKEN_QUOTA_DELTA_RESERVE_LUA) {
-        const [cacheKey] = keys;
-        purgeIfExpired(cacheKey);
-        const hash = hashes.get(cacheKey);
-        if (
-          !hash ||
-          Number(hash.Id ?? '0') !== Number(argv[1]) ||
-          hash.RemainQuota === undefined ||
-          hash.UsedQuota === undefined
-        ) {
-          return -1;
-        }
-        const delta = Number(argv[0]);
-        hash.RemainQuota = String(Number(hash.RemainQuota) + delta);
-        hash.UsedQuota = String(Number(hash.UsedQuota) - delta);
-        hash.AccessedTime = argv[2];
-        return 1;
       }
 
       if (script === NOTIFY_LIMIT_LUA) {

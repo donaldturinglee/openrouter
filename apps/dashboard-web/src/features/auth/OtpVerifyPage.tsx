@@ -1,6 +1,5 @@
 import {
   Alert,
-  Button,
   FormControl,
   NativeSelect,
   Text,
@@ -195,9 +194,14 @@ export function OtpVerifyPage() {
             </FormControl>
           )}
 
-          <Button type="submit" variant="primary" block disabled={submitting}>
+          <button
+            type="submit"
+            className="gc-auth-btn-primary"
+            aria-busy={submitting}
+            disabled={submitting}
+          >
             {submitting ? t('Verifying...') : t('Verify & Sign In')}
-          </Button>
+          </button>
         </form>
       )}
     </AuthShell>

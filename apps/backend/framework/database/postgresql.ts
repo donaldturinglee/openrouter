@@ -131,7 +131,7 @@ export function createDrizzleDb(pool: pg.Pool): DatabaseClient {
   return drizzle({client: pool});
 }
 
-const REQUIRED_BIGINT_USER_COLUMNS = ['quota', 'used_quota'] as const;
+const REQUIRED_BIGINT_USER_COLUMNS = ['used_quota'] as const;
 
 /**
  * Startup safety check ensuring `users` quota columns use 64-bit PostgreSQL `BIGINT` (`int8`).
@@ -161,7 +161,7 @@ export async function ensureUserQuotaColumnsBigInt(
       FROM information_schema.columns
      WHERE table_schema = current_schema()
        AND table_name = 'users'
-       AND column_name IN ('quota', 'used_quota')
+       AND column_name = 'used_quota'
   `);
 
   const typesByColumn = new Map<string, string>();

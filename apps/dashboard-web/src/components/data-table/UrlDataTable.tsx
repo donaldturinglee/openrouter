@@ -1,9 +1,7 @@
 import {
-  Button,
   Card,
   Checkbox,
   EmptyState,
-  NativeSelect,
   Spinner,
   Table,
   Text,
@@ -13,24 +11,23 @@ import type {DragEvent, ReactNode} from 'react';
 import {useTranslation} from '@/stores/locale';
 import {formatNumber} from '@/utilities/format';
 
+import {TablePagination, type TablePaginationProps} from './TablePagination';
+
 /** Declarative column definition for `UrlDataTable`, supporting both desktop cells and mobile cards. */
 export interface UrlDataTableColumn<Row> {
   readonly id: string;
   readonly header: ReactNode;
   readonly align?: 'start' | 'end';
+  readonly width?: string;
   readonly sortableKey?: string;
   readonly hideOnMobileCard?: boolean;
   readonly renderCell: (row: Row, index: number) => ReactNode;
 }
 
 /** Props for `UrlDataTable`. */
-export interface UrlDataTableProps<Row> {
+export interface UrlDataTableProps<Row> extends TablePaginationProps {
   readonly ariaLabel: string;
   readonly items: readonly Row[];
-  readonly total: number;
-  readonly page: number;
-  readonly pageSize: number;
-  readonly pageSizeOptions?: readonly number[];
   readonly isLoading?: boolean;
   readonly emptyTitle: string;
   readonly emptyDescription?: string;
@@ -42,8 +39,6 @@ export interface UrlDataTableProps<Row> {
   readonly sortBy?: string;
   readonly sortOrder?: 'asc' | 'desc';
   readonly onToggleSort?: (sortKey: string) => void;
-  readonly onPageChange: (nextPage: number) => void;
-  readonly onPageSizeChange?: (nextSize: number) => void;
   readonly selectable?: boolean;
   readonly selectedKeys?: ReadonlySet<string | number>;
   readonly onSelectionChange?: (nextKeys: Set<string | number>) => void;
@@ -67,7 +62,7 @@ export function UrlDataTable<Row>(props: UrlDataTableProps<Row>) {
     total,
     page,
     pageSize,
-    pageSizeOptions = [10, 20, 50, 100],
+    pageSizeOptions,
     isLoading = false,
     emptyTitle,
     emptyDescription,
@@ -90,7 +85,6 @@ export function UrlDataTable<Row>(props: UrlDataTableProps<Row>) {
     onRowDrop,
   } = props;
 
-  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
   const allCurrentSelected =
     selectable &&
     items.length > 0 &&
@@ -130,6 +124,13 @@ export function UrlDataTable<Row>(props: UrlDataTableProps<Row>) {
     onSelectionChange(next);
   };
 
+  // Base UI uses CSS grid for the table, including selection and action cells.
+  const gridTemplateColumns = [
+    ...(selectable ? ['2.5rem'] : []),
+    ...columns.map((column) => column.width ?? 'minmax(7rem, 1fr)'),
+    ...(renderRowActions ? ['max-content'] : []),
+  ].join(' ');
+
   return (
     <Card padding="none" className="overflow-hidden">
       {bulkToolbar && selectable && selectedKeys && selectedKeys.size > 0 && (
@@ -157,7 +158,11 @@ export function UrlDataTable<Row>(props: UrlDataTableProps<Row>) {
         <>
           {/* Desktop Table (`>= 640px`) */}
           <div className="hidden overflow-x-auto sm:block">
-            <Table aria-label={ariaLabel} className="w-full text-sm">
+            <Table
+              aria-label={ariaLabel}
+              gridTemplateColumns={gridTemplateColumns}
+              className="w-full text-sm"
+            >
               <Table.Head>
                 <Table.Row>
                   {selectable && (
@@ -307,56 +312,14 @@ export function UrlDataTable<Row>(props: UrlDataTableProps<Row>) {
         </>
       )}
 
-      {/* URL-Synchronized Pagination Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3">
-        <div className="flex items-center gap-3">
-          <Text size="small" className="text-ink-muted">
-            {t('Total')}: {formatNumber(total, language)}
-          </Text>
-          {onPageSizeChange && (
-            <div className="flex items-center gap-1.5">
-              <Text size="small" className="text-ink-muted">
-                {t('Rows')}:
-              </Text>
-              <NativeSelect
-                aria-label={t('Page size')}
-                value={String(pageSize)}
-                onChange={(e) => onPageSizeChange(Number(e.target.value))}
-              >
-                {pageSizeOptions.map((opt) => (
-                  <NativeSelect.Option key={opt} value={String(opt)}>
-                    {opt}
-                  </NativeSelect.Option>
-                ))}
-              </NativeSelect>
-            </div>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="small"
-            variant="default"
-            disabled={page <= 1}
-            onClick={() => onPageChange(Math.max(1, page - 1))}
-          >
-            {t('Previous')}
-          </Button>
-          <Text size="small">
-            {formatNumber(page, language)} /{' '}
-            {formatNumber(totalPages, language)}
-          </Text>
-          <Button
-            type="button"
-            size="small"
-            variant="default"
-            disabled={page >= totalPages}
-            onClick={() => onPageChange(Math.min(totalPages, page + 1))}
-          >
-            {t('Next')}
-          </Button>
-        </div>
-      </div>
+      <TablePagination
+        total={total}
+        page={page}
+        pageSize={pageSize}
+        pageSizeOptions={pageSizeOptions}
+        onPageChange={onPageChange}
+        onPageSizeChange={onPageSizeChange}
+      />
     </Card>
   );
 }

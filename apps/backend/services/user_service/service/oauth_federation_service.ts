@@ -25,7 +25,8 @@ import {
   type CustomOauthProviderRow,
 } from '../domain/oauth.js';
 import {passkeyCredentials} from '../domain/security_mfa.js';
-import {users, type UserRow} from '../domain/user.js';
+import {accounts, users, type UserRow} from '../domain/user.js';
+import {selectUsers, userFields} from '../repository/user_repository.js';
 import {
   consumeAuthFlowWithAction,
   createAuthFlow,
@@ -1463,9 +1464,7 @@ export class OauthFederationService {
       return Boolean(b);
     }
 
-    const [u] = await this.deps.db
-      .select()
-      .from(users)
+    const [u] = await selectUsers(this.deps.db)
       .where(eq(users.id, params.userId))
       .limit(1);
     if (!u) {
@@ -1499,9 +1498,7 @@ export class OauthFederationService {
     let userEmail = '';
 
     await this.deps.db.transaction(async (tx) => {
-      const [u] = await tx
-        .select()
-        .from(users)
+      const [u] = await selectUsers(tx)
         .where(and(eq(users.id, params.userId), isNull(users.deletedAt)))
         .limit(1);
       if (!u) {
@@ -1541,17 +1538,18 @@ export class OauthFederationService {
       } else {
         const colCheck =
           params.slug === 'github'
-            ? eq(users.githubId, params.externalId)
+            ? eq(accounts.githubId, params.externalId)
             : params.slug === 'discord'
-              ? eq(users.discordId, params.externalId)
+              ? eq(accounts.discordId, params.externalId)
               : params.slug === 'linuxdo'
-                ? eq(users.linuxDoId, params.externalId)
+                ? eq(accounts.linuxDoId, params.externalId)
                 : params.slug === 'oidc'
-                  ? eq(users.oidcId, params.externalId)
-                  : eq(users.telegramId, params.externalId);
+                  ? eq(accounts.oidcId, params.externalId)
+                  : eq(accounts.telegramId, params.externalId);
         const [conflict] = await tx
           .select({id: users.id})
           .from(users)
+          .innerJoin(accounts, eq(accounts.userId, users.id))
           .where(
             and(colCheck, ne(users.id, params.userId), isNull(users.deletedAt)),
           )
@@ -1574,7 +1572,10 @@ export class OauthFederationService {
                 : params.slug === 'oidc'
                   ? {oidcId: params.externalId}
                   : {telegramId: params.externalId};
-        await tx.update(users).set(setPatch).where(eq(users.id, params.userId));
+        await tx
+          .update(accounts)
+          .set(setPatch)
+          .where(eq(accounts.userId, params.userId));
       }
     });
 
@@ -1602,9 +1603,10 @@ export class OauthFederationService {
 
     if (params.customProvider) {
       const rows = await this.deps.db
-        .select({user: users})
+        .select(userFields)
         .from(userOauthBindings)
         .innerJoin(users, eq(userOauthBindings.userId, users.id))
+        .innerJoin(accounts, eq(accounts.userId, users.id))
         .where(
           and(
             eq(userOauthBindings.providerId, params.customProvider.id),
@@ -1613,26 +1615,25 @@ export class OauthFederationService {
           ),
         )
         .limit(1);
-      user = rows[0]?.user;
+      user = rows[0];
     } else if (params.slug === 'github') {
       // 1. Primary lookup by permanent numeric ID (`ROADMAP.md:347`)
-      const [exactNumeric] = await this.deps.db
-        .select()
-        .from(users)
+      const [exactNumeric] = await selectUsers(this.deps.db)
         .where(
-          and(eq(users.githubId, params.externalId), isNull(users.deletedAt)),
+          and(
+            eq(accounts.githubId, params.externalId),
+            isNull(users.deletedAt),
+          ),
         )
         .limit(1);
       user = exactNumeric;
 
       // 2. Two-branch Legacy Login-Name Migration (`ROADMAP.md:347`)!
       if (!user && params.extUsername && !/^\d+$/.test(params.extUsername)) {
-        const [legacyUser] = await this.deps.db
-          .select()
-          .from(users)
+        const [legacyUser] = await selectUsers(this.deps.db)
           .where(
             and(
-              eq(users.githubId, params.extUsername),
+              eq(accounts.githubId, params.extUsername),
               isNull(users.deletedAt),
             ),
           )
@@ -1707,9 +1708,9 @@ export class OauthFederationService {
           // Verified match -> atomically rewrite `github_id` to permanent numeric ID!
           await this.deps.db.transaction(async (tx) => {
             await tx
-              .update(users)
+              .update(accounts)
               .set({githubId: params.externalId})
-              .where(eq(users.id, legacyUser.id));
+              .where(eq(accounts.userId, legacyUser.id));
             await this.claimExternalIdentityInTx(tx, {
               providerType: 'builtin',
               providerKey: 'github',
@@ -1722,11 +1723,12 @@ export class OauthFederationService {
         }
       }
     } else if (params.slug === 'telegram') {
-      const [tgUser] = await this.deps.db
-        .select()
-        .from(users)
+      const [tgUser] = await selectUsers(this.deps.db)
         .where(
-          and(eq(users.telegramId, params.externalId), isNull(users.deletedAt)),
+          and(
+            eq(accounts.telegramId, params.externalId),
+            isNull(users.deletedAt),
+          ),
         )
         .limit(1);
       if (!tgUser) {
@@ -1740,13 +1742,11 @@ export class OauthFederationService {
     } else {
       const colPred =
         params.slug === 'discord'
-          ? eq(users.discordId, params.externalId)
+          ? eq(accounts.discordId, params.externalId)
           : params.slug === 'linuxdo'
-            ? eq(users.linuxDoId, params.externalId)
-            : eq(users.oidcId, params.externalId);
-      const [found] = await this.deps.db
-        .select()
-        .from(users)
+            ? eq(accounts.linuxDoId, params.externalId)
+            : eq(accounts.oidcId, params.externalId);
+      const [found] = await selectUsers(this.deps.db)
         .where(and(colPred, isNull(users.deletedAt)))
         .limit(1);
       user = found;
@@ -1864,10 +1864,8 @@ export class OauthFederationService {
     userAgent: string;
   }): Promise<OauthCallbackOutcome> {
     const wechatId = await this.resolveWeChatExternalId(params.code);
-    const [user] = await this.deps.db
-      .select()
-      .from(users)
-      .where(and(eq(users.wechatId, wechatId), isNull(users.deletedAt)))
+    const [user] = await selectUsers(this.deps.db)
+      .where(and(eq(accounts.wechatId, wechatId), isNull(users.deletedAt)))
       .limit(1);
 
     if (!user) {
@@ -1920,9 +1918,10 @@ export class OauthFederationService {
       const [conflict] = await tx
         .select({id: users.id})
         .from(users)
+        .innerJoin(accounts, eq(accounts.userId, users.id))
         .where(
           and(
-            eq(users.wechatId, wechatId),
+            eq(accounts.wechatId, wechatId),
             ne(users.id, params.actor.userId),
             isNull(users.deletedAt),
           ),
@@ -1942,10 +1941,10 @@ export class OauthFederationService {
         nowSec,
       });
       const [updated] = await tx
-        .update(users)
+        .update(accounts)
         .set({wechatId})
-        .where(eq(users.id, params.actor.userId))
-        .returning({email: users.email});
+        .where(eq(accounts.userId, params.actor.userId))
+        .returning({email: accounts.email});
       userEmail = updated?.email ?? '';
     });
 
@@ -1965,9 +1964,7 @@ export class OauthFederationService {
   // ==========================================================================
 
   async listUserBindings(targetUserId: number) {
-    const [u] = await this.deps.db
-      .select()
-      .from(users)
+    const [u] = await selectUsers(this.deps.db)
       .where(and(eq(users.id, targetUserId), isNull(users.deletedAt)))
       .limit(1);
     if (!u) {
@@ -2103,9 +2100,7 @@ export class OauthFederationService {
       await tx.execute(
         sql`SELECT id FROM users WHERE id = ${params.targetUserId} FOR UPDATE`,
       );
-      const [u] = await tx
-        .select()
-        .from(users)
+      const [u] = await selectUsers(tx)
         .where(and(eq(users.id, params.targetUserId), isNull(users.deletedAt)))
         .limit(1);
       if (!u) {
@@ -2234,9 +2229,7 @@ export class OauthFederationService {
       await tx.execute(
         sql`SELECT id FROM users WHERE id = ${params.targetUserId} FOR UPDATE`,
       );
-      const [u] = await tx
-        .select()
-        .from(users)
+      const [u] = await selectUsers(tx)
         .where(and(eq(users.id, params.targetUserId), isNull(users.deletedAt)))
         .limit(1);
       if (!u) {
@@ -2323,9 +2316,9 @@ export class OauthFederationService {
                     : {wechatId: ''};
 
       await tx
-        .update(users)
+        .update(accounts)
         .set(patch)
-        .where(eq(users.id, params.targetUserId));
+        .where(eq(accounts.userId, params.targetUserId));
 
       if (prevExtId && bt !== 'email') {
         await tx

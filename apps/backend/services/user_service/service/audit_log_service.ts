@@ -23,6 +23,7 @@ import {
   type AuditLogRow,
 } from '../domain/audit_log.js';
 import {users} from '../domain/user.js';
+import {userLevel} from '../repository/user_repository.js';
 
 const SENSITIVE_METADATA_KEYS = new Set([
   'password',
@@ -370,7 +371,7 @@ export class AuditLogService {
       const rootRows = await this.deps.primaryDb
         .select({id: users.id})
         .from(users)
-        .where(gte(users.role, USER_ROLE.ROOT));
+        .where(gte(userLevel, USER_ROLE.ROOT));
       const rootIds = rootRows.map((r) => r.id);
 
       predicates.push(sql`${auditLogs.actorRole} < ${USER_ROLE.ROOT}`);

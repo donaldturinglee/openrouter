@@ -1,6 +1,8 @@
 import {
   bigint,
   boolean,
+  check,
+  primaryKey,
   char,
   index,
   integer,
@@ -10,6 +12,8 @@ import {
   uniqueIndex,
   varchar,
 } from 'drizzle-orm/pg-core';
+import {sql} from 'drizzle-orm';
+import {users} from './user.js';
 
 /**
  * Scoped personal access tokens (`user_access_tokens`, `ROADMAP.md:353-354`).
@@ -41,55 +45,77 @@ export const userAccessTokens = pgTable(
 export type UserAccessTokenRow = typeof userAccessTokens.$inferSelect;
 export type NewUserAccessTokenRow = typeof userAccessTokens.$inferInsert;
 
-/**
- * Flat 4-tuple Casbin policy rules (`casbin_rule`, `ROADMAP.md:353, 355`):
- * `(ptype='p', v0=subject, v1=resource, v2=action, v3='allow'|'deny')`.
- */
-export const casbinRule = pgTable(
-  'casbin_rule',
-  {
-    id: serial('id').primaryKey(),
-    ptype: varchar('ptype', {length: 16}).notNull().default('p'),
-    v0: varchar('v0', {length: 128}).notNull().default(''),
-    v1: varchar('v1', {length: 128}).notNull().default(''),
-    v2: varchar('v2', {length: 128}).notNull().default(''),
-    v3: varchar('v3', {length: 128}).notNull().default('allow'),
-    v4: varchar('v4', {length: 128}).notNull().default(''),
-    v5: varchar('v5', {length: 128}).notNull().default(''),
-  },
-  (table) => [
-    uniqueIndex('unique_casbin_rule_tuple').on(
-      table.ptype,
-      table.v0,
-      table.v1,
-      table.v2,
-      table.v3,
-      table.v4,
-      table.v5,
-    ),
-    index('idx_casbin_rule_subject').on(table.ptype, table.v0),
-  ],
-);
-
-export type CasbinRuleRow = typeof casbinRule.$inferSelect;
-export type NewCasbinRuleRow = typeof casbinRule.$inferInsert;
-
-/**
- * RBAC roles metadata catalog (`authz_roles`, `ROADMAP.md:353, 355`).
- */
-export const authzRoles = pgTable(
-  'authz_roles',
+/** Built-in roles carry a console level. An optional personal role stores a user's permission exceptions. */
+export const roles = pgTable(
+  'roles',
   {
     id: serial('id').primaryKey(),
     code: varchar('code', {length: 64}).notNull(),
     name: varchar('name', {length: 128}).notNull(),
     description: text('description').notNull().default(''),
     builtin: boolean('builtin').notNull().default(false),
+    level: integer('level').notNull().default(0),
+    ownerUserId: integer('owner_user_id').references(() => users.id, {
+      onDelete: 'cascade',
+    }),
     createdAt: bigint('created_at', {mode: 'number'}).notNull().default(0),
     updatedAt: bigint('updated_at', {mode: 'number'}).notNull().default(0),
   },
-  (table) => [uniqueIndex('unique_authz_roles_code').on(table.code)],
+  (t) => [
+    uniqueIndex('unique_roles_code').on(t.code),
+    uniqueIndex('unique_roles_owner').on(t.ownerUserId),
+    check(
+      'roles_personal_level',
+      sql`${t.ownerUserId} IS NULL OR (${t.level}=0 AND NOT ${t.builtin})`,
+    ),
+  ],
 );
 
-export type AuthzRoleRow = typeof authzRoles.$inferSelect;
-export type NewAuthzRoleRow = typeof authzRoles.$inferInsert;
+export const permissions = pgTable(
+  'permissions',
+  {
+    id: serial('id').primaryKey(),
+    resource: varchar('resource', {length: 128}).notNull(),
+    action: varchar('action', {length: 128}).notNull(),
+  },
+  (t) => [
+    uniqueIndex('unique_permissions_resource_action').on(t.resource, t.action),
+  ],
+);
+
+export const userRoles = pgTable(
+  'user_roles',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, {onDelete: 'cascade'}),
+    roleId: integer('role_id')
+      .notNull()
+      .references(() => roles.id, {onDelete: 'cascade'}),
+  },
+  (t) => [
+    primaryKey({columns: [t.userId, t.roleId]}),
+    index('index_user_roles_role').on(t.roleId),
+  ],
+);
+
+export const rolePermissions = pgTable(
+  'role_permissions',
+  {
+    roleId: integer('role_id')
+      .notNull()
+      .references(() => roles.id, {onDelete: 'cascade'}),
+    permissionId: integer('permission_id')
+      .notNull()
+      .references(() => permissions.id, {onDelete: 'cascade'}),
+    effect: varchar('effect', {length: 5})
+      .$type<'allow' | 'deny'>()
+      .notNull()
+      .default('allow'),
+  },
+  (t) => [
+    primaryKey({columns: [t.roleId, t.permissionId]}),
+    index('index_role_permissions_permission').on(t.permissionId),
+    check('role_permissions_effect', sql`${t.effect} IN ('allow','deny')`),
+  ],
+);

@@ -1,7 +1,10 @@
 import {
   AppsRegular,
+  ChevronDownRegular,
+  ChevronRightRegular,
+  ChevronUpDownRegular,
   CodeRegular,
-  DataUsageRegular,
+  DocumentTextRegular,
   GaugeRegular,
   KeyRegular,
   NavigationRegular,
@@ -9,17 +12,17 @@ import {
   PanelLeftExpandRegular,
   PeopleRegular,
   PersonRegular,
+  PulseRegular,
   SettingsRegular,
   ShieldLockRegular,
   SignOutRegular,
   SparkleRegular,
-  WalletRegular,
 } from '@gamecrafters/base-ui-icons';
 import {
   ActionList,
+  ActionMenu,
   Avatar,
   Badge,
-  Button,
   Drawer,
   IconButton,
   Tooltip,
@@ -47,115 +50,97 @@ interface SidebarNavEntry {
   icon: IconButtonProps['icon'];
 }
 
-const SIDEBAR_GROUPS: ReadonlyArray<{
-  groupKey: string;
-  adminOnly?: boolean;
-  items: readonly SidebarNavEntry[];
-}> = [
+const ACCOUNT_LINKS = [
+  {key: 'profile', labelKey: 'Profile', to: '/profile', icon: PersonRegular},
   {
-    groupKey: 'Console',
-    items: [
-      {
-        key: 'overview',
-        labelKey: 'Dashboard',
-        to: '/overview',
-        icon: GaugeRegular,
-      },
-      {
-        key: 'pricing',
-        labelKey: 'Model Square',
-        to: '/pricing',
-        icon: SparkleRegular,
-      },
-      {
-        key: 'rankings',
-        labelKey: 'Rankings',
-        to: '/rankings',
-        icon: DataUsageRegular,
-      },
-      {key: 'keys', labelKey: 'API Keys', to: '/keys', icon: KeyRegular},
-      {
-        key: 'usage-logs',
-        labelKey: 'Usage Logs',
-        to: '/usage-logs/common',
-        icon: DataUsageRegular,
-      },
-      {
-        key: 'audit-logs',
-        labelKey: 'Audit Logs',
-        to: '/usage-logs/audit',
-        icon: ShieldLockRegular,
-      },
-      {
-        key: 'task-logs',
-        labelKey: 'Task Logs',
-        to: '/usage-logs/task',
-        icon: DataUsageRegular,
-      },
-      {
-        key: 'drawing-logs',
-        labelKey: 'Drawing Logs',
-        to: '/usage-logs/drawing',
-        icon: SparkleRegular,
-      },
-    ],
+    key: 'security',
+    labelKey: 'Security',
+    to: '/security',
+    icon: ShieldLockRegular,
   },
-  {
-    groupKey: 'Profile',
-    items: [
-      {key: 'wallet', labelKey: 'Wallet', to: '/wallet', icon: WalletRegular},
-      {
-        key: 'profile',
-        labelKey: 'Profile',
-        to: '/profile',
-        icon: PersonRegular,
-      },
-      {
-        key: 'security',
-        labelKey: 'Security & Access',
-        to: '/security',
-        icon: ShieldLockRegular,
-      },
-    ],
-  },
-  {
-    groupKey: 'System Settings',
-    adminOnly: true,
-    items: [
-      {
-        key: 'channels',
-        labelKey: 'Channels',
-        to: '/channels',
-        icon: AppsRegular,
-      },
-      {
-        key: 'models',
-        labelKey: 'Model Metadata',
-        to: '/models/metadata',
-        icon: SparkleRegular,
-      },
-      {key: 'users', labelKey: 'Users', to: '/users', icon: PeopleRegular},
-      {
-        key: 'request-processing',
-        labelKey: 'Request Processing',
-        to: '/request-processing',
-        icon: CodeRegular,
-      },
-      {
-        key: 'system-info',
-        labelKey: 'System Info',
-        to: '/system-info',
-        icon: GaugeRegular,
-      },
-      {
-        key: 'settings',
-        labelKey: 'System Settings',
-        to: '/system-settings',
-        icon: SettingsRegular,
-      },
-    ],
-  },
+] satisfies SidebarNavEntry[];
+
+const LOGS_LINK: SidebarNavEntry = {
+  key: 'logs',
+  labelKey: 'Logs',
+  to: '/usage-logs',
+  icon: DocumentTextRegular,
+};
+
+const CONSOLE_ITEMS: SidebarNavEntry[] = [
+  {key: 'overview', labelKey: 'Dashboard', to: '/overview', icon: GaugeRegular},
+  {key: 'keys', labelKey: 'API Keys', to: '/keys', icon: KeyRegular},
 ];
+
+const SETTINGS_ITEMS: SidebarNavEntry[] = [
+  {
+    key: 'channels',
+    labelKey: 'Channels',
+    to: '/channels',
+    icon: AppsRegular,
+  },
+  {
+    key: 'models',
+    labelKey: 'Model Management',
+    to: '/models',
+    icon: SparkleRegular,
+  },
+  {key: 'users', labelKey: 'Users', to: '/users', icon: PeopleRegular},
+  {
+    key: 'rules',
+    labelKey: 'Rules',
+    to: '/rules',
+    icon: CodeRegular,
+  },
+  {
+    key: 'system-info',
+    labelKey: 'System Info',
+    to: '/system-info',
+    icon: GaugeRegular,
+  },
+  {
+    key: 'settings',
+    labelKey: 'System Settings',
+    to: '/system-settings',
+    icon: SettingsRegular,
+  },
+  LOGS_LINK,
+];
+
+function SystemMonitoring({
+  children,
+  active,
+}: {
+  children: ReactNode;
+  active: boolean;
+}) {
+  const {t} = useTranslation();
+  const [expanded, setExpanded] = useState(true);
+  const Chevron = expanded ? ChevronDownRegular : ChevronRightRegular;
+
+  return (
+    <ActionList.Item
+      aria-expanded={expanded}
+      active={active && !expanded}
+      onSelect={() => setExpanded((value) => !value)}
+    >
+      <ActionList.LeadingVisual>
+        <PulseRegular size={18} />
+      </ActionList.LeadingVisual>
+      {t('System Monitoring')}
+      <ActionList.TrailingVisual>
+        <Chevron size={16} aria-hidden />
+      </ActionList.TrailingVisual>
+      {expanded && (
+        <ActionList.SubItem>
+          <ActionList variant="full" className="pl-6">
+            {children}
+          </ActionList>
+        </ActionList.SubItem>
+      )}
+    </ActionList.Item>
+  );
+}
 
 function SidebarMenuContent(props: {
   collapsed: boolean;
@@ -168,9 +153,15 @@ function SidebarMenuContent(props: {
     pathname === item.to ||
     pathname.startsWith(`${item.to}/`) ||
     (item.key === 'overview' && pathname.startsWith('/dashboard/'));
-  const visibleGroups = SIDEBAR_GROUPS.filter(
-    (g) => !g.adminOnly || props.isAdmin,
-  );
+  const visibleGroups = [
+    {
+      groupKey: 'Console',
+      items: props.isAdmin ? CONSOLE_ITEMS : [...CONSOLE_ITEMS, LOGS_LINK],
+    },
+  ];
+  if (props.isAdmin) {
+    visibleGroups.push({groupKey: 'System Settings', items: SETTINGS_ITEMS});
+  }
 
   if (props.collapsed) {
     return (
@@ -206,7 +197,7 @@ function SidebarMenuContent(props: {
           {group.items.map((item) => {
             const Icon = item.icon as ElementType;
             const active = isActive(item);
-            return (
+            const link = (
               <LinkItem
                 key={item.key}
                 as={Link}
@@ -220,6 +211,13 @@ function SidebarMenuContent(props: {
                 {t(item.labelKey)}
               </LinkItem>
             );
+            return item === LOGS_LINK && props.isAdmin ? (
+              <SystemMonitoring key={item.key} active={active}>
+                {link}
+              </SystemMonitoring>
+            ) : (
+              link
+            );
           })}
           {groupIndex < visibleGroups.length - 1 && <ActionList.Divider />}
         </ActionList.Group>
@@ -228,13 +226,92 @@ function SidebarMenuContent(props: {
   );
 }
 
-/** Editorial Developer Console shell featuring collapsible sidebar, top bar, user menu, theme switch, and 7-locale switcher. */
-export function AuthenticatedLayout(props: {children?: ReactNode}) {
+function SidebarAccount({
+  name,
+  collapsed = false,
+  onNavigate,
+}: {
+  name: string;
+  collapsed?: boolean;
+  onNavigate?: () => void;
+}) {
   const {t} = useTranslation();
   const navigate = useNavigate();
+
+  const handleSignOut = async () => {
+    onNavigate?.();
+    await executeLogout();
+    await navigate('/signin', {replace: true});
+  };
+
+  return (
+    <ActionMenu>
+      <ActionMenu.Anchor>
+        <button
+          type="button"
+          aria-label={t('Account menu for {{name}}', {name})}
+          title={name}
+          className="flex w-full min-w-0 cursor-pointer items-center justify-center gap-2.5 rounded-lg p-1.5 text-ink transition-colors hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent-line aria-expanded:bg-selected"
+        >
+          <Avatar size={32} className="shrink-0">
+            <Avatar.Fallback name={name} />
+          </Avatar>
+          {!collapsed && (
+            <>
+              <span className="flex-1 truncate text-left text-[13.5px] font-medium">
+                {name}
+              </span>
+              <ChevronUpDownRegular
+                size={16}
+                className="shrink-0 text-ink-muted"
+                aria-hidden
+              />
+            </>
+          )}
+        </button>
+      </ActionMenu.Anchor>
+      <ActionMenu.Overlay
+        side={collapsed ? 'outside-right' : 'outside-top'}
+        align={collapsed ? 'end' : 'start'}
+        width="xsmall"
+      >
+        <ActionList>
+          {ACCOUNT_LINKS.map(({key, labelKey, to, icon: Icon}) => (
+            <ActionList.Item
+              key={key}
+              onSelect={() => {
+                onNavigate?.();
+                void navigate(to);
+              }}
+            >
+              <ActionList.LeadingVisual>
+                <Icon size={18} />
+              </ActionList.LeadingVisual>
+              {t(labelKey)}
+            </ActionList.Item>
+          ))}
+          <ActionList.Divider />
+          <ActionList.Item
+            variant="danger"
+            onSelect={() => void handleSignOut()}
+          >
+            <ActionList.LeadingVisual>
+              <SignOutRegular size={18} />
+            </ActionList.LeadingVisual>
+            {t('Sign out')}
+          </ActionList.Item>
+        </ActionList>
+      </ActionMenu.Overlay>
+    </ActionMenu>
+  );
+}
+
+export function AuthenticatedLayout(props: {children?: ReactNode}) {
+  const {t} = useTranslation();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const user = useAuthStore((state) => state.user);
+  const displayName = user?.display_name || user?.username;
   const isAdmin = (user?.role ?? 0) >= 10;
 
   const isSidebarCollapsed = useLayoutStore(
@@ -243,11 +320,9 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
   const toggleSidebar = useLayoutStore((state) => state.toggleSidebar);
   const systemName = useSystemConfigStore((state) => state.systemName);
   const version = useSystemConfigStore((state) => state.version);
-
-  const handleSignOut = async () => {
-    await executeLogout();
-    await navigate('/signin', {replace: true});
-  };
+  const toggleLabel = isSidebarCollapsed
+    ? t('Expand sidebar')
+    : t('Collapse sidebar');
 
   return (
     <div className="isolate flex min-h-dvh min-w-0 bg-canvas text-ink">
@@ -265,21 +340,33 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
         }`}
       >
         <div
-          className={`flex h-16 items-center border-b border-line ${
-            isSidebarCollapsed ? 'justify-center px-2' : 'px-4'
+          className={`flex h-16 shrink-0 items-center gap-2 border-b border-line ${
+            isSidebarCollapsed
+              ? 'justify-center'
+              : 'justify-between pr-2.5 pl-4'
           }`}
         >
-          <Link
-            to="/"
-            aria-label={systemName}
-            className="flex min-w-0 items-center text-ink no-underline transition-opacity hover:opacity-80"
-          >
-            <span className="truncate font-serif text-[19px] font-medium tracking-[-0.02em]">
-              {isSidebarCollapsed
-                ? systemName.slice(0, 2).toUpperCase()
-                : systemName}
-            </span>
-          </Link>
+          {!isSidebarCollapsed && (
+            <Link
+              to="/"
+              className="min-w-0 truncate font-serif text-[19px] font-medium tracking-[-0.02em] text-ink no-underline transition-opacity hover:opacity-80"
+            >
+              {systemName}
+            </Link>
+          )}
+          <IconButton
+            className="sidebar-toggle"
+            variant="invisible"
+            icon={
+              isSidebarCollapsed
+                ? PanelLeftExpandRegular
+                : PanelLeftContractRegular
+            }
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            aria-expanded={!isSidebarCollapsed}
+            onClick={toggleSidebar}
+          />
         </div>
 
         <div className="flex-1 overflow-y-auto px-2.5 py-2.5">
@@ -289,14 +376,9 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
           />
         </div>
 
-        {!isSidebarCollapsed && (
-          <div className="flex items-center justify-between border-t border-line px-4 py-3">
-            <span className="font-mono text-[11px] tracking-[0.04em] text-ink-muted uppercase">
-              {t('Console')}
-            </span>
-            <Badge variant="outline" size="small">
-              {formatDisplayVersion(version)}
-            </Badge>
+        {displayName && (
+          <div className="flex shrink-0 justify-center border-t border-line px-2.5 py-2">
+            <SidebarAccount name={displayName} collapsed={isSidebarCollapsed} />
           </div>
         )}
       </aside>
@@ -318,6 +400,14 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
               onNavigate={() => setMobileDrawerOpen(false)}
             />
           </Drawer.Body>
+          {displayName && (
+            <Drawer.Footer>
+              <SidebarAccount
+                name={displayName}
+                onNavigate={() => setMobileDrawerOpen(false)}
+              />
+            </Drawer.Footer>
+          )}
         </Drawer>
       )}
 
@@ -333,54 +423,17 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
                   onClick={() => setMobileDrawerOpen(true)}
                 />
               </div>
-              <div className="hidden lg:block">
-                <IconButton
-                  variant="invisible"
-                  icon={
-                    isSidebarCollapsed
-                      ? PanelLeftExpandRegular
-                      : PanelLeftContractRegular
-                  }
-                  aria-label={
-                    isSidebarCollapsed
-                      ? t('Expand sidebar')
-                      : t('Collapse sidebar')
-                  }
-                  onClick={toggleSidebar}
-                />
-              </div>
               <Link to="/" className="gc-nav-pill hidden sm:inline-flex">
                 {t('Home')}
               </Link>
             </div>
 
-            <div className="flex items-center gap-2">
-              {user && (
-                <div className="flex items-center gap-2">
-                  <Link
-                    to="/profile"
-                    className="flex items-center gap-2 rounded-full border border-line bg-canvas py-1 pr-3 pl-1 text-ink no-underline transition-colors hover:bg-hover"
-                  >
-                    <Avatar size={26}>
-                      <Avatar.Fallback
-                        name={user.display_name || user.username}
-                      />
-                    </Avatar>
-                    <span className="hidden text-[13.5px] font-medium text-ink sm:inline">
-                      {user.display_name || user.username}
-                    </span>
-                  </Link>
-                  <Button
-                    type="button"
-                    variant="invisible"
-                    size="small"
-                    leadingVisual={SignOutRegular}
-                    onClick={() => void handleSignOut()}
-                  >
-                    {t('Sign out')}
-                  </Button>
-                </div>
-              )}
+            <div className="flex items-center gap-1.5">
+              <Badge variant="outline" size="small" className="mr-1.5">
+                {formatDisplayVersion(version)}
+              </Badge>
+              <LanguageSwitcher />
+              <ThemeSwitch />
             </div>
           </header>
 
@@ -392,16 +445,6 @@ export function AuthenticatedLayout(props: {children?: ReactNode}) {
               {props.children ?? <Outlet />}
             </Suspense>
           </main>
-
-          <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-2.5 text-[12.5px] text-ink-muted sm:px-6 lg:px-8">
-            <span>
-              © {new Date().getFullYear()} {systemName}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <LanguageSwitcher />
-              <ThemeSwitch />
-            </div>
-          </footer>
         </div>
       </div>
     </div>

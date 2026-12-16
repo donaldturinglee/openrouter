@@ -24,7 +24,7 @@ function parsePositiveInt(raw: unknown, fallback: number): number {
 }
 
 /**
- * Creates the `/api/vendors/*`, `/api/models` (`UserAuth`) + `/api/models/*` (`AdminAuth`),
+ * Creates the admin-only `/api/vendors/*`, `/api/models/*`,
  * and `/api/prefill_group/*` console router (`GET`, `POST`, `DELETE` only per Cross-Phase Rule 6).
  */
 export function createMetadataRouter(deps: {
@@ -32,10 +32,6 @@ export function createMetadataRouter(deps: {
   resolveActor: RequestActorResolver;
 }): Router {
   const router = Router();
-  const userAuth = createRoleAuthMiddleware(
-    USER_ROLE.COMMON,
-    deps.resolveActor,
-  );
   const adminAuth = createRoleAuthMiddleware(
     USER_ROLE.ADMIN,
     deps.resolveActor,
@@ -157,77 +153,41 @@ export function createMetadataRouter(deps: {
   });
 
   // ==================== Models ====================
-  // Express 5 matches `/models` and `/models/` together unless inspected via `req.originalUrl`:
-  // - `GET /api/models` (no trailing slash) -> `UserAuth` `DashboardListModels` (`Record<channelType, string[]>`)
-  // - `GET /api/models/` (with trailing slash) -> `AdminAuth` `GetAllModelsMeta` (`{ items, total, ... }`)
-  router.get(['/models', '/models/'], (req, res, next) => {
-    const rawPathname = req.originalUrl.split('?')[0] ?? '';
-    if (!rawPathname.endsWith('/')) {
-      void Promise.resolve(
-        userAuth(req, res, (authErr?: unknown) => {
-          if (authErr) {
-            next(authErr);
-            return;
-          }
-          void deps.metadataService
-            .getDashboardModelsByChannelType()
-            .then((data) => sendApiSuccess(res, data))
-            .catch(next);
-        }),
-      ).catch(next);
-      return;
-    }
-
-    void Promise.resolve(
-      adminAuth(req, res, (authErr?: unknown) => {
-        if (authErr) {
-          next(authErr);
+  // Preserve the two response formats for administrators. Only the bare
+  // /models path returns a channel map. /models/ and /models/search paginate.
+  router.get(
+    ['/models', '/models/', '/models/search'],
+    adminAuth,
+    async (req, res, next) => {
+      try {
+        if (req.path.toLowerCase() === '/models') {
+          const models =
+            await deps.metadataService.getDashboardModelsByChannelType();
+          sendApiSuccess(res, models);
           return;
         }
-        void deps.metadataService
-          .listModelsMeta({
-            vendor:
-              typeof req.query.vendor === 'string'
-                ? req.query.vendor
-                : undefined,
-            status:
-              typeof req.query.status === 'string'
-                ? req.query.status
-                : undefined,
-            syncOfficial:
-              typeof req.query.sync_official === 'string'
-                ? req.query.sync_official
-                : undefined,
-            page: parsePositiveInt(req.query.p, 1),
-            pageSize: parsePositiveInt(req.query.page_size, 20),
-          })
-          .then((data) => sendApiSuccess(res, data))
-          .catch(next);
-      }),
-    ).catch(next);
-  });
-
-  router.get('/models/search', adminAuth, async (req, res, next) => {
-    try {
-      const data = await deps.metadataService.listModelsMeta({
-        keyword:
-          typeof req.query.keyword === 'string' ? req.query.keyword : undefined,
-        vendor:
-          typeof req.query.vendor === 'string' ? req.query.vendor : undefined,
-        status:
-          typeof req.query.status === 'string' ? req.query.status : undefined,
-        syncOfficial:
-          typeof req.query.sync_official === 'string'
-            ? req.query.sync_official
-            : undefined,
-        page: parsePositiveInt(req.query.p, 1),
-        pageSize: parsePositiveInt(req.query.page_size, 20),
-      });
-      sendApiSuccess(res, data);
-    } catch (error) {
-      next(error);
-    }
-  });
+        const data = await deps.metadataService.listModelsMeta({
+          keyword:
+            typeof req.query.keyword === 'string'
+              ? req.query.keyword
+              : undefined,
+          vendor:
+            typeof req.query.vendor === 'string' ? req.query.vendor : undefined,
+          status:
+            typeof req.query.status === 'string' ? req.query.status : undefined,
+          syncOfficial:
+            typeof req.query.sync_official === 'string'
+              ? req.query.sync_official
+              : undefined,
+          page: parsePositiveInt(req.query.p, 1),
+          pageSize: parsePositiveInt(req.query.page_size, 20),
+        });
+        sendApiSuccess(res, data);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   router.get('/models/missing', adminAuth, async (_req, res, next) => {
     try {

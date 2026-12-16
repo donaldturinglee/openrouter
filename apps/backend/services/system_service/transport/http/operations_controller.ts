@@ -20,8 +20,6 @@ import type {
 import {
   type WorkerProxyService,
   checkLatestVersionUpdate,
-  createHeaderNavModuleAuthMiddleware,
-  createHeaderNavModulePublicOrUserAuthMiddleware,
   fetchUptimeKumaStatus,
 } from '../../service/peripheral_operations_service.js';
 import type {SystemTaskScheduler} from '../../service/system_task_and_workers_service.js';
@@ -74,18 +72,6 @@ export function createOperationsRouter(deps: {
   );
   const rootAuth = createRoleAuthMiddleware(USER_ROLE.ROOT, deps.resolveActor);
 
-  const rankingsAuth = createHeaderNavModuleAuthMiddleware({
-    moduleKey: 'rankings',
-    optionCenter: deps.optionCenter,
-    resolveActor: deps.resolveActor,
-  });
-  const perfMetricsPublicOrUserAuth =
-    createHeaderNavModulePublicOrUserAuthMiddleware({
-      moduleKey: 'pricing',
-      optionCenter: deps.optionCenter,
-      resolveActor: deps.resolveActor,
-    });
-
   // ==========================================================================
   // 1. Channel Affinity Cache & Atomic `RequestPolicySnapshot` (`ROADMAP.md:408-409`)
   // ==========================================================================
@@ -134,7 +120,7 @@ export function createOperationsRouter(deps: {
   });
 
   // ==========================================================================
-  // 2. `quota_data` Dashboards, Role-Isolated Sankey, Rankings, & `perf_metrics` (`ROADMAP.md:411-412`)
+  // 2. `quota_data` Dashboards, Role-Isolated Sankey, & `perf_metrics` (`ROADMAP.md:411-412`)
   // ==========================================================================
 
   router.get(['/data', '/data/'], adminAuth, async (req, res) => {
@@ -193,17 +179,7 @@ export function createOperationsRouter(deps: {
     sendApiSuccess(res, data);
   });
 
-  router.get('/rankings', rankingsAuth, async (req, res) => {
-    const periodHours = parseOptionalInt(req.query.period_hours);
-    const limit = parseOptionalInt(req.query.limit);
-    const data = await deps.quotaAnalytics.queryModelRankings({
-      ...(periodHours !== undefined ? {periodHours} : {}),
-      ...(limit !== undefined ? {limit} : {}),
-    });
-    sendApiSuccess(res, data);
-  });
-
-  router.get('/perf-metrics', perfMetricsPublicOrUserAuth, async (req, res) => {
+  router.get('/perf-metrics', adminAuth, async (req, res) => {
     const startTs = parseOptionalInt(req.query.start_timestamp);
     const endTs = parseOptionalInt(req.query.end_timestamp);
     const rows = await deps.perfMetricsService.queryMergedBuckets({
@@ -222,28 +198,43 @@ export function createOperationsRouter(deps: {
     sendApiSuccess(res, {buckets: rows, sparklines});
   });
 
-  router.get(
-    '/perf-metrics/summary',
-    perfMetricsPublicOrUserAuth,
-    async (req, res) => {
-      const startTs = parseOptionalInt(req.query.start_timestamp);
-      const endTs = parseOptionalInt(req.query.end_timestamp);
-      const summary = await deps.perfMetricsService.querySummary({
-        ...(typeof req.query.model_name === 'string' && req.query.model_name
-          ? {modelName: req.query.model_name}
-          : {}),
-        ...(startTs !== undefined ? {startTimestamp: startTs} : {}),
-        ...(endTs !== undefined ? {endTimestamp: endTs} : {}),
+  router.get('/perf-metrics/summary', userAuth, async (req, res) => {
+    const startTs = parseOptionalInt(req.query.start_timestamp);
+    const endTs = parseOptionalInt(req.query.end_timestamp);
+    const actor = getRequestContext(req).actor!;
+    const filters = {
+      ...(typeof req.query.model_name === 'string' && req.query.model_name
+        ? {modelName: req.query.model_name}
+        : {}),
+      ...(startTs !== undefined ? {startTimestamp: startTs} : {}),
+      ...(endTs !== undefined ? {endTimestamp: endTs} : {}),
+    };
+    const summary = await deps.perfMetricsService.querySummary(filters);
+    if (actor.role < USER_ROLE.ADMIN) {
+      // The personal dashboard only displays health for models the user has used.
+      // Site-wide traffic counts and catalog sparklines are for administrators.
+      const usage = await deps.quotaAnalytics.queryDashboardData({
+        ...filters,
+        userId: actor.userId,
       });
-      const sparklines =
-        await deps.perfMetricsService.queryPricingSparklinesLast7Days(
-          typeof req.query.model_name === 'string' && req.query.model_name
-            ? req.query.model_name
-            : undefined,
-        );
-      sendApiSuccess(res, {items: summary, sparklines});
-    },
-  );
+      const usedModels = new Set(usage.by_model.map((row) => row.model_name));
+      const items = summary
+        .filter((row) => usedModels.has(row.model_name))
+        .map(({model_name, avg_ttft_ms, avg_tps, availability_pct}) => ({
+          model_name,
+          avg_ttft_ms,
+          avg_tps,
+          availability_pct,
+        }));
+      sendApiSuccess(res, {items});
+      return;
+    }
+    const sparklines =
+      await deps.perfMetricsService.queryPricingSparklinesLast7Days(
+        filters.modelName,
+      );
+    sendApiSuccess(res, {items: summary, sparklines});
+  });
 
   router.get('/data/perf-metrics/summary', adminAuth, async (req, res) => {
     const startTs = parseOptionalInt(req.query.start_timestamp);

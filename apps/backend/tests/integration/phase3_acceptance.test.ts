@@ -389,6 +389,16 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
 
     const optionCenter = new OptionCenter();
     await optionCenter.loadFromDatabase(db);
+    // Give the mock channel models an explicit test price.
+    await optionCenter.updateSingleOption(
+      db,
+      'ModelPrice',
+      JSON.stringify({
+        ...JSON.parse(optionCenter.get('ModelPrice')),
+        'jina-reranker-v2': 0.001,
+        'gpt-hang-test': 0.001,
+      }),
+    );
 
     const channelCache = new ChannelCacheManager({
       db,
@@ -427,16 +437,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
       });
       expect(loginRes.status).toBe(200);
       const rootBearer = `Bearer ${loginRes.body.data.access_token as string}`;
-
-      await request(app)
-        .post('/api/user/setting')
-        .set('Authorization', rootBearer)
-        .send({
-          notify_type: 'email',
-          quota_warning_threshold: 500_000,
-          accept_unset_model_ratio_model: true,
-        })
-        .expect(200);
 
       // Configure RetryTimes = 2, AutomaticDisableChannelEnabled = true, AutomaticEnableChannelEnabled = true
       for (const [key, value] of [
@@ -506,7 +506,6 @@ describe('Phase 3 end-to-end backend acceptance criteria', () => {
         .set('Authorization', rootBearer)
         .send({
           name: 'phase3-sdk-key',
-          unlimited_quota: true,
           expired_time: -1,
         });
       expect(createTokRes.status).toBe(200);

@@ -16,10 +16,7 @@ import {
   getTrackedDiskCacheBytes,
   readBodyJsonFields,
 } from '../../framework/web/body_storage.js';
-import {
-  ChannelType,
-  DEFAULT_CHANNEL_INFO,
-} from '../../services/channel_service/domain/channel.js';
+import {ChannelType} from '../../services/channel_service/domain/channel.js';
 import {
   NAME_RULE_CONTAINS,
   NAME_RULE_EXACT,
@@ -104,13 +101,10 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
       createdTime: 1_740_000_000,
       accessedTime: 1_740_000_000,
       expiredTime: -1,
-      remainQuota: 500_000,
-      unlimitedQuota: false,
       modelLimitsEnabled: true,
       modelLimits: 'gpt-4o',
       allowIps: '',
       usedQuota: 100,
-      allowUserQuotaQuery: true,
     });
 
     // Cold read populates Valkey
@@ -119,21 +113,7 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
     const cacheKey = deriveTokenCacheKey(cryptoSecret, raw48);
     expect(valkeySim.hashes.has(cacheKey)).toBe(true);
 
-    // Volatile Lua counter adjustments (`RemainQuota`, `UsedQuota`, `AccessedTime`) keep CacheMAC valid!
-    await tokenCache.applyTokenQuotaDelta(
-      raw48,
-      created.id,
-      -50_000,
-      50_000,
-      1_740_000_099,
-    );
-    const cachedAfterDelta = await tokenCache.getCachedTokenByKey(raw48);
-    expect(cachedAfterDelta?.remainQuota).toBe(450_000);
-    expect(cachedAfterDelta?.usedQuota).toBe(50_100);
-    expect(cachedAfterDelta?.accessedTime).toBe(1_740_000_099);
-
     // Tampering with a protected field (`ModelLimits`) invalidates CacheMAC; fallback DB repair restores metadata
-    // WHILE preserving the valid in-flight numeric quota counters (`450_000` & `50_100`)!
     valkeySim.hashes.get(cacheKey)!.Group = 'legacy';
     valkeySim.hashes.get(cacheKey)!.ModelLimits = 'tampered-model';
     expect(await tokenCache.getCachedTokenByKey(raw48)).toBeUndefined();
@@ -142,8 +122,7 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
     const afterRepairCached = await tokenCache.getCachedTokenByKey(raw48);
     expect(afterRepairCached?.modelLimits).toBe('gpt-4o');
     expect(valkeySim.hashes.get(cacheKey)).not.toHaveProperty('Group');
-    expect(afterRepairCached?.remainQuota).toBe(450_000);
-    expect(afterRepairCached?.usedQuota).toBe(50_100);
+    expect(afterRepairCached?.usedQuota).toBe(100);
 
     // Mutation raises 10s fence `token:fence:{token:<hmac>}` -> blocks cache re-initialization until 10s elapses!
     await tokenCache.invalidateTokenCacheForMutation(raw48);
@@ -337,7 +316,6 @@ describe('Phase 2 unit tests: token cache MAC & fence, BodyStorage, constraints,
       paramOverride: '',
       headerOverride: '',
       remark: '',
-      channelInfo: {...DEFAULT_CHANNEL_INFO},
       settings: JSON.stringify({
         advanced_custom: {
           routes: {'/v1/chat/completions': {enabled: true}},

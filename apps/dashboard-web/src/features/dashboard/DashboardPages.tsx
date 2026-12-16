@@ -1,4 +1,4 @@
-import {Alert, Badge, Spinner, Text} from '@gamecrafters/base-ui/react';
+import {Alert, Badge, Button, Spinner, Text} from '@gamecrafters/base-ui/react';
 import {Link, useLocation} from 'react-router';
 import useSWR from 'swr';
 
@@ -77,13 +77,9 @@ interface SankeyPayload {
 interface PerfSummaryPayload {
   items: Array<{
     model_name: string;
-    total_requests: number;
-    success_count: number;
     avg_ttft_ms: number;
-    avg_latency_ms: number;
     avg_tps: number;
     availability_pct: number;
-    success_rate_pct: number;
   }>;
 }
 
@@ -221,12 +217,9 @@ export function DashboardOverviewPage() {
             {t('Dashboard')}
           </h1>
         </div>
-        <Link
-          to="/keys"
-          className="gc-btn-primary min-h-[2.125rem] px-3.5 py-1.5 text-[13px]"
-        >
+        <Button as={Link} to="/keys" variant="primary">
           {t('API Keys')}
-        </Link>
+        </Button>
       </div>
 
       <DashboardSubNav />
@@ -243,9 +236,11 @@ export function DashboardOverviewPage() {
             </p>
           )}
         </div>
-        <Link to="/pricing" className="gc-nav-pill self-start sm:self-auto">
-          {t('Model Square')} →
-        </Link>
+        {isAdmin && (
+          <Link to="/models" className="gc-nav-pill self-start sm:self-auto">
+            {t('Model Management')} →
+          </Link>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

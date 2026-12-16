@@ -5,6 +5,7 @@ export * from './dto.js';
 export * from './dto_claude.js';
 export * from './dto_gemini.js';
 export * from './dto_responses.js';
+export * from './dto_decisions.js';
 export * from './billing_usage.js';
 export * from './convmeta.js';
 export * from './media.js';

@@ -5,7 +5,6 @@ import type {Request} from 'express';
 import WebSocket, {WebSocketServer, type RawData} from 'ws';
 import {
   ERROR_CODE_GET_CHANNEL_FAILED,
-  ERROR_CODE_INSUFFICIENT_USER_QUOTA,
   ERROR_CODE_INVALID_REQUEST,
   NewApiError,
   RELAY_FORMAT_OPENAI_REALTIME,
@@ -33,15 +32,9 @@ import {
   quotaRoundChecked,
   type QuotaClamp,
 } from '../../../billing_service/domain/quota_math.js';
-import type {QuotaAccountingStore} from '../../../billing_service/repository/quota_reserve_repository.js';
-import {
-  preConsumeBilling,
-  settleBilling,
-  type BillingSessionDeps,
-} from '../../../billing_service/service/billing_session.js';
-import type {UserNotificationService} from '../../../billing_service/service/notification_service.js';
+import type {UsageStore} from '../../../billing_service/repository/usage_repository.js';
 import {prepareModelPricing} from '../../../billing_service/service/pricing_engine.js';
-import {validateRequestBillingMultipliers} from '../../../billing_service/service/request_validation.js';
+import {validateRequestQuantities} from '../../../billing_service/service/request_validation.js';
 import {
   calculateAudioQuota,
   calculateTextQuotaSummary,
@@ -114,11 +107,10 @@ export interface WsRelayGatewayDeps {
   readonly authCache: AuthCacheManager;
   readonly tokenCache: TokenCacheManager;
   readonly channelCache: ChannelCacheManager;
-  readonly quotaStore: QuotaAccountingStore;
+  readonly usageStore: UsageStore;
   readonly logService: LogService;
   readonly wsManager: WsManager;
   readonly rateLimiters?: RateLimiterSuite;
-  readonly notificationService?: UserNotificationService;
   readonly requestPluginHooks?: RequestPluginHooks;
   readonly affinityResolver?: ChannelAffinityResolver;
   readonly fetchFn?: typeof fetch;
@@ -383,15 +375,6 @@ export class WsRelayGateway {
     });
   }
 
-  private getBillingSessionDeps(): BillingSessionDeps {
-    return {
-      store: this.deps.quotaStore,
-      optionCenter: this.deps.optionCenter,
-      notificationService: this.deps.notificationService,
-      onLog: this.deps.onLog,
-    };
-  }
-
   private async verifyTokenForWs(req: http.IncomingMessage): Promise<
     | {ok: true; auth: VerifiedWsTokenContext}
     | {
@@ -449,15 +432,6 @@ export class WsRelayGateway {
         code: 'token_expired',
       };
     }
-    if (!token.unlimitedQuota && token.remainQuota <= 0) {
-      return {
-        ok: false,
-        statusCode: 403,
-        message: 'API token quota exhausted',
-        code: ERROR_CODE_INSUFFICIENT_USER_QUOTA,
-      };
-    }
-
     const clientIp = extractClientIpFromIncomingMessage(req);
     const allowIps = parseTokenAllowIps(token.allowIps);
     if (allowIps.length > 0) {
@@ -608,7 +582,6 @@ export class WsRelayGateway {
         originModelName: modelName,
         promptTokens: 0,
         relayFormat: RELAY_FORMAT_OPENAI_REALTIME,
-        userSetting: auth.user.parsedSetting,
         optionCenter: this.deps.optionCenter,
         onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
       });
@@ -624,17 +597,6 @@ export class WsRelayGateway {
         apiErr.statusCode || 400,
         apiErr.message,
         String(apiErr.errorCode || ''),
-      );
-      return;
-    }
-
-    // Check wallet balance > 0 up-front before upgrading
-    if (!preparedPricing.priceData.freeModel && auth.user.quota <= 0) {
-      writeHttpUpgradeError(
-        socket,
-        403,
-        'Insufficient user quota',
-        ERROR_CODE_INSUFFICIENT_USER_QUOTA,
       );
       return;
     }
@@ -675,8 +637,7 @@ export class WsRelayGateway {
 
     let selectedChannel;
     try {
-      selectedChannel = await setupContextForSelectedChannel({
-        channelCache: this.deps.channelCache,
+      selectedChannel = setupContextForSelectedChannel({
         channel: selection.channel,
         originModelName: modelName,
         retryParam,
@@ -699,10 +660,7 @@ export class WsRelayGateway {
       recordIpLog: false,
       clientIp: auth.clientIp,
       tokenId: auth.token.id,
-      tokenKey: auth.token.key,
       tokenName: auth.token.name,
-      tokenUnlimited: auth.token.unlimitedQuota,
-      isPlayground: false,
       relayMode: RelayMode.Realtime,
       relayFormat: RELAY_FORMAT_OPENAI_REALTIME,
       rawOriginalUrl: req.url ?? '/v1/realtime',
@@ -712,10 +670,7 @@ export class WsRelayGateway {
     info.billingModelName = preparedPricing.billingModelName;
     info.priceData = preparedPricing.priceData;
     info.tieredSnapshot = preparedPricing.tieredSnapshot;
-    info.userEmail = auth.user.email;
     info.userSetting = auth.user.parsedSetting;
-    info.userQuota = auth.user.quota;
-    info.tokenRemainQuota = auth.token.remainQuota;
     info.initChannelMeta(selectedChannel);
 
     // Build upstream WebSocket URL and headers
@@ -885,21 +840,13 @@ export class WsRelayGateway {
       );
     }
 
-    const effectiveInputText =
-      breakdown.inputTextTokens +
-      Math.round(breakdown.inputCachedTokens * info.priceData.cacheRatio);
-
     return calculateAudioQuota({
-      inputTextTokens: effectiveInputText,
+      inputTextTokens: breakdown.inputTextTokens,
+      inputCachedTokens: breakdown.inputCachedTokens,
       inputAudioTokens: breakdown.inputAudioTokens,
       outputTextTokens: breakdown.outputTextTokens,
       outputAudioTokens: breakdown.outputAudioTokens,
-      usePrice: info.priceData.usePrice,
-      modelPrice: info.priceData.modelPrice,
-      modelRatio: info.priceData.modelRatio,
-      completionRatio: info.priceData.completionRatio,
-      audioRatio: info.priceData.audioRatio,
-      audioCompletionRatio: info.priceData.audioCompletionRatio,
+      priceData: info.priceData,
       quotaPerUnit,
       onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
     });
@@ -959,16 +906,8 @@ export class WsRelayGateway {
       outputAudioTokens: 0,
     };
 
-    let sessionDebitedQuota = 0;
     let closedAndSettled = false;
-    let billingQueue: Promise<void> = Promise.resolve();
 
-    const enqueueBillingStep = (fn: () => Promise<void>): Promise<void> => {
-      billingQueue = billingQueue.then(fn, fn);
-      return billingQueue;
-    };
-
-    // `PreWssConsumeQuota`: run on each `response.done` (`ROADMAP.md:287`)
     const handleResponseDoneBilling = (
       eventObj: Record<string, unknown>,
     ): void => {
@@ -1049,62 +988,8 @@ export class WsRelayGateway {
       sessionTotals.inputCachedTokens += turnBreakdown.inputCachedTokens;
       sessionTotals.outputTextTokens += turnBreakdown.outputTextTokens;
       sessionTotals.outputAudioTokens += turnBreakdown.outputAudioTokens;
-
-      // Per-call prices charge NOTHING on `response.done` (charged once per session at close: `ROADMAP.md:287`)
-      if (info.priceData.usePrice || info.priceData.freeModel) {
-        return;
-      }
-
-      void enqueueBillingStep(async () => {
-        if (closedAndSettled) {
-          return;
-        }
-        const currentBalance = await this.deps.quotaStore.getUserQuota(
-          auth.user.id,
-          false,
-        );
-        if (currentBalance <= 0) {
-          clientWs.close(1008, 'insufficient_user_quota');
-          upstreamWs.close(1008, 'insufficient_user_quota');
-          return;
-        }
-        if (!auth.token.unlimitedQuota) {
-          const freshTok = await this.deps.tokenCache.getTokenByKey(
-            auth.rawKey,
-          );
-          if (!freshTok || freshTok.remainQuota <= 0) {
-            clientWs.close(1008, 'token_quota_exhausted');
-            upstreamWs.close(1008, 'token_quota_exhausted');
-            return;
-          }
-        }
-
-        const cumulative = this.computeRealtimeQuotaForBreakdown(
-          info,
-          sessionTotals,
-        );
-        info.noteQuotaClamp(cumulative.clamp);
-        const delta = cumulative.quota - sessionDebitedQuota;
-        if (delta <= 0) {
-          return;
-        }
-        await this.deps.quotaStore.decreaseUserQuota(
-          auth.user.id,
-          delta,
-          false,
-        );
-        if (auth.token.id > 0) {
-          await this.deps.quotaStore.decreaseTokenQuota(
-            auth.token.id,
-            auth.token.key,
-            delta,
-          );
-        }
-        sessionDebitedQuota += delta;
-      });
     };
 
-    // `PostWssConsumeQuota`: settle session total once at close (`ROADMAP.md:287`)
     const finalizeSessionAtClose = (): void => {
       if (closedAndSettled) {
         return;
@@ -1112,7 +997,7 @@ export class WsRelayGateway {
       closedAndSettled = true;
       unregister();
 
-      void enqueueBillingStep(async () => {
+      void (async () => {
         // Fold any trailing partial audio/text produced before disconnect into `sessionTotals`
         if (
           pendingTurnInputAudioBytes > 0 ||
@@ -1152,46 +1037,12 @@ export class WsRelayGateway {
           sessionTotalQuota = totalRes.quota;
         }
 
-        const residualDelta = sessionTotalQuota - sessionDebitedQuota;
-        if (residualDelta > 0) {
-          await this.deps.quotaStore.decreaseUserQuota(
-            auth.user.id,
-            residualDelta,
-            false,
-          );
-          if (auth.token.id > 0) {
-            await this.deps.quotaStore.decreaseTokenQuota(
-              auth.token.id,
-              auth.token.key,
-              residualDelta,
-            );
-          }
-        } else if (residualDelta < 0) {
-          await this.deps.quotaStore.increaseUserQuota(
-            auth.user.id,
-            -residualDelta,
-            false,
-          );
-          if (auth.token.id > 0) {
-            await this.deps.quotaStore.increaseTokenQuota(
-              auth.token.id,
-              auth.token.key,
-              -residualDelta,
-            );
-          }
-        }
-        sessionDebitedQuota = sessionTotalQuota;
-
-        await this.deps.quotaStore.updateUserUsedQuotaAndRequestCount(
-          auth.user.id,
-          sessionTotalQuota,
-        );
-        if (sessionTotalQuota > 0) {
-          await this.deps.quotaStore.updateChannelUsedQuota(
-            channelId,
-            sessionTotalQuota,
-          );
-        }
+        await this.deps.usageStore.record({
+          userId: auth.user.id,
+          tokenId: auth.token.id,
+          channelId,
+          quota: sessionTotalQuota,
+        });
 
         const promptTokens =
           sessionTotals.inputTextTokens +
@@ -1210,13 +1061,10 @@ export class WsRelayGateway {
           completionTokens,
           quota: sessionTotalQuota,
           useTimeSeconds,
-          modelRatio: info.priceData.modelRatio,
-          completionRatio: info.priceData.completionRatio,
           cacheTokens: sessionTotals.inputCachedTokens,
-          cacheRatio: info.priceData.cacheRatio,
           modelPrice: info.priceData.usePrice ? info.priceData.modelPrice : 0,
         });
-      }).catch((err) => {
+      })().catch((err) => {
         this.deps.onLog?.(
           `[REALTIME_SETTLE_ERR] request_id=${info.requestId}: ${err instanceof Error ? err.message : String(err)}`,
         );
@@ -1409,8 +1257,6 @@ export class WsRelayGateway {
       readonly channelName: string;
       readonly channelCreatedTime: number;
       readonly apiKey: string;
-      readonly isMultiKey: boolean;
-      readonly multiKeyIndex: number;
       readonly baseUrl: string;
       readonly headerOverrideRaw: string;
       readonly paramOverrideRaw: string;
@@ -1472,8 +1318,6 @@ export class WsRelayGateway {
       const turnAbort = new AbortController();
       activeTurnAbort = turnAbort;
 
-      let turnInfo: RelayInfo | null = null;
-
       try {
         // 1. Re-verify token and user live on EVERY turn (`ROADMAP.md:288`)
         const rechecked = await this.verifyTokenForWs(upgradeReq);
@@ -1529,7 +1373,7 @@ export class WsRelayGateway {
           return;
         }
 
-        validateRequestBillingMultipliers(innerPayload);
+        validateRequestQuantities(innerPayload);
 
         let selectedState;
         if (lockedContext === null) {
@@ -1586,8 +1430,7 @@ export class WsRelayGateway {
             return;
           }
 
-          selectedState = await setupContextForSelectedChannel({
-            channelCache: this.deps.channelCache,
+          selectedState = setupContextForSelectedChannel({
             channel: selection.channel,
             originModelName: requestedModel,
             retryParam,
@@ -1601,8 +1444,6 @@ export class WsRelayGateway {
             channelName: selectedState.channelName,
             channelCreatedTime: selectedState.channelCreatedTime,
             apiKey: selectedState.apiKey,
-            isMultiKey: selectedState.isMultiKey,
-            multiKeyIndex: selectedState.multiKeyIndex,
             baseUrl: selectedState.baseUrl,
             headerOverrideRaw: selectedState.headerOverrideRaw,
             paramOverrideRaw: selectedState.paramOverrideRaw,
@@ -1688,8 +1529,6 @@ export class WsRelayGateway {
             upstreamModelName: lockedContext.upstreamModelName,
             isModelMapped: liveMapped.isModelMapped,
             apiKey: lockedContext.apiKey,
-            isMultiKey: lockedContext.isMultiKey,
-            multiKeyIndex: lockedContext.multiKeyIndex,
             baseUrl: liveBaseUrl,
             organization: liveChannel.row.openaiOrganization || undefined,
             autoBan: Boolean(liveChannel.row.autoBan ?? 1),
@@ -1728,17 +1567,14 @@ export class WsRelayGateway {
 
         const turnRequestId = crypto.randomUUID();
         const turnStartMs = Date.now();
-        turnInfo = new RelayInfo({
+        const turnInfo = new RelayInfo({
           requestId: turnRequestId,
           userId: liveAuth.user.id,
           username: liveAuth.user.username,
           recordIpLog: false,
           clientIp: liveAuth.clientIp,
           tokenId: liveAuth.token.id,
-          tokenKey: liveAuth.token.key,
           tokenName: liveAuth.token.name,
-          tokenUnlimited: liveAuth.token.unlimitedQuota,
-          isPlayground: false,
           relayMode: RelayMode.Responses,
           relayFormat: RELAY_FORMAT_OPENAI_RESPONSES,
           rawOriginalUrl: '/v1/responses',
@@ -1746,10 +1582,7 @@ export class WsRelayGateway {
           startTimeMs: turnStartMs,
         });
         turnInfo.isStream = true;
-        turnInfo.userEmail = liveAuth.user.email;
         turnInfo.userSetting = liveAuth.user.parsedSetting;
-        turnInfo.userQuota = liveAuth.user.quota;
-        turnInfo.tokenRemainQuota = liveAuth.token.remainQuota;
         turnInfo.activeToolPriceIndex = buildToolPriceIndex(
           this.deps.optionCenter.get(TOOL_PRICE_OPTION_KEY),
         );
@@ -1776,22 +1609,12 @@ export class WsRelayGateway {
           originModelName: turnInfo.originModelName,
           promptTokens: turnInfo.estimatePromptTokens,
           relayFormat: RELAY_FORMAT_OPENAI_RESPONSES,
-          userSetting: turnInfo.userSetting,
-          tokenCountMeta: tokenMeta,
           optionCenter: this.deps.optionCenter,
           onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
         });
         turnInfo.billingModelName = prepared.billingModelName;
         turnInfo.priceData = prepared.priceData;
         turnInfo.tieredSnapshot = prepared.tieredSnapshot;
-
-        if (!turnInfo.priceData.freeModel) {
-          await preConsumeBilling(
-            turnInfo.priceData.quotaToPreConsume,
-            turnInfo,
-            this.getBillingSessionDeps(),
-          );
-        }
 
         // Prepare outbound `/v1/responses` payload through adaptor + disabled fields + ParamOverride
         const {apiType} = channelTypeToApiType(selectedState.channelType);
@@ -1875,9 +1698,6 @@ export class WsRelayGateway {
 
         if (upstreamResp.status < 200 || upstreamResp.status >= 300) {
           const upErr = await parseUpstreamRelayError(upstreamResp, false);
-          if (turnInfo.billing) {
-            await turnInfo.billing.refund();
-          }
           sendWsError(
             upErr.statusCode || 502,
             String(upErr.errorCode || 'upstream_error'),
@@ -1903,18 +1723,11 @@ export class WsRelayGateway {
         await this.settleWsTurnConsumption(turnInfo, turnChannelId, finalUsage);
       } catch (err) {
         if (turnAbort.signal.aborted) {
-          // Cancelled via `response.cancel` or socket disconnect: settle partial or refund if nothing produced
-          if (turnInfo?.billing) {
-            await turnInfo.billing.refund();
-          }
           sendWsEvent({
             type: 'response.cancelled',
             ...(eventId ? {event_id: eventId} : {}),
           });
           return;
-        }
-        if (turnInfo?.billing) {
-          await turnInfo.billing.refund();
         }
         const apiErr =
           err instanceof NewApiError
@@ -2147,17 +1960,12 @@ export class WsRelayGateway {
     });
 
     info.noteQuotaClamp(summary.firstClamp);
-    await this.deps.quotaStore.updateUserUsedQuotaAndRequestCount(
-      info.userId,
-      summary.quota,
-    );
-    if (summary.quota > 0) {
-      await this.deps.quotaStore.updateChannelUsedQuota(
-        channelId,
-        summary.quota,
-      );
-    }
-    await settleBilling(info, summary.quota, this.getBillingSessionDeps());
+    await this.deps.usageStore.record({
+      userId: info.userId,
+      tokenId: info.tokenId,
+      channelId,
+      quota: summary.quota,
+    });
 
     const useTimeSeconds = Math.floor((Date.now() - info.startTimeMs) / 1000);
 
@@ -2168,10 +1976,7 @@ export class WsRelayGateway {
       completionTokens: summary.completionTokens,
       quota: summary.quota,
       useTimeSeconds,
-      modelRatio: summary.modelRatio,
-      completionRatio: summary.completionRatio,
       cacheTokens: summary.cacheTokens,
-      cacheRatio: summary.cacheRatio,
       modelPrice: summary.modelPrice,
       quotaSummary: summary,
     });

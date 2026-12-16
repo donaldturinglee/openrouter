@@ -4,16 +4,14 @@ import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {ValkeyClientLike} from '../../../framework/database/valkey.js';
 import {createMessage} from '../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
-import {routingMatchModelName} from '../../system_service/service/default_ratios.js';
+import {isDecisionsPath} from '../../relay_service/domain/relay_mode.js';
+import {routingMatchModelName} from '../../system_service/service/default_pricing.js';
 import {
   CHANNEL_STATUS_AUTO_DISABLED,
   CHANNEL_STATUS_ENABLED,
   CHANNEL_STATUS_MANUALLY_DISABLED,
-  CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED,
   ChannelType,
   isSupportedChannelType,
-  normalizeChannelInfo,
-  parseChannelKeys,
   parseChannelModelMapping,
   parseChannelModels,
   parseChannelOtherInfo,
@@ -55,7 +53,6 @@ export interface ChannelFilter {
 /** Pre-parsed channel snapshot stored inside `ChannelCacheManager.channelsIDM`. */
 export interface CachedChannelEntry {
   row: ChannelRow;
-  keys: string[];
   models: string[];
   parsedSetting: ChannelSettingsJson;
   parsedOtherSettings: ChannelOtherSettingsJson;
@@ -64,17 +61,8 @@ export interface CachedChannelEntry {
 
 /** Builds a `CachedChannelEntry` from a raw `ChannelRow`. */
 export function buildCachedChannelEntry(row: ChannelRow): CachedChannelEntry {
-  const channelInfo = normalizeChannelInfo(row.channelInfo);
-  const keys = parseChannelKeys(row.key);
-  if (channelInfo.is_multi_key && channelInfo.multi_key_size !== keys.length) {
-    channelInfo.multi_key_size = keys.length;
-  }
   return {
-    row: {
-      ...row,
-      channelInfo,
-    },
-    keys,
+    row: {...row},
     models: parseChannelModels(row.models),
     parsedSetting: parseChannelSettings(row.setting),
     parsedOtherSettings: parseChannelOtherSettings(row.settings),
@@ -176,6 +164,9 @@ export function channelMatchesSingleFilter(
       if (!filter.requestPath) {
         return true;
       }
+      if (isDecisionsPath(filter.requestPath)) {
+        return ch.type === ChannelType.OpenAI;
+      }
       if (ch.type !== ChannelType.AdvancedCustom) {
         return true;
       }
@@ -239,7 +230,7 @@ export function channelSatisfiesFilters(
   return {satisfied: true};
 }
 
-/** Simple async mutex ensuring serialized execution (`channelCacheReloadLock` & per-channel polling locks). */
+/** Simple async mutex ensuring serialized execution (`channelCacheReloadLock` & per-channel status locks). */
 class AsyncMutex {
   private queue: Promise<void> = Promise.resolve();
 
@@ -274,7 +265,7 @@ export interface ChannelCacheManagerOptions {
 
 /**
  * In-process channel routing index (`channelsByModel`, `channelsIDM`, `channel2advancedCustomConfig`)
- * with serialized reloads (`channelCacheReloadLock`), multi-key polling cursor preservation across reloads,
+ * with serialized reloads (`channelCacheReloadLock`),
  * startup panic self-healing (`FixAbility` one-time retry), and strict lock ordering (`channelSyncLock` released
  * BEFORE `onInvalidatePricingCache` runs).
  */
@@ -297,7 +288,7 @@ export class ChannelCacheManager {
   >();
 
   private readonly channelCacheReloadLock = new AsyncMutex();
-  private readonly pollingLocks = new Map<number, AsyncMutex>();
+  private readonly statusLocks = new Map<number, AsyncMutex>();
   private fixRunning = false;
   private syncTimer?: ReturnType<typeof setInterval>;
   private channelsWatermark = 0;
@@ -342,15 +333,14 @@ export class ChannelCacheManager {
     this.onBumpSyncTopicChannels?.();
   }
 
-  /** Acquires the per-channel mutex protecting `channel_info` (polling cursor + multi-key status). */
-  async withChannelPollingLock<T>(
+  private async withChannelStatusLock<T>(
     channelId: number,
     fn: () => Promise<T>,
   ): Promise<T> {
-    let lock = this.pollingLocks.get(channelId);
+    let lock = this.statusLocks.get(channelId);
     if (!lock) {
       lock = new AsyncMutex();
-      this.pollingLocks.set(channelId, lock);
+      this.statusLocks.set(channelId, lock);
     }
     return lock.runExclusive(fn);
   }
@@ -373,7 +363,7 @@ export class ChannelCacheManager {
 
   /**
    * Reloads `channelsByModel`, `channelsIDM`, and `channel2advancedCustomConfig` under `channelCacheReloadLock`.
-   * Preserves `multi_key_polling_index` for polling multi-key channels and invokes pricing invalidation AFTER swap.
+   * Invokes pricing invalidation after the new indexes have been installed.
    */
   async initChannelCache(): Promise<void> {
     await this.channelCacheReloadLock.runExclusive(async () => {
@@ -426,25 +416,7 @@ export class ChannelCacheManager {
         });
       }
 
-      // Atomic state swap (`channelSyncLock` section): preserve polling cursors from previous `channelsIDM`.
-      const previousChannelsIDM = this.channelsIDM;
-      for (const [id, nextEntry] of nextChannelsIDM.entries()) {
-        if (
-          nextEntry.row.channelInfo.is_multi_key &&
-          nextEntry.row.channelInfo.multi_key_mode === 'polling'
-        ) {
-          const oldEntry = previousChannelsIDM.get(id);
-          if (
-            oldEntry &&
-            oldEntry.row.channelInfo.is_multi_key &&
-            oldEntry.row.channelInfo.multi_key_mode === 'polling'
-          ) {
-            nextEntry.row.channelInfo.multi_key_polling_index =
-              oldEntry.row.channelInfo.multi_key_polling_index;
-          }
-        }
-      }
-
+      // Swap the channel indexes together after all candidates have been sorted.
       this.channelsByModel = modelMap;
       this.channelsIDM = nextChannelsIDM;
       this.channel2advancedCustomConfig = nextAdvancedConfigs;
@@ -803,208 +775,43 @@ export class ChannelCacheManager {
     return out;
   }
 
-  /**
-   * Selects the next enabled API key for `entry` (`single`, `random`, or `polling`).
-   * Thread-safe via `withChannelPollingLock`; persists `channel_info` to DB when `memoryCacheEnabled` is false.
-   */
-  async selectNextEnabledKey(entry: CachedChannelEntry): Promise<{
-    key: string;
-    index: number;
-    isMultiKey: boolean;
-  }> {
-    const info = entry.row.channelInfo;
-    if (!info.is_multi_key) {
-      return {
-        key: entry.row.key,
-        index: 0,
-        isMultiKey: false,
-      };
-    }
-
-    return this.withChannelPollingLock(entry.row.id, async () => {
-      const liveEntry = (await this.cacheGetChannel(entry.row.id)) ?? entry;
-      const keys = liveEntry.keys;
-      const statusList = liveEntry.row.channelInfo.multi_key_status_list;
-      const getStatus = (idx: number): number => {
-        if (!statusList) {
-          return CHANNEL_STATUS_ENABLED;
-        }
-        return statusList[idx] ?? CHANNEL_STATUS_ENABLED;
-      };
-
-      const enabledIndices: number[] = [];
-      for (let i = 0; i < keys.length; i++) {
-        if (getStatus(i) === CHANNEL_STATUS_ENABLED) {
-          enabledIndices.push(i);
-        }
-      }
-      if (enabledIndices.length === 0) {
-        throw new Error('channel_no_available_key');
-      }
-
-      if (liveEntry.row.channelInfo.multi_key_mode === 'random') {
-        const chosen = enabledIndices[this.randomIntFn(enabledIndices.length)];
-        return {key: keys[chosen], index: chosen, isMultiKey: true};
-      }
-
-      if (liveEntry.row.channelInfo.multi_key_mode === 'polling') {
-        let start = liveEntry.row.channelInfo.multi_key_polling_index;
-        if (start < 0 || start >= keys.length) {
-          start = 0;
-        }
-        for (let offset = 0; offset < keys.length; offset++) {
-          const idx = (start + offset) % keys.length;
-          if (getStatus(idx) === CHANNEL_STATUS_ENABLED) {
-            liveEntry.row.channelInfo.multi_key_polling_index =
-              (idx + 1) % keys.length;
-            if (!this.memoryCacheEnabled) {
-              await updateChannelById(this.db, liveEntry.row.id, {
-                channelInfo: liveEntry.row.channelInfo,
-              });
-            }
-            return {key: keys[idx], index: idx, isMultiKey: true};
-          }
-        }
-      }
-
-      const fallback = enabledIndices[0];
-      return {key: keys[fallback], index: fallback, isMultiKey: true};
-    });
-  }
-
-  /**
-   * Updates status for a channel or a single key inside a multi-key channel (`UpdateChannelStatus`):
-   * - Failing key disables ONLY that key; the whole channel transitions to `CHANNEL_STATUS_AUTO_DISABLED`
-   *   with `status_reason = 'all keys are disabled'` only when zero enabled keys remain!
-   * - Never overwrites an administrator's manual disable (`status === 2`) with an automatic disable (`status === 3`).
-   */
-  async updateChannelOrKeyStatus(params: {
+  /** Serialize status transitions without overriding a manual disable with an automatic one. */
+  async updateChannelStatus(params: {
     channelId: number;
-    usingKey?: string;
     status: number;
     reason: string;
   }): Promise<boolean> {
-    const usingKey = params.usingKey ?? '';
-    return this.withChannelPollingLock(params.channelId, async () => {
-      const dbRow = await findChannelById(this.db, params.channelId, true);
-      if (!dbRow) {
-        return false;
-      }
+    const {channelId, status, reason} = params;
+    return this.withChannelStatusLock(channelId, async () => {
+      const channel = await findChannelById(this.db, channelId, false);
       if (
-        params.status === CHANNEL_STATUS_AUTO_DISABLED &&
-        dbRow.status === CHANNEL_STATUS_MANUALLY_DISABLED
+        !channel ||
+        channel.status === status ||
+        (status === CHANNEL_STATUS_AUTO_DISABLED &&
+          channel.status === CHANNEL_STATUS_MANUALLY_DISABLED)
       ) {
         return false;
       }
-
-      const entry = buildCachedChannelEntry(dbRow);
-      const cachedEntry = this.memoryCacheEnabled
-        ? this.channelsIDM.get(params.channelId)
-        : undefined;
-      if (
-        cachedEntry &&
-        entry.row.channelInfo.is_multi_key &&
-        cachedEntry.row.channelInfo.is_multi_key
-      ) {
-        entry.row.channelInfo.multi_key_polling_index =
-          cachedEntry.row.channelInfo.multi_key_polling_index;
-      }
-
-      let nextChannelStatus = entry.row.status;
-      const otherInfo = parseChannelOtherInfo(entry.row.otherInfo);
-      const nowSec = this.nowSeconds();
-
-      if (entry.row.channelInfo.is_multi_key && usingKey !== '') {
-        const keyIndex = entry.keys.indexOf(usingKey);
-        if (keyIndex < 0) {
-          return false;
-        }
-        const statusMap: Record<number, number> = {
-          ...(entry.row.channelInfo.multi_key_status_list ?? {}),
-        };
-        const reasonMap: Record<number, string> = {
-          ...(entry.row.channelInfo.multi_key_disabled_reason ?? {}),
-        };
-        const timeMap: Record<number, number> = {
-          ...(entry.row.channelInfo.multi_key_disabled_time ?? {}),
-        };
-
-        if (params.status === CHANNEL_STATUS_ENABLED) {
-          delete statusMap[keyIndex];
-          delete reasonMap[keyIndex];
-          delete timeMap[keyIndex];
-        } else {
-          statusMap[keyIndex] = params.status;
-          reasonMap[keyIndex] = params.reason;
-          timeMap[keyIndex] = nowSec;
-        }
-
-        entry.row.channelInfo.multi_key_status_list = statusMap;
-        entry.row.channelInfo.multi_key_disabled_reason = reasonMap;
-        entry.row.channelInfo.multi_key_disabled_time = timeMap;
-
-        const anyRemainingEnabled = entry.keys.some(
-          (_, idx) =>
-            (statusMap[idx] ?? CHANNEL_STATUS_ENABLED) ===
-            CHANNEL_STATUS_ENABLED,
-        );
-        if (!anyRemainingEnabled) {
-          nextChannelStatus = CHANNEL_STATUS_AUTO_DISABLED;
-          otherInfo.status_reason = CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED;
-          otherInfo.status_time = nowSec;
-        } else if (params.status === CHANNEL_STATUS_ENABLED) {
-          nextChannelStatus = CHANNEL_STATUS_ENABLED;
-          if (
-            otherInfo.status_reason === CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED
-          ) {
-            otherInfo.status_reason = '';
-            otherInfo.status_time = nowSec;
-          }
-        }
-      } else {
-        if (entry.row.status === params.status) {
-          return false;
-        }
-        nextChannelStatus = params.status;
-        otherInfo.status_reason = params.reason;
-        otherInfo.status_time = nowSec;
-      }
-
-      const statusChanged = nextChannelStatus !== dbRow.status;
-      const serializedOtherInfo = JSON.stringify(otherInfo);
-      await updateChannelById(this.db, params.channelId, {
-        status: nextChannelStatus,
-        channelInfo: entry.row.channelInfo,
-        otherInfo: serializedOtherInfo,
+      const otherInfo = JSON.stringify({
+        ...parseChannelOtherInfo(channel.otherInfo),
+        status_reason: reason,
+        status_time: this.nowSeconds(),
       });
-
-      if (this.memoryCacheEnabled && cachedEntry) {
-        cachedEntry.row.status = nextChannelStatus;
-        cachedEntry.row.channelInfo = entry.row.channelInfo;
-        cachedEntry.row.otherInfo = serializedOtherInfo;
-        if (statusChanged) {
-          this.cacheUpdateChannelStatus(params.channelId, nextChannelStatus);
-        }
+      await updateChannelById(this.db, channelId, {status, otherInfo});
+      await updateAbilityStatus(
+        this.db,
+        channelId,
+        status === CHANNEL_STATUS_ENABLED,
+      );
+      const cached = this.channelsIDM.get(channelId);
+      if (cached) {
+        cached.row.otherInfo = otherInfo;
+        this.cacheUpdateChannelStatus(channelId, status);
       }
-
-      if (statusChanged) {
-        await updateAbilityStatus(
-          this.db,
-          params.channelId,
-          nextChannelStatus === CHANNEL_STATUS_ENABLED,
-        );
-        if (nextChannelStatus !== CHANNEL_STATUS_ENABLED) {
-          this.notifyChannelClosed(
-            params.channelId,
-            params.reason || 'channel auto-disabled',
-          );
-        }
+      if (status !== CHANNEL_STATUS_ENABLED) {
+        this.notifyChannelClosed(channelId, reason || 'channel auto-disabled');
       }
-      if (
-        statusChanged &&
-        usingKey === '' &&
-        params.status !== CHANNEL_STATUS_AUTO_DISABLED
-      ) {
+      if (status !== CHANNEL_STATUS_AUTO_DISABLED) {
         this.bumpSyncTopicChannels();
       }
       return true;

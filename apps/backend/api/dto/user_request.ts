@@ -35,8 +35,6 @@ export type UpdateSelfRequestDto = z.infer<typeof updateSelfRequestSchema>;
 /** Request body for `POST /api/user/setting`. */
 export const updateUserSettingRequestSchema = z.object({
   notify_type: z.string(),
-  quota_warning_threshold: z.number(),
-  quota_warning_enabled: z.boolean().optional(),
   webhook_url: z.string().optional(),
   webhook_secret: z.string().optional(),
   notification_email: z.string().optional(),
@@ -46,7 +44,6 @@ export const updateUserSettingRequestSchema = z.object({
   gotify_priority: z.number().optional(),
   upstream_model_update_notify_enabled: z.boolean().optional(),
   channel_notify_enabled: z.boolean().optional(),
-  accept_unset_model_ratio_model: z.boolean().optional().default(false),
   record_ip_log: z.boolean().optional().default(false),
 });
 
@@ -85,16 +82,7 @@ export type AdminUpdateUserRequestDto = z.infer<
 /** Request body for admin `POST /api/user/manage` (`ManageUser`). */
 export const adminManageUserRequestSchema = z.object({
   id: z.number().int(),
-  action: z.enum([
-    'disable',
-    'enable',
-    'delete',
-    'promote',
-    'demote',
-    'add_quota',
-  ]),
-  mode: z.enum(['add', 'subtract', 'override']).optional(),
-  value: z.number().optional(),
+  action: z.enum(['disable', 'enable', 'delete', 'promote', 'demote']),
 });
 
 export type AdminManageUserRequestDto = z.infer<

@@ -28,7 +28,7 @@ const FAST_ARGON2 = {
   parallelism: 1,
 };
 
-describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent single-refund guarantee, ?access= HMAC artifact proxy, request-filter/redact sync+SSE, video remix, and Midjourney', () => {
+describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent single adjustment guarantee, ?access= HMAC artifact proxy, request-filter/redact sync+SSE, video remix, and Midjourney', () => {
   it('verifies the full Phase 9 end-to-end acceptance matrix', async () => {
     const pglite = new PGlite();
     const db = drizzlePglite(pglite) as unknown as DatabaseClient;
@@ -302,7 +302,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       await request(app)
         .post('/api/token/')
         .set('Authorization', rootBearer)
-        .send({name: 'p9-token', unlimited_quota: true, expired_time: -1})
+        .send({name: 'p9-token', expired_time: -1})
         .expect(200);
       const tokList = await request(app)
         .get('/api/token/?p=1&page_size=10')
@@ -367,9 +367,9 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .select()
         .from(users)
         .where(eq(users.username, 'rootp9'));
-      const startQuota = userBeforeTask!.quota;
+      const startQuota = userBeforeTask!.usedQuota;
 
-      // Submit `sora-2` task with `duration: 5` -> pre-consumes `5 * 1 * 0.10 USD * 500_000 = 250_000` quota!
+      // Submit `sora-2` task with `duration: 5` -> estimates `5 * 1 * 0.10 USD * 500_000 = 250_000` quota!
       const soraSubmit = await request(app)
         .post('/v1/videos')
         .set('Authorization', `Bearer ${relaySk}`)
@@ -382,7 +382,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .select()
         .from(users)
         .where(eq(users.username, 'rootp9'));
-      expect(userAfterPre!.quota).toBe(startQuota - 250_000);
+      expect(userAfterPre!.usedQuota).toBe(startQuota + 250_000);
 
       // Second-pass CAS polling completion with actual `duration: 8` (`8 * 0.10 * 500_000 = 400_000`, delta = `+150_000`)!
       const pollSuccess = await created.taskService.pollSingleTask(
@@ -409,7 +409,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .select()
         .from(users)
         .where(eq(users.username, 'rootp9'));
-      expect(userAfterSettle!.quota).toBe(startQuota - 400_000);
+      expect(userAfterSettle!.usedQuota).toBe(startQuota + 400_000);
 
       // Query `GET /v1/videos/:task_id` (`handOffNativeTaskQuery`) & `GET /v1/tasks/:id/artifacts`
       const videoGet = await request(app)
@@ -448,7 +448,6 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .query({access: `${accessParam.slice(0, -4)}ffff`})
         .expect(403);
 
-      // `POST /v1/videos/:video_id/remix`: locks origin channel & copies `OtherRatios`!
       const remixRes = await request(app)
         .post(`/v1/videos/${videoTaskId}/remix`)
         .set('Authorization', `Bearer ${relaySk}`)
@@ -456,9 +455,8 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       expect(remixRes.status).toBe(200);
       expect(remixRes.body.remixed_from_video_id).toBe(videoTaskId);
 
-      // 4. Concurrent CAS Polling Failure Refund Guarantee (`ROADMAP.md:390, 399`):
+      // 4. Concurrent CAS Polling Failure Accounting (`ROADMAP.md:390, 399`):
       // Submit a task (`duration: 6` -> `300_000` quota), then launch 5 CONCURRENT pollers reporting `FAILURE`!
-      // Exactly ONE poller wins the SQL CAS, `user.quota` is refunded ONCE, `request_count` is NOT decremented, and `task.quota` becomes `0`!
       const [uBeforeFailTask] = await db
         .select()
         .from(users)
@@ -474,7 +472,9 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .select()
         .from(users)
         .where(eq(users.username, 'rootp9'));
-      expect(uAfterFailSub!.quota).toBe(uBeforeFailTask!.quota - 300_000);
+      expect(uAfterFailSub!.usedQuota).toBe(
+        uBeforeFailTask!.usedQuota + 300_000,
+      );
       const reqCountAfterSub = uAfterFailSub!.requestCount;
       const usedQuotaBeforeSub = uBeforeFailTask!.usedQuota;
 
@@ -489,16 +489,15 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
       );
       const winners = concurrentPolls.filter((r) => r.casWon);
       expect(winners.length).toBe(1);
-      expect(winners[0]!.refundedQuota).toBe(300_000);
+      expect(winners[0]!.settledQuotaDelta).toBe(-300_000);
 
-      const [uAfterConcurrentRefund] = await db
+      const [uAfterConcurrentFailure] = await db
         .select()
         .from(users)
         .where(eq(users.username, 'rootp9'));
-      // Refunded ONCE (never 5x!), `used_quota` reversed, `request_count` preserved!
-      expect(uAfterConcurrentRefund!.quota).toBe(uBeforeFailTask!.quota);
-      expect(uAfterConcurrentRefund!.usedQuota).toBe(usedQuotaBeforeSub);
-      expect(uAfterConcurrentRefund!.requestCount).toBe(reqCountAfterSub);
+      // Corrected once (never 5x!), `used_quota` reversed, `request_count` preserved!
+      expect(uAfterConcurrentFailure!.usedQuota).toBe(usedQuotaBeforeSub);
+      expect(uAfterConcurrentFailure!.requestCount).toBe(reqCountAfterSub);
 
       const [clearedTaskRow] = await db
         .select()
@@ -566,7 +565,7 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .send({model: 'sora-2'})
         .expect(404);
 
-      // A pending task for a retired driver takes the single-refund path.
+      // A pending task for a retired driver takes the single adjustment path.
       const pending = await request(app)
         .post('/v1/tasks/sora')
         .set('Authorization', `Bearer ${relaySk}`)
@@ -579,9 +578,9 @@ describe('Phase 9 integration: async tasks, CAS polling settlement & concurrent 
         .where(eq(tasks.taskId, pendingId));
       const retiredPoll = await created.taskService.pollSingleTask(pendingId);
       expect(retiredPoll.task.status).toBe(TASK_STATUS.FAILURE);
-      expect(retiredPoll.refundedQuota).toBe(50000);
+      expect(retiredPoll.settledQuotaDelta).toBe(-50000);
       expect(
-        (await created.taskService.pollSingleTask(pendingId)).refundedQuota,
+        (await created.taskService.pollSingleTask(pendingId)).settledQuotaDelta,
       ).toBe(0);
 
       // Retired endpoints cannot administer code, log in, or read credentials.

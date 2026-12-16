@@ -1,26 +1,28 @@
+import {AddRegular, SearchRegular} from '@gamecrafters/base-ui-icons';
 import {
   Badge,
   Button,
-  Card,
+  Checkbox,
   Dialog,
   Drawer,
+  EmptyState,
   FormControl,
   Heading,
   NativeSelect,
-  Switch,
+  Spinner,
   Text,
   TextInput,
   Textarea,
   toast,
 } from '@gamecrafters/base-ui/react';
 import {useState, type FormEvent} from 'react';
+import {useSearchParams} from 'react-router';
 import useSWR from 'swr';
 
-import {
-  UrlDataTable,
-  type UrlDataTableColumn,
-} from '@/components/data-table/UrlDataTable';
+import {TablePagination} from '@/components/data-table/TablePagination';
 import {useUrlTableState} from '@/components/data-table/useUrlTableState';
+import {SwitchField} from '@/components/forms/SwitchField';
+import {AvailableModels} from '@/features/pricing/AvailableModels';
 import {ModelsNavTabs} from '@/features/models/ModelsNavTabs';
 import {useTranslation} from '@/stores/locale';
 import {
@@ -30,6 +32,10 @@ import {
 } from '@/utilities/error';
 import {formatNumber} from '@/utilities/format';
 import {api} from '@/utilities/http';
+
+import {ModelCard} from './ModelCard';
+import type {ModelTokenPricing} from './ModelPricing';
+import './model-cards.css';
 
 export interface ModelMetadataItem {
   id: number;
@@ -49,6 +55,7 @@ export interface ModelMetadataItem {
   has_metadata: boolean;
   configured_channel_count: number;
   square_state: 'visible' | 'unavailable' | 'hidden' | 'partial';
+  token_pricing?: ModelTokenPricing;
 }
 
 interface ModelsMetaPageResponse {
@@ -79,53 +86,18 @@ interface PrefillGroupItem {
   description: string;
 }
 
-function renderSquareStateBadge(
-  state: ModelMetadataItem['square_state'],
-  t: (k: string) => string,
-) {
-  switch (state) {
-    case 'visible':
-      return (
-        <Badge variant="success" size="small">
-          {t('Visible')}
-        </Badge>
-      );
-    case 'partial':
-      return (
-        <Badge variant="attention" size="small">
-          {t('Partial')}
-        </Badge>
-      );
-    case 'hidden':
-      return (
-        <Badge variant="danger" size="small">
-          {t('Hidden')}
-        </Badge>
-      );
-    default:
-      return (
-        <Badge variant="outline" size="small">
-          {t('Unavailable')}
-        </Badge>
-      );
-  }
+export function ModelsPage() {
+  const [params] = useSearchParams();
+  const available = params.get('view') === 'available';
+  return (
+    <div className="space-y-6">
+      <ModelsNavTabs active={available ? 'available' : 'manage'} />
+      {available ? <AvailableModels /> : <ModelManager />}
+    </div>
+  );
 }
 
-function renderNameRuleLabel(rule: number, t: (k: string) => string): string {
-  switch (rule) {
-    case 1:
-      return t('Prefix');
-    case 2:
-      return t('Contains');
-    case 3:
-      return t('Suffix');
-    default:
-      return t('Exact');
-  }
-}
-
-/** Admin model metadata & official sync management page (`/models/metadata`). */
-export function ModelsMetadataPage() {
+function ModelManager() {
   const {t, language} = useTranslation();
 
   const tableState = useUrlTableState<'vendor' | 'status' | 'sync_official'>({
@@ -133,9 +105,18 @@ export function ModelsMetadataPage() {
     filterKeys: ['vendor', 'status', 'sync_official'],
   });
   const [keywordDraft, setKeywordDraft] = useState<string | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string | number>>(
-    () => new Set(),
-  );
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+
+  const selectModels = (ids: number[], checked: boolean) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      for (const id of ids) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
 
   // Create / Edit Drawer
   const [drawerMode, setDrawerMode] = useState<'create' | 'edit' | null>(null);
@@ -382,6 +363,7 @@ export function ModelsMetadataPage() {
         skipErrorHandler: true,
       });
       requireServerSuccess(res.data);
+      selectModels([id], false);
       toast.success(t('Model metadata deleted'));
       await reloadModels();
     } catch (error) {
@@ -390,9 +372,7 @@ export function ModelsMetadataPage() {
   };
 
   const handleBatchDelete = async () => {
-    const ids = Array.from(selectedIds)
-      .map((v) => Number(v))
-      .filter((id) => id > 0);
+    const ids = Array.from(selectedIds);
     if (ids.length === 0) {
       return;
     }
@@ -452,72 +432,21 @@ export function ModelsMetadataPage() {
     }
   };
 
-  const columns: UrlDataTableColumn<ModelMetadataItem>[] = [
-    {
-      id: 'model_name',
-      header: t('Model'),
-      renderCell: (row) => (
-        <div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Text weight="medium" className="font-mono">
-              {row.model_name}
-            </Text>
-            <Badge variant="outline" size="small">
-              {renderNameRuleLabel(row.name_rule, t)}
-            </Badge>
-            {!row.has_metadata && (
-              <Badge variant="attention" size="small">
-                {t('Unconfigured')}
-              </Badge>
-            )}
-          </div>
-          {row.description && (
-            <div className="line-clamp-1 text-xs text-ink-muted">
-              {row.description}
-            </div>
-          )}
-        </div>
-      ),
-    },
-    {
-      id: 'vendor',
-      header: t('Vendor'),
-      renderCell: (row) =>
-        row.vendor_id > 0
-          ? (vendorNameById.get(row.vendor_id) ?? `#${row.vendor_id}`)
-          : '—',
-    },
-    {
-      id: 'square_state',
-      header: t('Square State'),
-      renderCell: (row) => renderSquareStateBadge(row.square_state, t),
-    },
-    {
-      id: 'channels',
-      header: t('Channels'),
-      renderCell: (row) => formatNumber(row.configured_channel_count, language),
-    },
-    {
-      id: 'tags',
-      header: t('Tags'),
-      renderCell: (row) => (
-        <span className="text-xs text-ink-muted">{row.tags || '—'}</span>
-      ),
-    },
-  ];
+  const models = modelsData?.items ?? [];
+  // Models discovered from channels do not have a deletable metadata record yet.
+  const pageIds = models.map((model) => model.id).filter((id) => id > 0);
+  const selectedHere = pageIds.filter((id) => selectedIds.has(id)).length;
 
   return (
-    <div className="space-y-6">
-      <ModelsNavTabs />
-
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Heading as="h1" size="large">
-            {t('Model Metadata')}
+            {t('Model Management')}
           </Heading>
           <Text as="p" size="small" className="mt-1 block text-ink-muted">
             {t(
-              'Manage model display metadata, pattern rules, Model Square visibility, and official catalog sync',
+              'Manage model details, matching rules, visibility, and catalog sync',
             )}
           </Text>
         </div>
@@ -546,141 +475,169 @@ export function ModelsMetadataPage() {
           <Button
             type="button"
             variant="primary"
+            leadingVisual={AddRegular}
             onClick={() => openCreateDrawer()}
           >
-            {t('Add Model Metadata')}
+            {t('Add Model')}
           </Button>
         </div>
       </div>
 
-      {/* URL-Bound Filters */}
-      <Card padding="normal">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            tableState.setKeyword(keywordDraft ?? tableState.keyword);
-            setKeywordDraft(null);
-          }}
-          className="flex flex-wrap items-end gap-3"
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          tableState.setKeyword(keywordDraft ?? tableState.keyword);
+          setKeywordDraft(null);
+        }}
+        className="flex flex-wrap items-center gap-2"
+      >
+        <div className="min-w-0 basis-full sm:flex-1">
+          <TextInput
+            aria-label={t('Keyword')}
+            leadingVisual={SearchRegular}
+            value={keywordDraft ?? tableState.keyword}
+            onChange={(e) => setKeywordDraft(e.target.value)}
+            placeholder={t('Model name, tag, or description')}
+            block
+          />
+        </div>
+        <NativeSelect
+          aria-label={t('Filter by vendor')}
+          value={tableState.filters.vendor}
+          onChange={(e) => tableState.setFilter('vendor', e.target.value)}
         >
-          <FormControl className="min-w-[200px] flex-1">
-            <FormControl.Label>{t('Keyword')}</FormControl.Label>
-            <TextInput
-              value={keywordDraft ?? tableState.keyword}
-              onChange={(e) => setKeywordDraft(e.target.value)}
-              placeholder={t('Model name, tag, or description')}
-              block
-            />
-          </FormControl>
-          <FormControl>
-            <FormControl.Label>{t('Vendor')}</FormControl.Label>
-            <NativeSelect
-              aria-label={t('Filter by vendor')}
-              value={tableState.filters.vendor}
-              onChange={(e) => tableState.setFilter('vendor', e.target.value)}
-            >
-              <NativeSelect.Option value="">{t('All')}</NativeSelect.Option>
-              {(vendorsList ?? []).map((v) => (
-                <NativeSelect.Option key={v.id} value={String(v.id)}>
-                  {v.name}
-                </NativeSelect.Option>
-              ))}
-            </NativeSelect>
-          </FormControl>
-          <FormControl>
-            <FormControl.Label>{t('Status')}</FormControl.Label>
-            <NativeSelect
-              aria-label={t('Filter by metadata status')}
-              value={tableState.filters.status}
-              onChange={(e) => tableState.setFilter('status', e.target.value)}
-            >
-              <NativeSelect.Option value="">{t('All')}</NativeSelect.Option>
-              <NativeSelect.Option value="1">
-                {t('Enabled')}
-              </NativeSelect.Option>
-              <NativeSelect.Option value="2">{t('Hidden')}</NativeSelect.Option>
-            </NativeSelect>
-          </FormControl>
-          <Button type="submit" variant="default">
-            {t('Search')}
-          </Button>
-          {hasSearch && (
-            <Button
-              type="button"
-              variant="invisible"
-              onClick={() => {
-                setKeywordDraft(null);
-                tableState.resetAll();
-              }}
-            >
-              {t('Reset')}
-            </Button>
-          )}
-        </form>
-      </Card>
-
-      <UrlDataTable
-        ariaLabel={t('Model Metadata')}
-        items={modelsData?.items ?? []}
-        total={modelsData?.total ?? 0}
-        page={tableState.page}
-        pageSize={tableState.pageSize}
-        isLoading={isLoading}
-        emptyTitle={t('No model metadata records')}
-        emptyDescription={t(
-          'Sync from the official catalog or create custom model metadata rules.',
-        )}
-        getRowKey={(row) =>
-          row.id > 0 ? row.id : `synthetic:${row.model_name}`
-        }
-        columns={columns}
-        onPageChange={tableState.setPage}
-        onPageSizeChange={tableState.setPageSize}
-        selectable
-        selectedKeys={selectedIds}
-        onSelectionChange={setSelectedIds}
-        bulkToolbar={
+          <NativeSelect.Option value="">{t('All Vendors')}</NativeSelect.Option>
+          {(vendorsList ?? []).map((v) => (
+            <NativeSelect.Option key={v.id} value={String(v.id)}>
+              {v.name}
+            </NativeSelect.Option>
+          ))}
+        </NativeSelect>
+        <NativeSelect
+          aria-label={t('Filter by model status')}
+          value={tableState.filters.status}
+          onChange={(e) => tableState.setFilter('status', e.target.value)}
+        >
+          <NativeSelect.Option value="">
+            {t('All statuses')}
+          </NativeSelect.Option>
+          <NativeSelect.Option value="1">{t('Enabled')}</NativeSelect.Option>
+          <NativeSelect.Option value="2">{t('Hidden')}</NativeSelect.Option>
+        </NativeSelect>
+        <Button type="submit" variant="default">
+          {t('Search')}
+        </Button>
+        {hasSearch && (
           <Button
             type="button"
-            size="small"
-            variant="danger"
-            onClick={() => void handleBatchDelete()}
+            variant="invisible"
+            onClick={() => {
+              setKeywordDraft(null);
+              tableState.resetAll();
+            }}
           >
-            {t('Delete Selected')}
+            {t('Reset')}
           </Button>
-        }
-        renderRowActions={(row) => (
-          <>
-            <Button
-              type="button"
-              size="small"
-              variant="default"
-              onClick={() => openEditDrawer(row)}
-            >
-              {row.has_metadata ? t('Edit') : t('Configure')}
-            </Button>
-            {row.id > 0 && (
-              <Button
-                type="button"
-                size="small"
-                variant="danger"
-                onClick={() => void handleDeleteOne(row.id)}
-              >
-                {t('Delete')}
-              </Button>
-            )}
-          </>
         )}
-      />
+      </form>
+
+      <section
+        aria-label={t('Model Management')}
+        aria-busy={isLoading}
+        className="space-y-3"
+      >
+        {(pageIds.length > 0 || selectedIds.size > 0) && (
+          <div className="flex min-h-7 flex-wrap items-center gap-3 text-[13px] text-ink-muted">
+            {pageIds.length > 0 && (
+              <label className="flex cursor-pointer items-center gap-2">
+                <Checkbox
+                  checked={selectedHere === pageIds.length}
+                  indeterminate={
+                    selectedHere > 0 && selectedHere < pageIds.length
+                  }
+                  onChange={(e) => selectModels(pageIds, e.target.checked)}
+                />
+                {t('Select page')}
+              </label>
+            )}
+            {selectedIds.size > 0 ? (
+              <>
+                <span aria-live="polite">
+                  {t('Selected')} {formatNumber(selectedIds.size, language)}
+                </span>
+                <Button
+                  type="button"
+                  size="small"
+                  variant="invisible"
+                  onClick={() => setSelectedIds(new Set())}
+                >
+                  {t('Clear selection')}
+                </Button>
+                <Button
+                  type="button"
+                  size="small"
+                  variant="danger"
+                  onClick={() => void handleBatchDelete()}
+                >
+                  {t('Delete Selected')}
+                </Button>
+              </>
+            ) : (
+              <span className="ml-auto">
+                {modelsData?.total === 1
+                  ? t('1 model')
+                  : t('{{count}} models', {
+                      count: formatNumber(modelsData?.total ?? 0, language),
+                    })}
+              </span>
+            )}
+          </div>
+        )}
+
+        {isLoading ? (
+          <div className="flex justify-center py-12">
+            <Spinner />
+          </div>
+        ) : models.length === 0 ? (
+          <EmptyState
+            title={t('No model metadata records')}
+            description={t(
+              'Sync from the official catalog or create custom model metadata rules.',
+            )}
+          />
+        ) : (
+          <div className="model-cards">
+            {models.map((model) => (
+              <ModelCard
+                key={model.id > 0 ? model.id : `synthetic:${model.model_name}`}
+                model={model}
+                vendor={
+                  model.vendor_id > 0
+                    ? (vendorNameById.get(model.vendor_id) ??
+                      `#${model.vendor_id}`)
+                    : ''
+                }
+                selected={selectedIds.has(model.id)}
+                onSelect={(checked) => selectModels([model.id], checked)}
+                onEdit={() => openEditDrawer(model)}
+                onDelete={() => void handleDeleteOne(model.id)}
+              />
+            ))}
+          </div>
+        )}
+        <TablePagination
+          total={modelsData?.total ?? 0}
+          page={tableState.page}
+          pageSize={tableState.pageSize}
+          onPageChange={tableState.setPage}
+          onPageSizeChange={tableState.setPageSize}
+        />
+      </section>
 
       {/* Create / Edit Drawer */}
       {drawerMode !== null && (
         <Drawer
-          title={
-            drawerMode === 'create'
-              ? t('Add Model Metadata')
-              : t('Edit Model Metadata')
-          }
+          title={drawerMode === 'create' ? t('Add Model') : t('Edit Model')}
           size="large"
           onClose={() => setDrawerMode(null)}
         >
@@ -810,23 +767,17 @@ export function ModelsMetadataPage() {
                 />
               </FormControl>
 
-              <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
-                <Text size="small">
-                  {t('Allow Official Upstream Sync Overwrites')}
-                </Text>
-                <Switch
-                  checked={formSyncOfficial}
-                  onCheckedChange={setFormSyncOfficial}
-                />
-              </div>
+              <SwitchField
+                label={t('Allow Official Upstream Sync Overwrites')}
+                checked={formSyncOfficial}
+                onCheckedChange={setFormSyncOfficial}
+              />
 
-              <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
-                <Text size="small">{t('Visible in Model Square')}</Text>
-                <Switch
-                  checked={formStatusEnabled}
-                  onCheckedChange={setFormStatusEnabled}
-                />
-              </div>
+              <SwitchField
+                label={t('Show in available models')}
+                checked={formStatusEnabled}
+                onCheckedChange={setFormStatusEnabled}
+              />
             </form>
           </Drawer.Body>
           <Drawer.Footer className="flex justify-end gap-2">

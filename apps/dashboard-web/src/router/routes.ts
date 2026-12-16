@@ -1,6 +1,8 @@
 import {lazy, type ComponentType} from 'react';
 
 import {LoadingPage} from '@/components/feedback/AppLoadingScreen';
+import {LogsPage} from '@/features/usage-logs/LogsPage';
+import {LOG_TABS} from '@/features/usage-logs/logTabs';
 
 /** Metadata for a lazily loaded top-level or nested route. */
 export interface Route {
@@ -67,15 +69,9 @@ const LazyDashboardUsers = lazy(async () => {
   return {default: DashboardUsersPage};
 });
 
-const LazyModelRankings = lazy(async () => {
-  const {ModelRankingsPage} =
-    await import('@/features/pricing/ModelRankingsAndDetailPages');
-  return {default: ModelRankingsPage};
-});
-
 const LazyPricingModelDetail = lazy(async () => {
   const {PricingModelDetailPage} =
-    await import('@/features/pricing/ModelRankingsAndDetailPages');
+    await import('@/features/pricing/PricingModelDetailPage');
   return {default: PricingModelDetailPage};
 });
 
@@ -146,10 +142,9 @@ const LazyChannels = lazy(async () => {
   return {default: ChannelsPage};
 });
 
-const LazyModelsMetadata = lazy(async () => {
-  const {ModelsMetadataPage} =
-    await import('@/features/models/ModelsMetadataPage');
-  return {default: ModelsMetadataPage};
+const LazyModels = lazy(async () => {
+  const {ModelsPage} = await import('@/features/models/ModelsPage');
+  return {default: ModelsPage};
 });
 
 const LazyVendors = lazy(async () => {
@@ -157,47 +152,15 @@ const LazyVendors = lazy(async () => {
   return {default: VendorsPage};
 });
 
-const LazyUsageLogs = lazy(async () => {
-  const {UsageLogsPage} = await import('@/features/usage-logs/UsageLogsPage');
-  return {default: UsageLogsPage};
-});
-
-const LazyAuditLogs = lazy(async () => {
-  const {AuditLogsPage} = await import('@/features/usage-logs/AuditLogsPage');
-  return {default: AuditLogsPage};
-});
-
-const LazyTaskLogs = lazy(async () => {
-  const {TaskLogsPage} = await import('@/features/usage-logs/TaskLogsPage');
-  return {default: TaskLogsPage};
-});
-
-const LazyDrawingLogs = lazy(async () => {
-  const {DrawingLogsPage} =
-    await import('@/features/usage-logs/DrawingLogsPage');
-  return {default: DrawingLogsPage};
-});
-
-const LazyRequestProcessing = lazy(async () => {
-  const {RequestProcessingPage} =
-    await import('@/features/plugins/RequestProcessingPage');
-  return {default: RequestProcessingPage};
-});
-
-const LazyPricing = lazy(async () => {
-  const {PricingPage} = await import('@/features/pricing/PricingPage');
-  return {default: PricingPage};
+const LazyRules = lazy(async () => {
+  const {RulesPage} = await import('@/features/rules/RulesPage');
+  return {default: RulesPage};
 });
 
 const LazySystemSettings = lazy(async () => {
   const {SystemSettingsPage} =
     await import('@/features/system-settings/SystemSettingsPage');
   return {default: SystemSettingsPage};
-});
-
-const LazyWallet = lazy(async () => {
-  const {WalletPage} = await import('@/features/wallet/WalletPage');
-  return {default: WalletPage};
 });
 
 const LazyUnauthorized = lazy(async () => {
@@ -239,24 +202,6 @@ export const ROUTES = [
     key: 'home',
     path: '/',
     component: LazyHome,
-    layout: 'root',
-  },
-  {
-    key: 'pricing',
-    path: '/pricing',
-    component: LazyPricing,
-    layout: 'root',
-  },
-  {
-    key: 'pricing-detail',
-    path: '/pricing/:modelId',
-    component: LazyPricingModelDetail,
-    layout: 'root',
-  },
-  {
-    key: 'rankings',
-    path: '/rankings',
-    component: LazyModelRankings,
     layout: 'root',
   },
   {
@@ -386,40 +331,16 @@ export const ROUTES = [
     component: LazyEmbeddedChat,
     layout: 'authenticated',
   },
-  {
-    key: 'usage-logs-common',
-    path: '/usage-logs/common',
-    component: LazyUsageLogs,
-    layout: 'authenticated',
-  },
-  {
-    key: 'usage-logs-audit',
-    path: '/usage-logs/audit',
-    component: LazyAuditLogs,
-    layout: 'authenticated',
-  },
-  {
-    key: 'usage-logs-task',
-    path: '/usage-logs/task',
-    component: LazyTaskLogs,
-    layout: 'authenticated',
-  },
-  {
-    key: 'usage-logs-drawing',
-    path: '/usage-logs/drawing',
-    component: LazyDrawingLogs,
-    layout: 'authenticated',
-  },
+  ...LOG_TABS.map(({key, path}) => ({
+    key: `usage-logs-${key}`,
+    path,
+    component: LogsPage,
+    layout: 'authenticated' as const,
+  })),
   {
     key: 'profile',
     path: '/profile',
     component: LazyProfile,
-    layout: 'authenticated',
-  },
-  {
-    key: 'wallet',
-    path: '/wallet',
-    component: LazyWallet,
     layout: 'authenticated',
   },
   {
@@ -442,9 +363,16 @@ export const ROUTES = [
     minRole: 10,
   },
   {
-    key: 'models-metadata',
-    path: '/models/metadata',
-    component: LazyModelsMetadata,
+    key: 'models',
+    path: '/models',
+    component: LazyModels,
+    layout: 'authenticated',
+    minRole: 10,
+  },
+  {
+    key: 'models-detail',
+    path: '/models/detail/:modelId',
+    component: LazyPricingModelDetail,
     layout: 'authenticated',
     minRole: 10,
   },
@@ -463,9 +391,9 @@ export const ROUTES = [
     minRole: 10,
   },
   {
-    key: 'request-processing',
-    path: '/request-processing',
-    component: LazyRequestProcessing,
+    key: 'rules',
+    path: '/rules',
+    component: LazyRules,
     layout: 'authenticated',
     minRole: 100,
   },

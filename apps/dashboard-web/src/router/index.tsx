@@ -219,8 +219,25 @@ export function buildRoutes(): RouteObject[] {
           loader: buildAliasRedirectLoader('/user/reset'),
         },
         {
-          path: '/models',
-          loader: buildAliasRedirectLoader('/models/metadata'),
+          path: '/models/metadata',
+          loader: buildAliasRedirectLoader('/models'),
+        },
+        {
+          path: '/request-processing',
+          loader: buildAliasRedirectLoader('/rules'),
+        },
+        {
+          path: '/pricing',
+          loader: ({request}: LoaderFunctionArgs) => {
+            const url = new URL(request.url);
+            url.searchParams.set('view', 'available');
+            return redirect(`/models${url.search}${url.hash}`);
+          },
+        },
+        {
+          path: '/pricing/:modelId',
+          loader: ({params}: LoaderFunctionArgs) =>
+            redirect(`/models/detail/${encodeURIComponent(params.modelId!)}`),
         },
         {
           path: '/usage-logs',

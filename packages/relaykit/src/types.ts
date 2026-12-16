@@ -1,7 +1,8 @@
-/** All 14 canonical `RelayFormat` values (`new-api/relaykit/types/relay_format.go`). */
+/** Canonical `RelayFormat` values (`new-api/relaykit/types/relay_format.go`). */
 export const RELAY_FORMAT_OPENAI = 'openai';
 export const RELAY_FORMAT_CLAUDE = 'claude';
 export const RELAY_FORMAT_GEMINI = 'gemini';
+export const RELAY_FORMAT_OPENAI_DECISIONS = 'openai_decisions';
 export const RELAY_FORMAT_OPENAI_RESPONSES = 'openai_responses';
 export const RELAY_FORMAT_OPENAI_RESPONSES_COMPACTION =
   'openai_responses_compaction';
@@ -15,11 +16,12 @@ export const RELAY_FORMAT_EMBEDDING = 'embedding';
 export const RELAY_FORMAT_TASK = 'task';
 export const RELAY_FORMAT_MJ_PROXY = 'mj_proxy';
 
-/** Tuple of all 14 canonical `RelayFormat` values. */
+/** Tuple of all canonical `RelayFormat` values. */
 export const RELAY_FORMATS = [
   RELAY_FORMAT_OPENAI,
   RELAY_FORMAT_CLAUDE,
   RELAY_FORMAT_GEMINI,
+  RELAY_FORMAT_OPENAI_DECISIONS,
   RELAY_FORMAT_OPENAI_RESPONSES,
   RELAY_FORMAT_OPENAI_RESPONSES_COMPACTION,
   RELAY_FORMAT_OPENAI_ALPHA_SEARCH,
@@ -62,8 +64,9 @@ export function getTaggedRelayFormat(value: unknown): RelayFormat | undefined {
   return typeof tagged === 'string' ? (tagged as RelayFormat) : undefined;
 }
 
-/** All 12 canonical `EndpointType` values (`new-api/relaykit/types/endpoint_type.go`). */
+/** Canonical `EndpointType` values (`new-api/relaykit/types/endpoint_type.go`). */
 export const ENDPOINT_TYPE_OPENAI = 'openai';
+export const ENDPOINT_TYPE_OPENAI_DECISIONS = 'openai-decisions';
 export const ENDPOINT_TYPE_OPENAI_RESPONSE = 'openai-response';
 export const ENDPOINT_TYPE_OPENAI_RESPONSE_COMPACT = 'openai-response-compact';
 export const ENDPOINT_TYPE_OPENAI_ALPHA_SEARCH = 'openai-alpha-search';
@@ -76,9 +79,10 @@ export const ENDPOINT_TYPE_IMAGE_GENERATION = 'image-generation';
 export const ENDPOINT_TYPE_EMBEDDINGS = 'embeddings';
 export const ENDPOINT_TYPE_OPENAI_VIDEO = 'openai-video';
 
-/** Tuple of all 12 canonical `EndpointType` values. */
+/** Tuple of all canonical `EndpointType` values. */
 export const ENDPOINT_TYPES = [
   ENDPOINT_TYPE_OPENAI,
+  ENDPOINT_TYPE_OPENAI_DECISIONS,
   ENDPOINT_TYPE_OPENAI_RESPONSE,
   ENDPOINT_TYPE_OPENAI_RESPONSE_COMPACT,
   ENDPOINT_TYPE_OPENAI_ALPHA_SEARCH,
@@ -152,8 +156,6 @@ export interface TokenCountMeta {
   toolsCount: number;
   maxTokens: number;
   files: FileMeta[];
-  imagePriceRatio?: number;
-  billingRatios?: Record<string, number>;
 }
 
 /** Severity level of a protocol conversion diagnostic (`new-api/relaykit/types/conversion.go`). */
@@ -271,9 +273,6 @@ export const ERROR_CODE_CHANNEL_INVALID_KEY = 'channel:invalid_key';
 export const ERROR_CODE_CHANNEL_RESPONSE_TIME_EXCEEDED =
   'channel:response_time_exceeded';
 export const ERROR_CODE_MODEL_PRICE_ERROR = 'model_price_error';
-export const ERROR_CODE_INSUFFICIENT_USER_QUOTA = 'insufficient_user_quota';
-export const ERROR_CODE_PRE_CONSUME_TOKEN_QUOTA_FAILED =
-  'pre_consume_token_quota_failed';
 export const ERROR_CODE_UPDATE_DATA_ERROR = 'update_data_error';
 export const ERROR_CODE_QUERY_DATA_ERROR = 'query_data_error';
 export const ERROR_CODE_COUNT_TOKEN_FAILED = 'count_token_failed';

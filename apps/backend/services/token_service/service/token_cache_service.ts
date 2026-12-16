@@ -6,7 +6,6 @@ import {computeAuthCacheMac} from '../../user_service/service/auth_cache_service
 import {
   TOKEN_STATUS_DISABLED,
   TOKEN_STATUS_ENABLED,
-  TOKEN_STATUS_EXHAUSTED,
   TOKEN_STATUS_EXPIRED,
   type TokenRow,
 } from '../domain/token.js';
@@ -26,53 +25,32 @@ export const DEFAULT_TOKEN_CACHE_TTL_SECONDS = 60;
  * Lua CAS script (`cacheInitToken` from `new-api/model/token_cache.go`):
  * - Returns `0` when `KEYS[2]` (`token:fence:{token:<hmac>}`) exists.
  * - Returns `2` when `KEYS[1]` already exists and either repair is not requested or `CacheMAC` changed.
- * - Preserves valid integer counters (`AccessedTime`, `RemainQuota`, `UsedQuota`) across metadata repairs.
+ * - Preserves valid integer counters (`AccessedTime`, `UsedQuota`) across metadata repairs.
  */
 export const CACHE_INIT_TOKEN_LUA = `
 if redis.call('EXISTS', KEYS[2]) == 1 then
   return 0
 end
 local exists = redis.call('EXISTS', KEYS[1])
-if exists == 1 and (ARGV[18] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[19]) then
-  redis.call('EXPIRE', KEYS[1], ARGV[15])
+if exists == 1 and (ARGV[15] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[16]) then
+  redis.call('EXPIRE', KEYS[1], ARGV[12])
   return 2
 end
-redis.call('HDEL', KEYS[1], 'DeletedAt', 'Group', 'AutoGroups', 'CrossGroupRetry')
+redis.call('HDEL', KEYS[1], 'DeletedAt', 'RemainQuota', 'UnlimitedQuota', 'AllowUserQuotaQuery', 'Group', 'AutoGroups', 'CrossGroupRetry')
 redis.call('HSET', KEYS[1],
   'Id', ARGV[1], 'UserId', ARGV[2], 'Status', ARGV[3], 'Name', ARGV[4],
   'CreatedTime', ARGV[5], 'ExpiredTime', ARGV[7],
-  'UnlimitedQuota', ARGV[8], 'ModelLimitsEnabled', ARGV[9], 'ModelLimits', ARGV[10],
-  'AllowIps', ARGV[11],
-  'AllowUserQuotaQuery', ARGV[14],
-  'CacheExpiresAt', ARGV[16], 'CacheMAC', ARGV[17])
-for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[12]}, {'UsedQuota', ARGV[13]}}) do
+  'ModelLimitsEnabled', ARGV[8], 'ModelLimits', ARGV[9],
+  'AllowIps', ARGV[10],
+  'CacheExpiresAt', ARGV[13], 'CacheMAC', ARGV[14])
+for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'UsedQuota', ARGV[11]}}) do
   if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
     redis.call('HSET', KEYS[1], counter[1], counter[2])
   end
 end
-redis.call('EXPIRE', KEYS[1], ARGV[15])
+redis.call('EXPIRE', KEYS[1], ARGV[12])
 if exists == 1 then
   return 2
-end
-return 1
-`;
-
-/**
- * Guarded in-place `HINCRBY` for `token:<hmac>` volatile counters (`RemainQuota`, `UsedQuota`, `AccessedTime`).
- * `CacheMAC` remains valid because all three volatile fields are zeroed when computing `CacheMAC`.
- */
-export const TOKEN_QUOTA_DELTA_LUA = `
-if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[4]) then
-  return -1
-end
-if tonumber(ARGV[1]) ~= 0 then
-  redis.call('HINCRBY', KEYS[1], 'RemainQuota', ARGV[1])
-end
-if tonumber(ARGV[2]) ~= 0 then
-  redis.call('HINCRBY', KEYS[1], 'UsedQuota', ARGV[2])
-end
-if tonumber(ARGV[3]) > 0 then
-  redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[3])
 end
 return 1
 `;
@@ -100,7 +78,7 @@ export function deriveTokenCacheFenceKey(
 
 /**
  * Computes `CacheMAC` for `token:<hmac>`, deliberately zeroing volatile fields:
- * `Key = ""`, `RemainQuota = 0`, `UsedQuota = 0`, `AccessedTime = 0`.
+ * `Key = ""`, `UsedQuota = 0`, `AccessedTime = 0`.
  */
 export function computeTokenCacheMac(params: {
   cryptoSecret: string;
@@ -122,13 +100,10 @@ export function computeTokenCacheMac(params: {
       CreatedTime: params.token.createdTime,
       AccessedTime: 0,
       ExpiredTime: params.token.expiredTime,
-      RemainQuota: 0,
-      UnlimitedQuota: params.token.unlimitedQuota,
       ModelLimitsEnabled: params.token.modelLimitsEnabled,
       ModelLimits: params.token.modelLimits,
       AllowIps: normalizedAllowIps,
       UsedQuota: 0,
-      AllowUserQuotaQuery: params.token.allowUserQuotaQuery,
     },
     CacheExpiresAt: params.cacheExpiresAtMs,
   });
@@ -171,7 +146,7 @@ export type TokenValidationResult =
   | {kind: 'ok'; token: TokenRow}
   | {
       kind: 'invalid';
-      reason: 'not_found' | 'disabled' | 'expired' | 'exhausted';
+      reason: 'not_found' | 'disabled' | 'expired';
     }
   | {kind: 'db_error'; error: unknown};
 
@@ -255,11 +230,8 @@ export class TokenCacheManager {
     const createdTime = parseStrictInt(hash.CreatedTime);
     const accessedTime = parseStrictInt(hash.AccessedTime);
     const expiredTime = parseStrictInt(hash.ExpiredTime);
-    const remainQuota = parseStrictInt(hash.RemainQuota);
     const usedQuota = parseStrictInt(hash.UsedQuota);
-    const unlimitedQuota = parseBoolField(hash.UnlimitedQuota);
     const modelLimitsEnabled = parseBoolField(hash.ModelLimitsEnabled);
-    const allowUserQuotaQuery = parseBoolField(hash.AllowUserQuotaQuery);
     const cacheExpiresAtMs = parseStrictInt(hash.CacheExpiresAt);
 
     if (
@@ -270,11 +242,8 @@ export class TokenCacheManager {
       createdTime === undefined ||
       accessedTime === undefined ||
       expiredTime === undefined ||
-      remainQuota === undefined ||
       usedQuota === undefined ||
-      unlimitedQuota === undefined ||
       modelLimitsEnabled === undefined ||
-      allowUserQuotaQuery === undefined ||
       cacheExpiresAtMs === undefined
     ) {
       return {cacheMac, cacheExpiresAtMs};
@@ -289,13 +258,10 @@ export class TokenCacheManager {
       createdTime,
       accessedTime,
       expiredTime,
-      remainQuota,
-      unlimitedQuota,
       modelLimitsEnabled,
       modelLimits: hash.ModelLimits ?? '',
       allowIps: hash.AllowIps ?? '',
       usedQuota,
-      allowUserQuotaQuery,
       deletedAt: null,
     };
     return {token, cacheMac, cacheExpiresAtMs};
@@ -389,13 +355,10 @@ export class TokenCacheManager {
       String(token.createdTime),
       String(token.accessedTime),
       String(token.expiredTime),
-      String(token.unlimitedQuota),
       String(token.modelLimitsEnabled),
       token.modelLimits,
       token.allowIps ?? '',
-      String(token.remainQuota),
       String(token.usedQuota),
-      String(token.allowUserQuotaQuery),
       String(this.ttlSeconds),
       String(cacheExpiresAtMs),
       mac,
@@ -433,8 +396,8 @@ export class TokenCacheManager {
 
   /**
    * Full `ValidateUserToken` check for `TokenAuth`:
-   * verifies existence, status (`1`), expiry (`-1` or `>= now`), and remaining quota (`unlimited_quota || remain_quota > 0`).
-   * Auto-transitions expired (`3`) or quota-exhausted (`4`) tokens in PostgreSQL and invalidates Valkey.
+   * verifies existence, status (`1`), expiry (`-1` or `>= now`), and validity.
+   * Auto-transitions expired (`3`) tokens in PostgreSQL and invalidates Valkey.
    */
   async validateUserToken(rawKey: string): Promise<TokenValidationResult> {
     if (!rawKey) {
@@ -456,9 +419,6 @@ export class TokenCacheManager {
     if (token.status === TOKEN_STATUS_EXPIRED) {
       return {kind: 'invalid', reason: 'expired'};
     }
-    if (token.status === TOKEN_STATUS_EXHAUSTED) {
-      return {kind: 'invalid', reason: 'exhausted'};
-    }
     if (token.status !== TOKEN_STATUS_ENABLED) {
       return {kind: 'invalid', reason: 'disabled'};
     }
@@ -476,41 +436,6 @@ export class TokenCacheManager {
       return {kind: 'invalid', reason: 'expired'};
     }
 
-    if (!token.unlimitedQuota && token.remainQuota <= 0) {
-      try {
-        await this.invalidateTokenCacheForMutation(token.key);
-        await updateTokenStatusById(this.db, token.id, {
-          status: TOKEN_STATUS_EXHAUSTED,
-        });
-      } catch {
-        // Best-effort status transition; still fail closed!
-      }
-      return {kind: 'invalid', reason: 'exhausted'};
-    }
-
     return {kind: 'ok', token};
-  }
-
-  /** Applies an in-place Lua counter adjustment on `token:<hmac>` without invalidating `CacheMAC`. */
-  async applyTokenQuotaDelta(
-    rawKey: string,
-    tokenId: number,
-    remainDelta: number,
-    usedDelta: number,
-    accessedTimeSeconds = 0,
-  ): Promise<void> {
-    if (!this.valkey || !rawKey) {
-      return;
-    }
-    const cacheKey = deriveTokenCacheKey(this.cryptoSecret, rawKey);
-    await this.valkey.eval(
-      TOKEN_QUOTA_DELTA_LUA,
-      1,
-      cacheKey,
-      String(Math.trunc(remainDelta)),
-      String(Math.trunc(usedDelta)),
-      String(Math.trunc(accessedTimeSeconds)),
-      String(tokenId),
-    );
   }
 }

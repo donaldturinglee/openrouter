@@ -423,21 +423,7 @@ export function isGeminiRemoveFunctionResponseIdEnabled(
   return options.get('gemini.remove_function_response_id_enabled') !== 'false';
 }
 
-// --- 4. Grok Model Settings (`model_setting.grok`) ---
-
-/** Checks `grok.violation_deduction_enabled` (default `true`). */
-export function isGrokViolationDeductionEnabled(
-  options: OptionCenter,
-): boolean {
-  return options.get('grok.violation_deduction_enabled') !== 'false';
-}
-
-/** Reads `grok.violation_deduction_amount` (default `0.05`). */
-export function getGrokViolationDeductionAmount(options: OptionCenter): number {
-  return options.getFloat('grok.violation_deduction_amount', 0.05);
-}
-
-// --- 5. Host `ConvOptions` Builder (`RelayInfo.ConvOptions`) ---
+// --- 4. Host `ConvOptions` Builder (`RelayInfo.ConvOptions`) ---
 
 /** Builds a `@openrouter/relaykit` `ConvOptions` snapshot for the active attempt. */
 export function buildRelayConvOptions(

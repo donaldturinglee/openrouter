@@ -48,7 +48,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
     }
   });
 
-  it('verifies 50-way concurrent low-balance pre-consumption (Valkey Lua + DB-only), CacheMAC preservation, error refunds, abandoned SSE partial settlement, multiplier 400s, MaxInt32 saturation audit, Grok violation fee, and pricing/model_pricing endpoints', async () => {
+  it('counts concurrent requests with or without Valkey, handles failed and partial requests, and preserves pricing and safety validation', async () => {
     const pglite = new PGlite();
     const db = drizzle({client: pglite}) as unknown as DatabaseClient;
     await migrate(db as unknown as Parameters<typeof migrate>[0], {
@@ -144,7 +144,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
             id: 'chatcmpl-overflow',
             object: 'chat.completion',
             created: 1765000000,
-            model: 'high-ratio-model',
+            model: 'high-price-model',
             choices: [
               {
                 index: 0,
@@ -254,9 +254,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
 
       // Configure model prices & retry policy:
       // - `fixed-call-model`: $0.002 per call = 1,000 quota
-      // - `high-ratio-model`: ModelRatio = 50 (so 500M completion tokens overflows MaxInt32!)
-      // - `grok-3`: ModelRatio = 1.5
-      // - `disabled-meta-model`: ModelRatio = 1.0
       const optRes = await request(app)
         .post('/api/option/')
         .set('Authorization', rootBearer)
@@ -267,12 +264,22 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
               value: JSON.stringify({'fixed-call-model': 0.002}),
             },
             {
-              key: 'ModelRatio',
+              key: 'InputPrice',
               value: JSON.stringify({
-                'gpt-4o': 1.25,
-                'high-ratio-model': 50,
-                'grok-3': 1.5,
-                'disabled-meta-model': 1.0,
+                'gpt-4o': 2.5,
+                'high-price-model': 100,
+                'grok-3': 3,
+                'disabled-meta-model': 2,
+              }),
+            },
+            {
+              key: 'OutputPrice',
+              value: JSON.stringify({
+                'gpt-4o': 10,
+                'high-price-model': 100,
+                'grok-3': 3,
+                'disabled-meta-model': 2,
+                'gpt-4o-abandon': 10,
               }),
             },
             {key: 'RetryTimes', value: '2'},
@@ -288,7 +295,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
           key: 'sk-prim-p4',
           base_url: 'https://primary.openai.test',
           models:
-            'fixed-call-model,gpt-4o,high-ratio-model,disabled-meta-model',
+            'fixed-call-model,gpt-4o,high-price-model,disabled-meta-model',
           priority: 20,
         },
         {
@@ -327,19 +334,18 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .post('/api/option/')
         .set('Authorization', rootBearer)
         .send({
-          key: 'ModelRatio',
+          key: 'InputPrice',
           value: JSON.stringify({
-            'gpt-4o': 1.25,
-            'gpt-4o-abandon': 1.25,
-            'high-ratio-model': 50,
-            'grok-3': 1.5,
-            'disabled-meta-model': 1.0,
+            'gpt-4o': 2.5,
+            'gpt-4o-abandon': 2.5,
+            'high-price-model': 100,
+            'grok-3': 3,
+            'disabled-meta-model': 2,
           }),
         });
 
       await channelCache.initChannelCacheWithSelfHealing();
 
-      // Create a low-balance user (`quota = 3,000` -> can afford AT MOST 3 calls of `fixed-call-model` @ 1,000 quota each!)
       const createUserRes = await request(app)
         .post('/api/user/')
         .set('Authorization', rootBearer)
@@ -359,16 +365,12 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       const lowUserId = userLogin.body.data.user.id as number;
       const lowUserBearer = `Bearer ${userLogin.body.data.access_token as string}`;
 
-      await db.update(users).set({quota: 3_000}).where(eq(users.id, lowUserId));
-      await created.authCache.invalidateUserCache(lowUserId);
-
-      // Issue a limited API token (`remain_quota = 50,000`) for `lowbal`
       const tokCreate = await request(app)
         .post('/api/token/')
         .set('Authorization', lowUserBearer)
         .send({
           name: 'lowbal-key',
-          remain_quota: 50_000,
+          remain_quota: 0,
           unlimited_quota: false,
           expired_time: -1,
         });
@@ -384,48 +386,39 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       const rawLowKey = (tokKeyRes.body.data.key as string).replace(/^sk-/, '');
       const lowSk = `sk-${rawLowKey}`;
 
-      // 2. 50 concurrent requests against `quota = 3,000` in Valkey Lua mode NEVER oversell!
       upstreamMode = 'hold-concurrent';
-      const pending50 = Array.from({length: 50}, () =>
-        request(app)
-          .post('/v1/chat/completions')
-          .set('Authorization', `Bearer ${lowSk}`)
-          .send({
-            model: 'fixed-call-model',
-            messages: [{role: 'user', content: 'compete'}],
-          }),
+      const pending50 = Promise.all(
+        Array.from({length: 50}, () =>
+          request(app)
+            .post('/v1/chat/completions')
+            .set('Authorization', `Bearer ${lowSk}`)
+            .send({
+              model: 'fixed-call-model',
+              messages: [{role: 'user', content: 'compete'}],
+            }),
+        ),
       );
-      // Let all 50 hit pre-consumption while the barrier holds the 3 winners in-flight, then release!
       await new Promise((r) => setTimeout(r, 80));
       releaseConcurrentBarrier();
-      const results50 = await Promise.all(pending50);
+      const results50 = await pending50;
 
       const okCountValkey = results50.filter((r) => r.status === 200).length;
-      const rejectedCountValkey = results50.filter(
-        (r) =>
-          r.status === 403 && r.body?.error?.code === 'insufficient_user_quota',
-      ).length;
-      expect(okCountValkey).toBe(3);
-      expect(rejectedCountValkey).toBe(47);
 
+      expect(okCountValkey).toBe(50);
       const [lowUserAfterValkey] = await db
         .select()
         .from(users)
         .where(eq(users.id, lowUserId));
-      expect(lowUserAfterValkey?.quota).toBe(0); // Never negative!
+      expect(lowUserAfterValkey?.usedQuota).toBe(50_000);
+      expect(lowUserAfterValkey?.requestCount).toBe(50);
 
-      // 3. Verify `CacheMAC` STILL verifies on both `AuthCacheManager` and `TokenCacheManager` after Valkey Lua `HINCRBY`!
       const verifiedUserSnap = await created.authCache.getUserCache(lowUserId);
       expect(verifiedUserSnap).toBeDefined();
-      expect(verifiedUserSnap?.quota).toBe(0);
+      expect(verifiedUserSnap).not.toHaveProperty('quota');
 
       const verifiedTokenSnap =
         await created.tokenCache.getCachedTokenByKey(rawLowKey);
       expect(verifiedTokenSnap).toBeDefined();
-      expect(verifiedTokenSnap?.remainQuota).toBe(47_000);
-      expect(verifiedTokenSnap?.usedQuota).toBe(3_000);
-
-      // 4. Also verify 50 concurrent requests in DB-only mode (no Valkey) NEVER oversell!
       const dbOnlyApp = createApp({
         config,
         db,
@@ -438,52 +431,40 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       });
       await dbOnlyApp.channelCache.initChannelCacheWithSelfHealing();
       try {
-        await db
-          .update(users)
-          .set({quota: 2_000})
-          .where(eq(users.id, lowUserId));
         concurrentBarrierPromise = new Promise<void>((resolve) => {
           releaseConcurrentBarrier = resolve;
         });
         upstreamMode = 'hold-concurrent';
-        const pendingDb50 = Array.from({length: 50}, () =>
-          request(dbOnlyApp.app)
-            .post('/v1/chat/completions')
-            .set('Authorization', `Bearer ${lowSk}`)
-            .send({
-              model: 'fixed-call-model',
-              messages: [{role: 'user', content: 'compete db'}],
-            }),
+        const pendingDb50 = Promise.all(
+          Array.from({length: 50}, () =>
+            request(dbOnlyApp.app)
+              .post('/v1/chat/completions')
+              .set('Authorization', `Bearer ${lowSk}`)
+              .send({
+                model: 'fixed-call-model',
+                messages: [{role: 'user', content: 'compete db'}],
+              }),
+          ),
         );
         await new Promise((r) => setTimeout(r, 80));
         releaseConcurrentBarrier();
-        const resDb50 = await Promise.all(pendingDb50);
-        expect(resDb50.filter((r) => r.status === 200).length).toBe(2);
-        expect(resDb50.filter((r) => r.status === 403).length).toBe(48);
+        const resDb50 = await pendingDb50;
+        expect(resDb50.filter((r) => r.status === 200).length).toBe(50);
         const [afterDbOnly] = await db
           .select()
           .from(users)
           .where(eq(users.id, lowUserId));
-        expect(afterDbOnly?.quota).toBe(0);
+        expect(afterDbOnly?.usedQuota).toBe(100_000);
+        expect(afterDbOnly?.requestCount).toBe(100);
       } finally {
         dbOnlyApp.dispose();
       }
 
-      // Top up `lowbal` to `200,000` (`$0.40`, still below TrustQuotaUSD `$10`) and resync Valkey cache
-      await db
-        .update(users)
-        .set({quota: 200_000})
-        .where(eq(users.id, lowUserId));
-      await created.authCache.invalidateUserCache(lowUserId);
-      await created.tokenCache.invalidateTokenCacheForMutation(rawLowKey);
-      // Wait or advance past token fence? Better: issue a fresh key `lowSk2` so there's zero fence wait!
       const tok2Create = await request(app)
         .post('/api/token/')
         .set('Authorization', lowUserBearer)
         .send({
           name: 'lowbal-key-2',
-          remain_quota: 200_000,
-          unlimited_quota: false,
           expired_time: -1,
         });
       expect(tok2Create.status).toBe(200);
@@ -499,7 +480,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       const rawKey2 = (tok2KeyRes.body.data.key as string).replace(/^sk-/, '');
       const lowSk2 = `sk-${rawKey2}`;
 
-      // 5. Upstream 500 error refunds 100% of reservation!
+      // 5. Failed requests leave usage unchanged.
       upstreamMode = 'fail-500';
       const failRes = await request(app)
         .post('/v1/chat/completions')
@@ -510,16 +491,16 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         });
       expect(failRes.status).toBe(500);
 
-      const [userAfterRefund] = await db
+      const [userAfterFailure] = await db
         .select()
         .from(users)
         .where(eq(users.id, lowUserId));
-      const [tokAfterRefund] = await db
+      const [tokAfterFailure] = await db
         .select()
         .from(tokens)
         .where(eq(tokens.id, tok2Id));
-      expect(userAfterRefund?.quota).toBe(200_000);
-      expect(tokAfterRefund?.remainQuota).toBe(200_000);
+      expect(userAfterFailure?.usedQuota).toBe(100_000);
+      expect(tokAfterFailure?.usedQuota).toBe(0);
 
       // 6. Client-abandoned SSE stream settles on partial usage produced so far!
       upstreamMode = 'normal';
@@ -585,8 +566,8 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .select()
         .from(users)
         .where(eq(users.id, lowUserId));
-      expect(userAfterAbandon!.quota).toBeLessThan(200_000);
-      const quotaAfterAbandon = userAfterAbandon!.quota;
+      expect(userAfterAbandon!.usedQuota).toBeGreaterThan(100_000);
+      const quotaAfterAbandon = userAfterAbandon!.usedQuota;
 
       // 7. Out-of-range multipliers (`max_tokens`, `min_tokens`, `n`) return HTTP 400!
       for (const badBody of [
@@ -626,8 +607,6 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .set('Authorization', rootBearer)
         .send({
           name: 'root-overflow-key',
-          remain_quota: 0,
-          unlimited_quota: true,
           expired_time: -1,
         });
       expect(rootTokCreate.status).toBe(200);
@@ -645,7 +624,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .post('/v1/chat/completions')
         .set('Authorization', `Bearer ${rootSk}`)
         .send({
-          model: 'high-ratio-model',
+          model: 'high-price-model',
           messages: [{role: 'user', content: 'trigger settlement clamp'}],
         });
       expect(overflowRes.status).toBe(200);
@@ -670,7 +649,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
           quota: number;
           other: string;
         }>
-      ).find((item) => item.model_name === 'high-ratio-model');
+      ).find((item) => item.model_name === 'high-price-model');
       expect(overflowAdminLog).toBeDefined();
       expect(overflowAdminLog?.quota).toBe(MAX_QUOTA);
       const parsedAdminOther = JSON.parse(overflowAdminLog!.other) as {
@@ -687,12 +666,11 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .set('Authorization', rootBearer);
       const overflowSelfLog = (
         selfLogRes.body.data.items as Array<{model_name: string; other: string}>
-      ).find((item) => item.model_name === 'high-ratio-model');
+      ).find((item) => item.model_name === 'high-price-model');
       expect(overflowSelfLog?.other).not.toContain('quota_saturation');
 
       // 9. Grok violation markers (`SAFETY_CHECK_TYPE` & `Content violates usage guidelines`):
       // normalize to `violation_fee.grok.csam` in `error.type` and `error.code`, skip backup channel retries,
-      // refund reservation, charge $0.05 (25,000 quota), and record consume log with `other.violation_fee = true`!
       backupAttempts = 0;
       upstreamMode = 'grok-safety-1';
       const grokRes1 = await request(app)
@@ -720,12 +698,11 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       expect(grokRes2.body.error.code).toBe('violation_fee.grok.csam');
       expect(backupAttempts).toBe(0);
 
-      // 2 violation fees * 25,000 quota ($0.05 * 500,000) = 50,000 deducted after full reservation refund!
       const [userAfterViolations] = await db
         .select()
         .from(users)
         .where(eq(users.id, lowUserId));
-      expect(userAfterViolations?.quota).toBe(quotaAfterAbandon - 50_000);
+      expect(userAfterViolations?.usedQuota).toBe(quotaAfterAbandon);
 
       const violationLogsRes = await request(app)
         .get('/api/log?p=1&page_size=20')
@@ -740,10 +717,9 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         (l) =>
           l.model_name === 'grok-3' && l.other.includes('"violation_fee":true'),
       );
-      expect(violationLog).toBeDefined();
-      expect(violationLog?.quota).toBe(25_000);
+      expect(violationLog).toBeUndefined();
 
-      // 10. Playground (`POST /pg/chat/completions`) bills user wallet while skipping token deduction!
+      // 10. Playground (`POST /pg/chat/completions`) counts usage only for the user.
       upstreamMode = 'normal';
       const [tokBeforePg] = await db
         .select()
@@ -769,11 +745,10 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .select()
         .from(users)
         .where(eq(users.id, lowUserId));
-      expect(tokAfterPg?.remainQuota).toBe(tokBeforePg!.remainQuota); // Token untouched!
-      expect(userAfterPg?.quota).toBe(userBeforePg!.quota - 1_000); // User wallet billed 1,000!
+      expect(tokAfterPg?.usedQuota).toBe(tokBeforePg!.usedQuota); // Token untouched!
+      expect(userAfterPg?.usedQuota).toBe(userBeforePg!.usedQuota + 1_000);
 
       // 11. Pricing catalog (`GET /api/pricing`), negative virtual vendor IDs, disabled metadata exclusion,
-      // `GET /api/ratio_config`, and `POST /api/option/model_pricing` SHA-256 optimistic locking!
       // Create a disabled metadata row for `disabled-meta-model` -> must be skipped in `/api/pricing`!
       const createDisabledMeta = await request(app)
         .post('/api/models/')
@@ -788,7 +763,7 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
 
       const pricingRes = await request(app)
         .get('/api/pricing')
-        .set('Authorization', lowUserBearer);
+        .set('Authorization', rootBearer);
       expect(pricingRes.status).toBe(200);
       expect(pricingRes.body.success).toBe(true);
       const pricingModels = pricingRes.body.data as Array<{
@@ -810,18 +785,17 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
       const dbVendors = await db.select().from(vendors);
       expect(dbVendors.length).toBe(0);
 
-      // `GET /api/ratio_config` returns 403 when `ExposeRatioEnabled = false`, 200 when `true`
-      const ratioForbidden = await request(app).get('/api/ratio_config');
-      expect(ratioForbidden.status).toBe(403);
-
+      expect(gpt4oEntry).toMatchObject({input_price: 2.5, output_price: 10});
+      expect(gpt4oEntry).not.toHaveProperty('model_ratio');
+      await request(app).get('/api/ratio_config').expect(404);
       await request(app)
-        .post('/api/option/')
+        .post('/api/option/rest_model_ratio')
         .set('Authorization', rootBearer)
-        .send({key: 'ExposeRatioEnabled', value: 'true'});
-
-      const ratioOk = await request(app).get('/api/ratio_config');
-      expect(ratioOk.status).toBe(200);
-      expect(ratioOk.body.data.model_ratio['gpt-4o']).toBe(1.25);
+        .expect(404);
+      await request(app)
+        .post('/api/option/model_pricing/convert')
+        .set('Authorization', rootBearer)
+        .expect(404);
 
       // `GET` & `POST /api/option/model_pricing` optimistic locking (`200` then `409` on stale `expected_version`!)
       const snapRes = await request(app)
@@ -836,20 +810,17 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
         .set('Authorization', rootBearer)
         .send({
           model_name: 'gpt-4o',
-          pricing: {'billing_setting.billing_mode': 'ratio', ModelRatio: 2.0},
+          pricing: {
+            'billing_setting.billing_mode': 'unit_price',
+            InputPrice: 4,
+            OutputPrice: 10,
+          },
         });
       expect(previewRes.status).toBe(200);
-      expect(previewRes.body.data.effective.ModelRatio).toBe(2.0);
-
-      const convertRes = await request(app)
-        .post('/api/option/model_pricing/convert')
-        .set('Authorization', rootBearer)
-        .send({
-          model_name: 'gpt-4o',
-          pricing: {'billing_setting.billing_mode': 'ratio', ModelRatio: 2.0},
-        });
-      expect(convertRes.status).toBe(200);
-      expect(convertRes.body.data.expression).toContain('tier("base"');
+      expect(previewRes.body.data.effective).toMatchObject({
+        InputPrice: 4,
+        OutputPrice: 10,
+      });
 
       const issuesRes = await request(app)
         .get('/api/option/model_pricing/issues')
@@ -866,8 +837,9 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
               model_name: 'gpt-4o',
               expected_version: initialVersion,
               pricing: {
-                'billing_setting.billing_mode': 'ratio',
-                ModelRatio: 2.0,
+                'billing_setting.billing_mode': 'unit_price',
+                InputPrice: 4,
+                OutputPrice: 10,
               },
             },
           ],
@@ -884,19 +856,23 @@ describe('Phase 4 end-to-end backend acceptance criteria', () => {
               model_name: 'gpt-4o',
               expected_version: initialVersion,
               pricing: {
-                'billing_setting.billing_mode': 'ratio',
-                ModelRatio: 3.0,
+                'billing_setting.billing_mode': 'unit_price',
+                InputPrice: 6,
+                OutputPrice: 10,
               },
             },
           ],
         });
       expect(updatePricingConflict.status).toBe(409);
 
-      // `POST /api/option/rest_model_ratio` resets `ModelRatio` back to built-in defaults
-      const resetRatioRes = await request(app)
-        .post('/api/option/rest_model_ratio')
+      const updated = await request(app)
+        .get('/api/pricing')
         .set('Authorization', rootBearer);
-      expect(resetRatioRes.status).toBe(200);
+      expect(
+        updated.body.data.find(
+          (row: {model_name: string}) => row.model_name === 'gpt-4o',
+        ),
+      ).toMatchObject({input_price: 4, output_price: 10});
     } finally {
       created.dispose();
       await pglite.close();

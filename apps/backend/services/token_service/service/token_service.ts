@@ -6,9 +6,7 @@ import {listDistinctEnabledModels} from '../../channel_service/repository/abilit
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {findUserById} from '../../user_service/repository/user_repository.js';
 import {
-  MAX_TOKEN_QUOTA,
   TOKEN_STATUS_ENABLED,
-  TOKEN_STATUS_EXHAUSTED,
   TOKEN_STATUS_EXPIRED,
   formatFullTokenKey,
   generateTokenKey,
@@ -40,13 +38,10 @@ export interface MaskedTokenVo {
   readonly created_time: number;
   readonly accessed_time: number;
   readonly expired_time: number;
-  readonly remain_quota: number;
-  readonly unlimited_quota: boolean;
   readonly model_limits_enabled: boolean;
   readonly model_limits: string;
   readonly allow_ips: string;
   readonly used_quota: number;
-  readonly allow_user_quota_query: boolean;
 }
 
 /** Converts a `TokenRow` into a masked console response VO (never exposing plaintext `key`). */
@@ -60,13 +55,10 @@ export function buildMaskedTokenVo(row: TokenRow): MaskedTokenVo {
     created_time: row.createdTime,
     accessed_time: row.accessedTime,
     expired_time: row.expiredTime,
-    remain_quota: row.remainQuota,
-    unlimited_quota: row.unlimitedQuota,
     model_limits_enabled: row.modelLimitsEnabled,
     model_limits: row.modelLimits,
     allow_ips: row.allowIps ?? '',
     used_quota: row.usedQuota,
-    allow_user_quota_query: row.allowUserQuotaQuery,
   };
 }
 
@@ -76,12 +68,9 @@ export interface UpsertTokenRequestDto {
   name?: string;
   status?: number;
   expired_time?: number;
-  remain_quota?: number;
-  unlimited_quota?: boolean;
   model_limits_enabled?: boolean;
   model_limits?: string;
   allow_ips?: string | null;
-  allow_user_quota_query?: boolean;
 }
 
 /** Domain service for relay API key CRUD, key disclosure, token usage, and OpenAI-compatible billing queries. */
@@ -103,45 +92,16 @@ export class TokenService {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   }
 
-  private getMaxTokenQuota(): number {
-    const quotaPerUnit = this.optionCenter.getFloat('QuotaPerUnit', 500_000);
-    const computed = Math.trunc(1_000_000_000 * quotaPerUnit);
-    if (!Number.isSafeInteger(computed) || computed <= 0) {
-      return MAX_TOKEN_QUOTA;
-    }
-    return Math.min(computed, MAX_TOKEN_QUOTA);
-  }
-
   private getMaxUserTokens(): number {
     const val = this.optionCenter.getInt('token_setting.max_user_tokens', 1000);
     return val > 0 ? val : 1000;
   }
 
-  private validateTokenNameAndQuota(
-    name: string,
-    unlimitedQuota: boolean,
-    remainQuota: number,
-  ): void {
+  private validateTokenName(name: string): void {
     if (Buffer.byteLength(name, 'utf8') > 50) {
       throw new ResponseError({
         message: createMessage('Token name is too long'),
       });
-    }
-    if (!unlimitedQuota) {
-      if (!Number.isSafeInteger(remainQuota) || remainQuota < 0) {
-        throw new ResponseError({
-          message: createMessage('Quota value cannot be negative'),
-        });
-      }
-      const maxQuota = this.getMaxTokenQuota();
-      if (remainQuota > maxQuota) {
-        throw new ResponseError({
-          message: createMessage(
-            'Quota value exceeds valid range, maximum is {{max}}',
-            {max: String(maxQuota)},
-          ),
-        });
-      }
     }
   }
 
@@ -270,9 +230,7 @@ export class TokenService {
     dto: UpsertTokenRequestDto,
   ): Promise<void> {
     const name = (dto.name ?? '').trim();
-    const unlimitedQuota = Boolean(dto.unlimited_quota);
-    const remainQuota = Math.trunc(dto.remain_quota ?? 0);
-    this.validateTokenNameAndQuota(name, unlimitedQuota, remainQuota);
+    this.validateTokenName(name);
 
     const maxTokens = this.getMaxUserTokens();
     const existingCount = await countUserTokens(this.db, actor.userId);
@@ -287,11 +245,6 @@ export class TokenService {
     const now = this.nowSeconds();
     const expiredTime =
       dto.expired_time === undefined ? -1 : Math.trunc(dto.expired_time);
-    const allowUserQuotaQuery =
-      dto.allow_user_quota_query === undefined
-        ? true
-        : Boolean(dto.allow_user_quota_query);
-
     await insertToken(this.db, {
       userId: actor.userId,
       name,
@@ -300,13 +253,10 @@ export class TokenService {
       createdTime: now,
       accessedTime: now,
       expiredTime,
-      remainQuota: unlimitedQuota ? 0 : remainQuota,
-      unlimitedQuota,
       modelLimitsEnabled: Boolean(dto.model_limits_enabled),
       modelLimits: dto.model_limits ?? '',
       allowIps: dto.allow_ips ?? '',
       usedQuota: 0,
-      allowUserQuotaQuery,
     });
   }
 
@@ -339,13 +289,6 @@ export class TokenService {
             ),
           });
         }
-        if (!existing.unlimitedQuota && existing.remainQuota <= 0) {
-          throw new ResponseError({
-            message: createMessage(
-              'Token available quota is exhausted and cannot be enabled; please modify the remaining quota of this token first',
-            ),
-          });
-        }
       }
 
       await this.tokenCache.invalidateTokenCacheForMutation(existing.key);
@@ -361,20 +304,7 @@ export class TokenService {
     }
 
     const nextName = dto.name !== undefined ? dto.name.trim() : existing.name;
-    const nextUnlimitedQuota =
-      dto.unlimited_quota !== undefined
-        ? Boolean(dto.unlimited_quota)
-        : existing.unlimitedQuota;
-    const nextRemainQuota =
-      dto.remain_quota !== undefined
-        ? Math.trunc(dto.remain_quota)
-        : existing.remainQuota;
-
-    this.validateTokenNameAndQuota(
-      nextName,
-      nextUnlimitedQuota,
-      nextRemainQuota,
-    );
+    this.validateTokenName(nextName);
 
     const nextExpiredTime =
       dto.expired_time !== undefined
@@ -388,25 +318,11 @@ export class TokenService {
     ) {
       nextStatus = TOKEN_STATUS_ENABLED;
     }
-    if (
-      existing.status === TOKEN_STATUS_EXHAUSTED &&
-      (nextUnlimitedQuota || nextRemainQuota > 0)
-    ) {
-      nextStatus = TOKEN_STATUS_ENABLED;
-    }
-
-    const nextAllowUserQuotaQuery =
-      dto.allow_user_quota_query !== undefined
-        ? Boolean(dto.allow_user_quota_query)
-        : existing.allowUserQuotaQuery;
-
     await this.tokenCache.invalidateTokenCacheForMutation(existing.key);
     const updated = await updateTokenByIdAndUser(this.db, id, actor.userId, {
       name: nextName,
       status: nextStatus,
       expiredTime: nextExpiredTime,
-      remainQuota: nextRemainQuota,
-      unlimitedQuota: nextUnlimitedQuota,
       modelLimitsEnabled:
         dto.model_limits_enabled !== undefined
           ? Boolean(dto.model_limits_enabled)
@@ -417,7 +333,6 @@ export class TokenService {
           : existing.modelLimits,
       allowIps:
         dto.allow_ips !== undefined ? (dto.allow_ips ?? '') : existing.allowIps,
-      allowUserQuotaQuery: nextAllowUserQuotaQuery,
     });
     if (!updated) {
       throw new ResponseError({
@@ -475,10 +390,7 @@ export class TokenService {
     return listDistinctEnabledModels(this.db);
   }
 
-  /**
-   * `GET /api/usage/token/` — read-only token usage payload (`TokenAuthReadOnly`),
-   * omitting `user_quota` unless `token.allowUserQuotaQuery` is true.
-   */
+  /** Read-only usage for the authenticated token. */
   async buildTokenUsageResponse(token: TokenRow): Promise<{
     code: true;
     message: 'ok';
@@ -491,27 +403,11 @@ export class TokenService {
     const data: Record<string, unknown> = {
       object: 'token_usage',
       name: freshToken.name,
-      total_granted: freshToken.remainQuota + freshToken.usedQuota,
       total_used: freshToken.usedQuota,
-      total_available: freshToken.remainQuota,
-      unlimited_quota: freshToken.unlimitedQuota,
       model_limits: parseTokenModelLimitsMap(freshToken.modelLimits),
       model_limits_enabled: freshToken.modelLimitsEnabled,
       expires_at: expiresAt,
     };
-
-    if (freshToken.allowUserQuotaQuery) {
-      const owner = await findUserById(this.db, freshToken.userId);
-      if (!owner) {
-        throw new ResponseError({
-          message: createMessage('Failed to get token info'),
-        });
-      }
-      data.user_quota = {
-        total_available: owner.quota,
-        total_used: owner.usedQuota,
-      };
-    }
 
     return {
       code: true,
@@ -534,63 +430,6 @@ export class TokenService {
       return (quotaUnits / quotaPerUnit) * exchangeRate;
     }
     return quotaUnits / quotaPerUnit;
-  }
-
-  /** `GET /dashboard/billing/subscription` & `/v1/dashboard/billing/subscription` (`controller/billing.go`). */
-  async getBillingSubscription(
-    tokenId: number,
-    userId: number,
-  ): Promise<Record<string, unknown>> {
-    const displayTokenStat = this.optionCenter.getBool(
-      'DisplayTokenStatEnabled',
-      true,
-    );
-    let remainQuota: number;
-    let usedQuota: number;
-    let expiredTime = 0;
-    let unlimited = false;
-
-    if (displayTokenStat) {
-      const token = await findTokenById(this.db, tokenId);
-      if (!token) {
-        return {
-          error: {
-            message: 'Token not found',
-            type: 'upstream_error',
-          },
-        };
-      }
-      expiredTime = token.expiredTime <= 0 ? 0 : token.expiredTime;
-      remainQuota = token.remainQuota;
-      usedQuota = token.usedQuota;
-      unlimited = token.unlimitedQuota;
-    } else {
-      const user = await findUserById(this.db, userId);
-      if (!user) {
-        return {
-          error: {
-            message: 'User not found',
-            type: 'upstream_error',
-          },
-        };
-      }
-      remainQuota = user.quota;
-      usedQuota = user.usedQuota;
-    }
-
-    let amount = this.convertQuotaToDisplayUnits(remainQuota + usedQuota);
-    if (unlimited) {
-      amount = 100_000_000;
-    }
-
-    return {
-      object: 'billing_subscription',
-      has_payment_method: false,
-      soft_limit_usd: amount,
-      hard_limit_usd: amount,
-      system_hard_limit_usd: amount,
-      access_until: expiredTime,
-    };
   }
 
   /** `GET /dashboard/billing/usage` & `/v1/dashboard/billing/usage` (`controller/billing.go`). */

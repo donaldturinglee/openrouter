@@ -1,7 +1,6 @@
 import {describe, expect, it} from 'vitest';
 
-import {BUILTIN_BILLING_EXPR} from '../../services/system_service/service/default_ratios.js';
-import {parseUpstreamPricingPayload} from '../../services/billing_service/service/ratio_sync_service.js';
+import {BUILTIN_BILLING_EXPR} from '../../services/system_service/service/default_pricing.js';
 import {
   SMOKE_TEST_SAMPLE_REQUESTS,
   SMOKE_TEST_TOKEN_VECTORS,
@@ -11,7 +10,28 @@ import {
   smokeTestTieredExpr,
 } from '../../services/billing_service/service/tiered_expr_runtime.js';
 
-describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and 4-format ratio_sync', () => {
+describe('Phase 7 unit: billing expressions and token accounting', () => {
+  it('uses the long context price only above 272k input tokens', () => {
+    const expr = BUILTIN_BILLING_EXPR['gpt-6-luna']!;
+    for (const [len, input, read, write] of [
+      [272000, 0.1, 0.01, 0.125],
+      [272001, 0.2, 0.02, 0.25],
+    ] as const) {
+      const usage = resolveAutoExcludedTokenParams(expr, {
+        promptTokens: len,
+        completionTokens: 0,
+        cacheReadTokens: 100,
+        cacheCreationTokens: 40,
+        isClaudeSemantic: false,
+      });
+      const result = evaluateTieredExpr(expr, usage);
+      expect(result.rawCost).toBeCloseTo(
+        (len - 140) * input + 100 * read + 40 * write,
+        6,
+      );
+    }
+  });
+
   it('supports v1: prefix, rejects unknown versions and reserved _trace/_trace_int identifiers', () => {
     const out = evaluateTieredExpr('v1: tier("std", p * 2 + c * 8)', {
       p: 1000,
@@ -34,12 +54,9 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
   });
 
   it('rejects invalid fixed() leaves and forbidden factors even inside dead branches on pre-optimization AST', () => {
-    // Valid fixed() leaves: fixed(0), image_count factor, request-rule ternary factor
     expect(() => smokeTestTieredExpr('fixed(0)')).not.toThrow();
     expect(() =>
-      smokeTestTieredExpr(
-        'tier("img", fixed(0.04)) * image_count * (param("quality") == "hd" ? 2 : 1) * (param("size") == "1024x1792" ? 1.5 : 1)',
-      ),
+      smokeTestTieredExpr('tier("img", fixed(0.04)) * image_count'),
     ).not.toThrow();
 
     // Negative or non-literal fixed() argument
@@ -65,26 +82,20 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
     );
   });
 
-  it('rewrites request-probe rule ternaries and records every detected rule, matched or not', () => {
+  it('uses explicit per-image prices for request conditions', () => {
     const expr =
-      '(tier("image", fixed(0.04)) * image_count) * (param("quality") == "hd" ? 2 : 1) * (has(header("X-Tier"), "vip") ? 0.5 : 1)';
-
-    const matchedFirst = evaluateTieredExpr(
+      'param("quality") == "hd" ? fixed(0.08) * image_count : fixed(0.04) * image_count';
+    const result = evaluateTieredExpr(
       expr,
       {p: 0, c: 0, len: 0, image_count: 3},
       Date.now(),
-      {
-        body: {quality: 'hd', size: '1024x1024'},
-        headers: {'x-tier': 'standard'},
-      },
+      {body: {quality: 'hd'}},
     );
-    // $0.04 * 3 * 2 * 1 = $0.24 -> rawCost = 240,000
-    expect(matchedFirst.billingUnit).toBe('request');
-    expect(matchedFirst.rawCost).toBeCloseTo(240_000, 6);
-    expect(matchedFirst.requestRules).toEqual([
-      {condition: 'param("quality") == "hd"', factor: 2, matched: true},
-      {condition: 'has(header("X-Tier"), "vip")', factor: 0.5, matched: false},
-    ]);
+    expect(result.billingUnit).toBe('request');
+    expect(result.rawCost).toBeCloseTo(240_000);
+    expect(() =>
+      smokeTestTieredExpr('fixed(0.04) * (param("quality") == "hd" ? 2 : 1)'),
+    ).toThrow(/fixed\(\)/);
   });
 
   it('switches peak/off-peak tiers by timezone and falls back to UTC on invalid timezone', () => {
@@ -117,8 +128,7 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
     expect(invalidTzOut.rawCost).toBe(10);
   });
 
-  it('performs OpenAI & Anthropic AST auto-exclusion (cc12h at 2x, cc1h at 1.6x, unreduced len, and img_cr double subtraction)', () => {
-    // 1. OpenAI: cc12h split when referenced vs rolled back into cc at 2x when unreferenced
+  it('counts extended writes once at the base write price when the expression omits them', () => {
     const exprWith12h = 'p * 10 + cr * 1 + cc * 12.5 + cc12h * 25 + c * 50';
     const exprWithout12h = 'p * 10 + cr * 1 + cc * 12.5 + c * 50';
 
@@ -145,13 +155,11 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
       cacheCreation12hTokens: 100,
     });
     expect(rolled12h.p).toBe(500);
-    expect(rolled12h.cc).toBe(400); // 200 + 100 * 2x = 400!
-    expect(evaluateTieredExpr(exprWith12h, split12h).rawCost).toBeCloseTo(
-      evaluateTieredExpr(exprWithout12h, rolled12h).rawCost,
-      6,
-    );
-
-    // 2. Anthropic: exclusive input_tokens, len = input + cr + cc + cc1h, cc1h rolled back at 1.6x when unreferenced
+    expect(rolled12h.cc).toBe(300);
+    expect(
+      evaluateTieredExpr(exprWith12h, split12h).rawCost -
+        evaluateTieredExpr(exprWithout12h, rolled12h).rawCost,
+    ).toBeCloseTo(1250);
     const claudeSplitExpr = 'p * 3 + cr * 0.3 + cc * 3.75 + cc1h * 6 + c * 15';
     const claudeRolledExpr = 'p * 3 + cr * 0.3 + cc * 3.75 + c * 15';
     const claudeBaseOnlyExpr = 'p * 3 + c * 15';
@@ -179,13 +187,11 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
       cacheCreation5mTokens: 200,
       cacheCreation1hTokens: 100,
     });
-    expect(claudeRolled.cc).toBeCloseTo(360, 6); // 200 + 100 * 1.6 = 360
+    expect(claudeRolled.cc).toBe(300);
     expect(
-      evaluateTieredExpr(claudeSplitExpr, claudeSplit).rawCost,
-    ).toBeCloseTo(
-      evaluateTieredExpr(claudeRolledExpr, claudeRolled).rawCost,
-      6,
-    );
+      evaluateTieredExpr(claudeSplitExpr, claudeSplit).rawCost -
+        evaluateTieredExpr(claudeRolledExpr, claudeRolled).rawCost,
+    ).toBeCloseTo(225);
 
     const claudeAllRolledToP = resolveAutoExcludedTokenParams(
       claudeBaseOnlyExpr,
@@ -252,109 +258,5 @@ describe('Phase 7 unit: billingexpr AST, auto-exclusion, requestRulePatcher, and
       mode: 'task_usd',
     });
     expect(taskQuota.quota).toBe(250_000);
-  });
-
-  it('parses all 4 upstream pricing formats, selects cheapest non-zero models.dev provider, flags 37.5/1.0 low confidence, and verifies gateway helpers', () => {
-    const qpu = 500_000;
-
-    // 1. `/api/ratio_config` with low-confidence 37.5 & 1.0
-    const rc = parseUpstreamPricingPayload(
-      {
-        data: {
-          model_ratio: {'gpt-4o': 1.25, 'unconfigured-x': 37.5},
-          completion_ratio: {'gpt-4o': 4, 'unconfigured-x': 1.0},
-        },
-      },
-      '/api/ratio_config',
-      qpu,
-    );
-    expect(rc.format).toBe('ratio_config');
-    expect(rc.models.get('gpt-4o')?.low_confidence).toBe(false);
-    expect(rc.models.get('unconfigured-x')?.low_confidence).toBe(true);
-
-    // 2. `/api/pricing`
-    const pr = parseUpstreamPricingPayload(
-      {
-        data: [
-          {
-            model_name: 'claude-sonnet-4-5',
-            quota_type: 0,
-            model_ratio: 1.5,
-            completion_ratio: 5,
-            cache_ratio: 0.1,
-          },
-          {
-            model_name: 'dall-e-3',
-            quota_type: 1,
-            model_price: 0.04,
-          },
-        ],
-      },
-      '/api/pricing',
-      qpu,
-    );
-    expect(pr.format).toBe('pricing');
-    expect(pr.models.get('claude-sonnet-4-5')?.cache_ratio).toBe(0.1);
-    expect(pr.models.get('dall-e-3')?.model_price).toBe(0.04);
-
-    // 3. OpenRouter `/v1/models`
-    const orModels = parseUpstreamPricingPayload(
-      {
-        data: [
-          {
-            id: 'openai/gpt-4o',
-            pricing: {
-              prompt: '0.0000025',
-              completion: '0.00001',
-              input_cache_read: '0.00000125',
-            },
-          },
-        ],
-      },
-      '/v1/models',
-      qpu,
-    );
-    expect(orModels.format).toBe('openrouter_models');
-    expect(orModels.models.get('openai/gpt-4o')?.model_ratio).toBe(1.25);
-    expect(orModels.models.get('openai/gpt-4o')?.completion_ratio).toBe(4);
-    expect(orModels.models.get('openai/gpt-4o')?.cache_ratio).toBe(0.5);
-
-    // 4. `models.dev` `/api.json` -> takes cheapest non-zero provider!
-    const md = parseUpstreamPricingPayload(
-      {
-        expensive_provider: {
-          models: {
-            'deepseek-v3': {
-              id: 'deepseek-v3',
-              cost: {input: 1.0, output: 2.0},
-            },
-          },
-        },
-        zero_free_provider: {
-          models: {
-            'deepseek-v3': {
-              id: 'deepseek-v3',
-              cost: {input: 0, output: 0},
-            },
-          },
-        },
-        cheapest_paid_provider: {
-          models: {
-            'deepseek-v3': {
-              id: 'deepseek-v3',
-              cost: {input: 0.2, output: 0.8},
-            },
-          },
-        },
-      },
-      '/api.json',
-      qpu,
-    );
-    expect(md.format).toBe('models_dev');
-    expect(md.models.get('deepseek-v3')?.provider).toBe(
-      'cheapest_paid_provider',
-    );
-    expect(md.models.get('deepseek-v3')?.model_ratio).toBe(0.1); // $0.20 / 1M * 500,000 / 1M = 0.1
-    expect(md.models.get('deepseek-v3')?.completion_ratio).toBe(4);
   });
 });

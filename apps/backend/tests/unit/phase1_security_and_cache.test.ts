@@ -228,14 +228,13 @@ describe('Phase 1 unit security, crypto, cache fencing, email, and rate-limiting
     );
   });
 
-  it('preserves CacheMAC across Valkey Quota HINCRBY, enforces 3-key version fencing, and honors session tombstones', async () => {
+  it('verifies signed user snapshots, enforces 3-key version fencing, and honors session tombstones', async () => {
     const clockMs = 1_700_000_000_000;
     const valkeySim = RATE_LIMIT_FIXED_WINDOW_LUA_TEST_HELPER(() => clockMs);
 
     const user = await insertUser(db, {
       username: 'cache_fenced_user',
       passwordHash: 'hash',
-      quota: 500_000,
     });
 
     const authCache = new AuthCacheManager({
@@ -249,20 +248,12 @@ describe('Phase 1 unit security, crypto, cache fencing, email, and rate-limiting
 
     // Populate user:<id> into Valkey
     const loaded1 = await authCache.getUserCache(user.id);
-    expect(loaded1?.quota).toBe(500_000);
+    expect(loaded1).not.toHaveProperty('quota');
     expect(loaded1?.authVersion).toBe(1);
 
     const keys = buildUserCacheKeys(user.id);
     const macBefore = await valkeySim.client.hget(keys.userKey, 'CacheMAC');
     expect(macBefore).toBeTruthy();
-
-    // Mutate Quota in-place via HINCRBY Lua script -> CacheMAC MUST still verify without DB reload!
-    await authCache.applyUserQuotaDelta(user.id, -125_000);
-    const macAfter = await valkeySim.client.hget(keys.userKey, 'CacheMAC');
-    expect(macAfter).toBe(macBefore);
-
-    const loadedAfterDeduction = await authCache.getUserCache(user.id);
-    expect(loadedAfterDeduction?.quota).toBe(375_000);
 
     // Tampering with Role inside Valkey hash invalidates CacheMAC -> fails closed and reloads Role=1 from DB!
     valkeySim.hashes.get(keys.userKey)!.Role = '100';

@@ -518,7 +518,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
       .expect(200);
     expect(illegalPromote.body.success).toBe(false);
 
-    // Admin updates alice via POST /api/user/:id (Rule 6) and adjusts quota
+    // Admin updates alice via POST /api/user/:id (Rule 6) and rejects retired quota changes
     const updateAlice = await request(created.app)
       .post(`/api/user/${aliceId}`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -539,7 +539,7 @@ describe('Phase 1 end-to-end backend acceptance criteria', () => {
         value: 500_000,
       })
       .expect(200);
-    expect(addQuotaRes.body.success).toBe(true);
+    expect(addQuotaRes.body.success).toBe(false);
 
     const account = {
       username: 'alias@example.test',

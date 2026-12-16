@@ -18,7 +18,7 @@ function sanitizeInlineFooterHtml(raw: string): string {
 }
 
 /**
- * Anthropic-inspired minimal editorial public shell wrapping `/`, `/pricing`, `/rankings`,
+ * Anthropic-inspired minimal editorial public shell wrapping `/`,
  * and legal pages with a clean brand header, quick directory search, and a deep slate multi-column footer.
  */
 export function PublicLayout(props: {
@@ -87,33 +87,15 @@ export function PublicLayout(props: {
     }
   }, [searchOpen]);
 
-  const docsHref = docsLink || '/pricing';
+  const docsHref = docsLink || '/#quickstart';
   const docsExternal = /^https?:\/\//i.test(docsHref);
 
   const quickDirectory = [
     {
-      id: 'model-square',
-      title: t('Model Square'),
-      category: t('Catalog'),
-      summary: t(
-        'Explore available models, supported endpoints, and billing rates.',
-      ),
-      href: '/pricing',
-    },
-    {
-      id: 'rankings',
-      title: t('Model Rankings'),
-      category: t('Telemetry'),
-      summary: t('Real-time model token share and request leaderboard'),
-      href: '/rankings',
-    },
-    {
       id: 'api-keys',
       title: t('API Keys'),
       category: t('Access'),
-      summary: t(
-        'Issue scoped API tokens with subnet, model, and quota guardrails.',
-      ),
+      summary: t('Restrict API tokens by subnet and model.'),
       href: '/keys',
     },
     {
@@ -144,8 +126,6 @@ export function PublicLayout(props: {
       title: t('Platform'),
       links: [
         {label: t('Console'), href: '/overview', external: false},
-        {label: t('Model Square'), href: '/pricing', external: false},
-        {label: t('Model Rankings'), href: '/rankings', external: false},
         {label: t('API Keys'), href: '/keys', external: false},
       ],
     },
@@ -154,23 +134,23 @@ export function PublicLayout(props: {
       links: [
         {
           label: 'OpenAI Chat (/v1/chat/completions)',
-          href: '/pricing',
-          external: false,
+          href: docsHref,
+          external: docsExternal,
         },
         {
           label: 'OpenAI Responses (/v1/responses)',
-          href: '/pricing',
-          external: false,
+          href: docsHref,
+          external: docsExternal,
         },
         {
           label: 'Anthropic Messages (/v1/messages)',
-          href: '/pricing',
-          external: false,
+          href: docsHref,
+          external: docsExternal,
         },
         {
           label: 'Google Gemini (/v1beta)',
-          href: '/pricing',
-          external: false,
+          href: docsHref,
+          external: docsExternal,
         },
       ],
     },
@@ -182,20 +162,14 @@ export function PublicLayout(props: {
           href: '/dashboard/flow',
           external: false,
         },
-        {
-          label: t('Usage Logs'),
-          href: '/usage-logs/common',
-          external: false,
-        },
-        {label: t('Audit Logs'), href: '/usage-logs/audit', external: false},
-        {label: t('Wallet'), href: '/wallet', external: false},
+        {label: t('Logs'), href: '/usage-logs', external: false},
         {label: t('Docs'), href: docsHref, external: docsExternal},
       ],
     },
     {
       title: t('Governance & Legal'),
       links: [
-        {label: t('Security & Access'), href: '/security', external: false},
+        {label: t('Security'), href: '/security', external: false},
         {label: t('Profile'), href: '/profile', external: false},
         ...(userAgreementEnabled
           ? [
@@ -240,7 +214,7 @@ export function PublicLayout(props: {
 
         <nav
           aria-label={t('Main')}
-          className="gc-container flex h-[72px] items-center justify-between gap-4 sm:h-[78px]"
+          className="gc-container flex h-[72px] items-center justify-between gap-2 sm:h-[78px] sm:gap-4"
         >
           {/* Left editorial wordmark */}
           <AppLink
@@ -249,13 +223,13 @@ export function PublicLayout(props: {
             data-compact={isScrolled}
             className="inline-flex items-center text-ink no-underline transition-opacity hover:opacity-80"
           >
-            <span className="font-serif text-[22px] leading-7 font-medium tracking-[-0.02em] whitespace-nowrap">
+            <span className="font-serif text-[22px] leading-7 font-medium tracking-[-0.02em] whitespace-nowrap max-[390px]:text-[17px]">
               {systemName}
             </span>
           </AppLink>
 
           {/* Right action cluster: quick search, locale, theme, primary CTA */}
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end whitespace-nowrap max-sm:gap-0 sm:gap-2 max-sm:[&>a]:px-1.5 max-sm:[&>a]:text-xs">
             {searchOpen ? (
               <div className="relative hidden md:block">
                 <div className="flex h-8 w-60 items-center gap-2 rounded-full border border-line-strong bg-surface px-3 lg:w-68">
@@ -265,7 +239,7 @@ export function PublicLayout(props: {
                     type="search"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder={t('Search models, rankings, API keys...')}
+                    placeholder={t('Search the console...')}
                     aria-label={t('Search site')}
                     className="w-full border-0 bg-transparent text-[13px] text-ink placeholder:text-ink-muted focus:outline-none"
                   />
@@ -317,38 +291,6 @@ export function PublicLayout(props: {
               {searchOpen ? <CloseIcon /> : <SearchIcon />}
             </button>
 
-            <AppLink
-              to="/pricing"
-              aria-current={
-                pathname === '/pricing' || pathname.startsWith('/pricing/')
-                  ? 'page'
-                  : undefined
-              }
-              className={`inline-flex items-center rounded-lg px-2.5 py-1.5 text-[14px] font-medium no-underline transition-colors ${
-                pathname === '/pricing' || pathname.startsWith('/pricing/')
-                  ? 'text-ink'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              {t('Models')}
-            </AppLink>
-
-            <AppLink
-              to="/rankings"
-              aria-current={
-                pathname === '/rankings' || pathname.startsWith('/rankings/')
-                  ? 'page'
-                  : undefined
-              }
-              className={`inline-flex items-center rounded-lg px-2.5 py-1.5 text-[14px] font-medium no-underline transition-colors ${
-                pathname === '/rankings' || pathname.startsWith('/rankings/')
-                  ? 'text-ink'
-                  : 'text-ink-muted hover:text-ink'
-              }`}
-            >
-              {t('Rankings')}
-            </AppLink>
-
             {docsExternal ? (
               <a
                 href={docsHref}
@@ -376,7 +318,16 @@ export function PublicLayout(props: {
               to={isAuthenticated ? '/overview' : '/signin'}
               className="gc-btn-primary ml-1 min-h-[2.125rem] px-3.5 py-1.5 text-[13.5px]"
             >
-              {isAuthenticated ? t('Go to Dashboard') : t('Sign in')}
+              {isAuthenticated ? (
+                <>
+                  <span className="sm:hidden">{t('Overview')}</span>
+                  <span className="hidden sm:inline">
+                    {t('Go to Dashboard')}
+                  </span>
+                </>
+              ) : (
+                t('Sign in')
+              )}
             </AppLink>
           </div>
         </nav>
@@ -446,7 +397,6 @@ export function PublicLayout(props: {
               </div>
             </div>
 
-            {/* Bottom footer bar: copyright & language/theme switchers */}
             <div className="mt-14 flex flex-col gap-4 border-t border-gc-stone-750/80 pt-6 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-[12.5px] leading-relaxed text-gc-stone-500">
                 {footerHtml ? (
@@ -456,10 +406,7 @@ export function PublicLayout(props: {
                     }}
                   />
                 ) : (
-                  <p>
-                    © {new Date().getFullYear()} {systemName} ·{' '}
-                    {t('Powerful API Management Platform')}
-                  </p>
+                  <p>{t('Powerful API Management Platform')}</p>
                 )}
               </div>
 

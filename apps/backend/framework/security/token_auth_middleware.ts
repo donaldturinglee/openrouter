@@ -435,7 +435,7 @@ export function createTokenAuthMiddleware(
 
 /**
  * Permissive `TokenAuthReadOnly` middleware (`new-api/middleware/auth.go:459-532`) for `/api/usage/token/` and `/api/log/token`:
- * allows expired (`3`) and quota-exhausted (`4`) tokens to query their usage, while still blocking
+ * allows expired (`3`) tokens to query their usage, while still blocking
  * disabled tokens (`2`), IP violations (`403`), and deleted (`401`) or banned (`403`) owners.
  */
 export function createTokenAuthReadOnlyMiddleware(

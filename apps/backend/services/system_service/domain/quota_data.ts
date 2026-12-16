@@ -11,7 +11,7 @@ import {
 /**
  * Hourly aggregated usage analytics table (`quota_data`).
  * Buffered in memory and flushed with `ON CONFLICT DO UPDATE` on timer and before graceful shutdown;
- * supports multi-dimensional dashboards, role-isolated traffic Sankey diagrams, and public model rankings.
+ * supports multi-dimensional dashboards and role-isolated traffic Sankey diagrams.
  */
 export const quotaData = pgTable(
   'quota_data',

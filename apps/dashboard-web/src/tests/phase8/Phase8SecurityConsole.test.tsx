@@ -195,7 +195,7 @@ describe('Phase 8 frontend: /security PAT + 2FA + Passkey, /users RBAC Permissio
     expect(await screen.findByText('Deploy Bot')).toBeInTheDocument();
   });
 
-  it('edits admin Casbin RBAC overrides in /users via PermissionMatrix and renders /usage-logs/audit', async () => {
+  it('edits admin RBAC overrides in /users via PermissionMatrix and renders /usage-logs/audit', async () => {
     let savedOverrides: unknown[] = [];
 
     api.defaults.adapter = async (config) => {

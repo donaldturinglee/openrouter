@@ -5,14 +5,12 @@ import {
   Dialog,
   EmptyState,
   FormControl,
-  Heading,
   NativeSelect,
   Spinner,
   Text,
   TextInput,
 } from '@gamecrafters/base-ui/react';
 import {useState} from 'react';
-import {Link} from 'react-router';
 import useSWR from 'swr';
 
 import {useAuthStore} from '@/stores/auth';
@@ -108,25 +106,15 @@ export function AuditLogsPage() {
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / pageSize));
 
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <Heading as="h1" size="large">
-            {t('Security & Operation Audit Logs')}
-          </Heading>
-          <Text size="small" className="mt-1 block text-ink-muted">
-            {t(
-              'Permanent audit trail across login, security, operation, and personal access token events',
-            )}
-          </Text>
-        </div>
-        <div className="flex items-center gap-2">
-          <Link to="/usage-logs/common">
-            <Button type="button" variant="default" size="small">
-              {t('API Usage Logs')}
-            </Button>
-          </Link>
-          {isAdmin && (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Text size="small" className="text-ink-muted">
+          {t(
+            'Permanent audit trail across login, security, operation, and personal access token events',
+          )}
+        </Text>
+        {isAdmin && (
+          <div>
             <NativeSelect
               aria-label={t('Audit scope')}
               value={scope}
@@ -138,8 +126,8 @@ export function AuditLogsPage() {
               <option value="global">{t('Global Audit (audit:read)')}</option>
               <option value="self">{t('My Security Activity')}</option>
             </NativeSelect>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       <Card padding="normal">

@@ -3,7 +3,6 @@ import {
   doublePrecision,
   index,
   integer,
-  jsonb,
   pgTable,
   serial,
   text,
@@ -18,12 +17,6 @@ export const CHANNEL_STATUS_MANUALLY_DISABLED = 2;
 
 /** Channel status: automatically disabled due to upstream errors or exhausted balance. */
 export const CHANNEL_STATUS_AUTO_DISABLED = 3;
-
-/** Status reason recorded in `other_info.status_reason` when every key in a multi-key channel is disabled. */
-export const CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED = 'all keys are disabled';
-
-/** Multi-key selection strategy (`random` or `polling`). */
-export type MultiKeyMode = 'random' | 'polling';
 
 /** Channel type constants (`0..63`), aligned with `new-api/constant/channel.go`. */
 export const ChannelType = {
@@ -305,61 +298,6 @@ export interface ChannelOtherSettingsJson {
   [key: string]: unknown;
 }
 
-/** Multi-key status and rotation cursor stored in `channels.channel_info` (`JSONB`). */
-export interface ChannelInfoJson {
-  is_multi_key: boolean;
-  multi_key_size: number;
-  multi_key_status_list?: Record<number, number> | null;
-  multi_key_disabled_reason?: Record<number, string> | null;
-  multi_key_disabled_time?: Record<number, number> | null;
-  multi_key_polling_index: number;
-  multi_key_mode: MultiKeyMode | '';
-}
-
-/** Default `ChannelInfoJson` persisted when a channel is created in single-key mode. */
-export const DEFAULT_CHANNEL_INFO: ChannelInfoJson = {
-  is_multi_key: false,
-  multi_key_size: 0,
-  multi_key_status_list: null,
-  multi_key_disabled_reason: null,
-  multi_key_disabled_time: null,
-  multi_key_polling_index: 0,
-  multi_key_mode: '',
-};
-
-/** Parses `channels.key` into individual credentials (supports JSON array or newline-separated keys). */
-export function parseChannelKeys(rawKey: string | null | undefined): string[] {
-  if (!rawKey) {
-    return [];
-  }
-  const trimmed = rawKey.trim();
-  if (!trimmed) {
-    return [];
-  }
-  if (trimmed.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed)) {
-        const items = parsed
-          .map((entry) =>
-            typeof entry === 'string' ? entry.trim() : JSON.stringify(entry),
-          )
-          .filter((entry) => entry !== '');
-        if (items.length > 0) {
-          return items;
-        }
-      }
-    } catch {
-      // Fall back to newline splitting.
-    }
-  }
-  return rawKey
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
-}
-
 /** Parses comma-separated `channels.models` into unique non-empty model names. */
 export function parseChannelModels(
   rawModels: string | null | undefined,
@@ -459,46 +397,6 @@ export function parseChannelModelMapping(
   }
 }
 
-/** Normalizes a `ChannelInfoJson` object read from JSONB or user input. */
-export function normalizeChannelInfo(
-  raw: Partial<ChannelInfoJson> | null | undefined,
-): ChannelInfoJson {
-  if (!raw || typeof raw !== 'object') {
-    return {...DEFAULT_CHANNEL_INFO};
-  }
-  return {
-    is_multi_key: Boolean(raw.is_multi_key),
-    multi_key_size:
-      typeof raw.multi_key_size === 'number' &&
-      Number.isFinite(raw.multi_key_size)
-        ? Math.max(0, Math.trunc(raw.multi_key_size))
-        : 0,
-    multi_key_status_list:
-      raw.multi_key_status_list && typeof raw.multi_key_status_list === 'object'
-        ? {...raw.multi_key_status_list}
-        : null,
-    multi_key_disabled_reason:
-      raw.multi_key_disabled_reason &&
-      typeof raw.multi_key_disabled_reason === 'object'
-        ? {...raw.multi_key_disabled_reason}
-        : null,
-    multi_key_disabled_time:
-      raw.multi_key_disabled_time &&
-      typeof raw.multi_key_disabled_time === 'object'
-        ? {...raw.multi_key_disabled_time}
-        : null,
-    multi_key_polling_index:
-      typeof raw.multi_key_polling_index === 'number' &&
-      Number.isFinite(raw.multi_key_polling_index)
-        ? Math.max(0, Math.trunc(raw.multi_key_polling_index))
-        : 0,
-    multi_key_mode:
-      raw.multi_key_mode === 'polling' || raw.multi_key_mode === 'random'
-        ? raw.multi_key_mode
-        : '',
-  };
-}
-
 /** Resolves effective upstream base URL for a channel row (explicit `base_url` or built-in default). */
 export function resolveChannelBaseUrl(channel: {
   type: number;
@@ -548,10 +446,6 @@ export const channels = pgTable(
     paramOverride: text('param_override'),
     headerOverride: text('header_override'),
     remark: varchar('remark', {length: 255}),
-    channelInfo: jsonb('channel_info')
-      .$type<ChannelInfoJson>()
-      .notNull()
-      .default(DEFAULT_CHANNEL_INFO),
     settings: text('settings').notNull().default(''),
   },
   (table) => [

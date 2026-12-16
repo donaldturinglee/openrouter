@@ -5,10 +5,7 @@ import {
   createRoleAuthMiddleware,
   type RequestActorResolver,
 } from '../../../../framework/security/auth_middleware.js';
-import {
-  createMessage,
-  sendApiSuccess,
-} from '../../../../framework/web/envelopes.js';
+import {sendApiSuccess} from '../../../../framework/web/envelopes.js';
 import {
   ModelPricingConflictError,
   type ModelPricingChange,
@@ -16,16 +13,10 @@ import {
   type PricingValues,
 } from '../../service/pricing_catalog_service.js';
 import type {
-  RatioSyncService,
-  RatioSyncUpstreamInput,
-} from '../../service/ratio_sync_service.js';
-import type {
   RawUsageForAutoExclusion,
   TieredRequestContext,
 } from '../../service/tiered_expr_runtime.js';
-import type {OptionCenter} from '../../../system_service/service/option_service.js';
 import type {PerfMetricsService} from '../../../system_service/service/analytics_and_perf_service.js';
-import {createHeaderNavModuleAuthMiddleware} from '../../../system_service/service/peripheral_operations_service.js';
 
 function parseQueryModelArray(req: Request): string[] {
   const raw = req.query.model;
@@ -43,19 +34,14 @@ function parseQueryModelArray(req: Request): string[] {
 
 /**
  * Registers Phase 4 pricing & model pricing configuration endpoints:
- * - `GET /api/pricing` (optional auth `TryUserAuth`, 1-minute cache, negative virtual vendor IDs `-1001..-1023`)
- * - `GET /api/ratio_config` (gated by `ExposeRatioEnabled` off by default, 30-second cache)
+ * - `GET /api/pricing` (Admin-only, 1-minute cache, negative virtual vendor IDs `-1001..-1023`)
  * - `GET` & `POST /api/option/model_pricing` (Root-only, SHA-256 `ExpectedVersion` optimistic locking -> `409`)
  * - `GET /api/option/model_pricing/issues`
  * - `POST /api/option/model_pricing/preview`
- * - `POST /api/option/model_pricing/convert`
- * - `POST /api/option/rest_model_ratio`
  */
 export function createPricingRouter(deps: {
   pricingService: PricingCatalogService;
-  ratioSyncService?: RatioSyncService;
   resolveActor: RequestActorResolver;
-  optionCenter?: OptionCenter;
   perfMetricsService?: PerfMetricsService;
 }): Router {
   const router = Router();
@@ -63,17 +49,14 @@ export function createPricingRouter(deps: {
     USER_ROLE.ROOT,
     deps.resolveActor,
   );
-  const pricingNavGuard = deps.optionCenter
-    ? createHeaderNavModuleAuthMiddleware({
-        moduleKey: 'pricing',
-        optionCenter: deps.optionCenter,
-        resolveActor: deps.resolveActor,
-      })
-    : (_req: Request, _res: Response, next: () => void) => next();
+  const requireAdmin = createRoleAuthMiddleware(
+    USER_ROLE.ADMIN,
+    deps.resolveActor,
+  );
 
   router.get(
     '/pricing',
-    pricingNavGuard,
+    requireAdmin,
     async (_req: Request, res: Response): Promise<void> => {
       const payload = await deps.pricingService.getPricingResponse();
       if (deps.perfMetricsService) {
@@ -85,11 +68,6 @@ export function createPricingRouter(deps: {
       res.status(200).json(payload);
     },
   );
-
-  router.get('/ratio_config', (_req: Request, res: Response): void => {
-    const data = deps.pricingService.getExposedRatioConfig();
-    sendApiSuccess(res, data);
-  });
 
   router.get(
     '/option/model_pricing',
@@ -166,41 +144,6 @@ export function createPricingRouter(deps: {
   );
 
   router.post(
-    '/option/model_pricing/convert',
-    requireRoot,
-    async (req: Request, res: Response): Promise<void> => {
-      const body =
-        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-          ? (req.body as {model_name?: unknown; pricing?: unknown})
-          : null;
-      const modelName =
-        typeof body?.model_name === 'string' ? body.model_name : '';
-      try {
-        const conversion =
-          await deps.pricingService.previewModelPricingConversion(
-            modelName,
-            body?.pricing as PricingValues | undefined,
-          );
-        sendApiSuccess(res, conversion);
-      } catch (err) {
-        res.status(400).json({
-          success: false,
-          message: err instanceof Error ? err.message : 'Invalid parameters',
-        });
-      }
-    },
-  );
-
-  router.post(
-    '/option/rest_model_ratio',
-    requireRoot,
-    async (_req: Request, res: Response): Promise<void> => {
-      await deps.pricingService.resetModelRatio();
-      sendApiSuccess(res, null, createMessage('Model ratios reset'));
-    },
-  );
-
-  router.post(
     '/option/model_pricing/simulate',
     requireRoot,
     (req: Request, res: Response): void => {
@@ -259,66 +202,6 @@ export function createPricingRouter(deps: {
       }
     },
   );
-
-  if (deps.ratioSyncService) {
-    const ratioSync = deps.ratioSyncService;
-    router.get(
-      '/ratio_sync/channels',
-      requireRoot,
-      async (_req: Request, res: Response): Promise<void> => {
-        const channels = await ratioSync.listSyncableChannels();
-        sendApiSuccess(res, channels);
-      },
-    );
-
-    router.post(
-      '/ratio_sync/fetch',
-      requireRoot,
-      async (req: Request, res: Response): Promise<void> => {
-        const body =
-          req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-            ? (req.body as {
-                channel_ids?: unknown;
-                upstreams?: unknown;
-                endpoint?: unknown;
-                timeout?: unknown;
-              })
-            : {};
-        const channelIds = Array.isArray(body.channel_ids)
-          ? body.channel_ids
-              .map((n) => Number(n))
-              .filter((n) => Number.isSafeInteger(n))
-          : [];
-        const upstreams = Array.isArray(body.upstreams)
-          ? (body.upstreams as RatioSyncUpstreamInput[])
-          : [];
-        const endpoint =
-          typeof body.endpoint === 'string' ? body.endpoint : undefined;
-        const timeoutSeconds =
-          typeof body.timeout === 'number' && Number.isFinite(body.timeout)
-            ? body.timeout
-            : undefined;
-
-        try {
-          const outcome = await ratioSync.fetchAndCompareUpstreams({
-            channelIds,
-            upstreams,
-            endpoint,
-            timeoutSeconds,
-          });
-          sendApiSuccess(res, outcome);
-        } catch (err) {
-          res.status(400).json({
-            success: false,
-            message:
-              err instanceof Error
-                ? err.message
-                : 'Failed to sync upstream pricing',
-          });
-        }
-      },
-    );
-  }
 
   return router;
 }

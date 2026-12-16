@@ -81,6 +81,7 @@ export const OPENAI_MODEL_LIST = [
   'gpt-5',
   'gpt-5-mini',
   'gpt-5-nano',
+  'gpt-6-luna',
   'text-embedding-3-small',
   'text-embedding-3-large',
   'gpt-image-1',
@@ -206,7 +207,9 @@ export class FullOpenAIAdaptor extends BaseChannelAdaptor {
     }
 
     let requestPath = info.requestPathname || info.requestUrlPath;
-    if (info.relayMode === RelayMode.Embeddings) {
+    if (info.relayMode === RelayMode.Decisions) {
+      requestPath = baseUrl.endsWith('/v1') ? '/decisions' : '/v1/decisions';
+    } else if (info.relayMode === RelayMode.Embeddings) {
       requestPath = '/v1/embeddings';
     } else if (
       info.relayMode === RelayMode.Responses ||
@@ -469,6 +472,11 @@ export class FullOpenAIAdaptor extends BaseChannelAdaptor {
         info,
         deps: this.deps,
       });
+    }
+
+    if (info.relayMode === RelayMode.Decisions) {
+      captureUpstreamRequestId(req, upstreamResp.headers);
+      return this.legacyOpenAi.doResponse(req, res, upstreamResp, info);
     }
 
     // Preserve exact Phase 3 & Phase 4 behavior for same-protocol OpenAI/Embeddings/Rerank requests

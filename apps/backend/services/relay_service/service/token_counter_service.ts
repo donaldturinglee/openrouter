@@ -386,7 +386,7 @@ export async function countRequestToken(
 }
 
 /**
- * Estimates prompt tokens for relay pre-consumption (`new-api/service/token_counter.go:EstimateRequestToken`).
+ * Estimates prompt tokens for usage reporting (`new-api/service/token_counter.go:EstimateRequestToken`).
  * Immediately returns `0` when `CountToken` is turned off.
  */
 export async function estimateRequestToken(

@@ -70,6 +70,7 @@ export function formatCurrencyFromUsd(
       return new Intl.NumberFormat(intlLocale, {
         style: 'currency',
         currency: 'USD',
+        currencyDisplay: 'narrowSymbol',
         minimumFractionDigits: 2,
         maximumFractionDigits: 6,
       }).format(usdAmount);

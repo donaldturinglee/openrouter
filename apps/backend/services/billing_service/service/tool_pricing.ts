@@ -308,28 +308,3 @@ export function calculateToolCallSurcharge(params: {
 
   return {items, surchargeQuota};
 }
-
-/** Returns Gemini model-specific audio input pricing (`$/1M tokens`) when applicable (`tools.go:311`). */
-export function getGeminiInputAudioPricePerMillionTokens(
-  modelName: string,
-): number {
-  if (modelName.startsWith('gemini-2.5-flash-preview-native-audio')) {
-    return 3.0;
-  }
-  if (modelName.startsWith('gemini-2.5-flash-preview-lite')) {
-    return 0.5;
-  }
-  if (modelName.startsWith('gemini-2.5-flash-preview')) {
-    return 1.0;
-  }
-  if (modelName.startsWith('gemini-2.5-flash')) {
-    return 1.0;
-  }
-  if (modelName.startsWith('gemini-2.0-flash')) {
-    return 0.7;
-  }
-  if (modelName.startsWith('gemini-robotics-er-1.5')) {
-    return 1.0;
-  }
-  return 0;
-}

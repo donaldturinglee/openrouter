@@ -8,7 +8,7 @@ import {
   RELAY_FORMAT_GEMINI,
   RELAY_FORMAT_OPENAI,
 } from '@openrouter/relaykit';
-import {describe, expect, it, vi} from 'vitest';
+import {describe, expect, it} from 'vitest';
 
 import {
   DEFAULT_MIGRATIONS_FOLDER,
@@ -16,11 +16,17 @@ import {
 } from '../../framework/database/postgresql.js';
 import {PriceData} from '../../services/billing_service/domain/price_data.js';
 import {
+  calculateImageSettlementQuota,
+  extractImageResponseUsage,
+} from '../../services/billing_service/service/image_billing_service.js';
+import {
+  computeTaskQuota,
+  resolveTaskPricingPlan,
+} from '../../services/task_service/service/task_billing.js';
+import {
   MAX_BOUNDED_REQUEST_TOKENS,
   MAX_QUOTA,
-  MAX_WALLET_QUOTA,
   MIN_QUOTA,
-  MIN_WALLET_QUOTA,
   QuotaClamp,
   quotaFromDecimalChecked,
   quotaFromDecimalStrict,
@@ -28,28 +34,19 @@ import {
   quotaFromFloatStrict,
   quotaRoundChecked,
   quotaRoundStrict,
-  walletQuotaFromDecimalStrict,
 } from '../../services/billing_service/domain/quota_math.js';
-import {QuotaAccountingStore} from '../../services/billing_service/repository/quota_reserve_repository.js';
 import {
   BatchUpdateManager,
   BatchUpdateType,
 } from '../../services/billing_service/service/batch_update_service.js';
 import {
-  BillingSession,
-  WalletFunding,
-  type BillingRelayContext,
-} from '../../services/billing_service/service/billing_session.js';
-import {
   UserNotificationService,
   generateWebhookSignature,
-  isQuotaReminderDue,
 } from '../../services/billing_service/service/notification_service.js';
 import {
   prepareModelPricing,
   resolveBillingModelName,
-  resolveExactSecondaryRatios,
-  resolveFiveLevelPricingPrecedence,
+  resolveModelPricing,
 } from '../../services/billing_service/service/pricing_engine.js';
 import {
   boundBillableToolCallCount,
@@ -57,7 +54,7 @@ import {
   resolveImageRequestCount,
   resolveTaskDurationSeconds,
   saturateUpstreamDeduction,
-  validateRequestBillingMultipliers,
+  validateRequestQuantities,
 } from '../../services/billing_service/service/request_validation.js';
 import {
   calcOpenRouterCacheCreateTokens,
@@ -71,12 +68,11 @@ import {
 } from '../../services/billing_service/service/tool_pricing.js';
 import {ChannelType} from '../../services/channel_service/domain/channel.js';
 import {OptionCenter} from '../../services/system_service/service/option_service.js';
-import {TokenCacheManager} from '../../services/token_service/service/token_cache_service.js';
 import {users} from '../../services/user_service/domain/user.js';
-import {AuthCacheManager} from '../../services/user_service/service/auth_cache_service.js';
+import {insertUser} from '../../services/user_service/repository/user_repository.js';
 
-describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legacy formulas, batch persistence, notifications, and BillingSession', () => {
-  it('enforces all 4 rounding conversions (Strict & Checked) across positive, negative (-0.5 -> -1), NaN, ±Infinity, Int32, and Wallet safe-int bounds', () => {
+describe('Phase 4 unit: pricing, usage, persistence and notifications', () => {
+  it('enforces all 3 rounding conversions (Strict & Checked) across positive, negative (-0.5 -> -1), NaN, ±Infinity, and Int32 bounds', () => {
     // 1. Truncate toward zero (`quotaFromFloat*`)
     expect(quotaFromFloatStrict(1.999)).toBe(1);
     expect(quotaFromFloatStrict(-1.999)).toBe(-1);
@@ -121,50 +117,32 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     const decOver = quotaFromDecimalChecked(new Decimal('999999999999'));
     expect(decOver.quota).toBe(MAX_QUOTA);
     expect(decOver.clamp?.kind).toBe('overflow');
-
-    // 4. 64-bit safe wallet domain (`walletQuotaFromDecimalStrict`)
-    expect(
-      walletQuotaFromDecimalStrict(new Decimal(String(MAX_WALLET_QUOTA))),
-    ).toBe(MAX_WALLET_QUOTA);
-    expect(
-      walletQuotaFromDecimalStrict(new Decimal(String(MIN_WALLET_QUOTA))),
-    ).toBe(MIN_WALLET_QUOTA);
-    expect(() =>
-      walletQuotaFromDecimalStrict(
-        new Decimal(String(MAX_WALLET_QUOTA)).add(1),
-      ),
-    ).toThrow(QuotaClamp);
   });
 
-  it('encapsulates PriceData.otherRatios rejecting <= 0, NaN, and ±Infinity', () => {
-    const pd = new PriceData({modelPrice: 0.04, usePrice: true});
-    expect(pd.addOtherRatio('zero', 0)).toBe(false);
-    expect(pd.addOtherRatio('neg', -2)).toBe(false);
-    expect(pd.addOtherRatio('nan', Number.NaN)).toBe(false);
-    expect(pd.addOtherRatio('inf', Number.POSITIVE_INFINITY)).toBe(false);
-    expect(pd.addOtherRatio('ninf', Number.NEGATIVE_INFINITY)).toBe(false);
-    expect(pd.otherRatios()).toBeNull();
-    expect(pd.otherRatioMultiplier()).toBe(1);
-
-    expect(pd.addOtherRatio('quality_hd', 2)).toBe(true);
-    expect(pd.addOtherRatio('n', 3)).toBe(true);
-    expect(pd.otherRatios()).toEqual({quality_hd: 2, n: 3});
-    expect(pd.otherRatioMultiplier()).toBe(6);
+  it('freezes independent token prices when a request starts, including zero', () => {
+    const prices = {InputPrice: 0, OutputPrice: 2};
+    const pd = new PriceData({prices});
+    prices.OutputPrice = 9;
+    expect(pd.prices).toEqual({InputPrice: 0, OutputPrice: 2});
+    expect(pd.freeModel).toBe(false);
+    expect(
+      new PriceData({prices: {InputPrice: 0, OutputPrice: 0}}).freeModel,
+    ).toBe(true);
   });
 
-  it('bounds user-controlled request multipliers, tool counts, media durations, and upstream deductions', () => {
+  it('bounds request quantities, tool counts, media durations, and upstream deductions', () => {
     expect(() =>
-      validateRequestBillingMultipliers({
+      validateRequestQuantities({
         max_tokens: MAX_BOUNDED_REQUEST_TOKENS + 1,
       }),
     ).toThrow();
     expect(() =>
-      validateRequestBillingMultipliers({
+      validateRequestQuantities({
         min_tokens: -1,
       }),
     ).toThrow();
     expect(() =>
-      validateRequestBillingMultipliers({
+      validateRequestQuantities({
         generationConfig: {maxOutputTokens: MAX_BOUNDED_REQUEST_TOKENS + 5},
       }),
     ).toThrow();
@@ -213,7 +191,7 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     expect(satUp.clamp?.kind).toBe('overflow');
   });
 
-  it('evaluates 5-level pricing precedence, resolveBillingModelName, and exact-key secondary ratio rules', async () => {
+  it('resolves explicit and built-in expressions, per-request and unit prices, and model aliases', async () => {
     const pglite = new PGlite();
     const db = drizzle({client: pglite}) as unknown as DatabaseClient;
     await migrate(db as unknown as Parameters<typeof migrate>[0], {
@@ -223,84 +201,60 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     try {
       const oc = new OptionCenter();
 
-      // Level 4: built-in `tiered_expr` model (`gpt-6-astra`) when no admin legacy override exists
-      const l4 = resolveFiveLevelPricingPrecedence('gpt-6-astra', oc, false);
-      expect(l4.level).toBe(4);
-      expect(l4.mode).toBe('tiered_expr');
-
-      // Admin configures legacy `ModelRatio` on `gpt-6-astra` -> Level 3 overrides Level 4!
+      await expect(
+        oc.updateSingleOption(db, 'ModelRatio', '{}'),
+      ).rejects.toThrow();
+      await expect(
+        oc.updateSingleOption(db, 'ExposeRatioEnabled', 'true'),
+      ).rejects.toThrow();
+      await expect(
+        oc.updateSingleOption(db, 'InputPrice', '{"bad":-1}'),
+      ).rejects.toThrow();
+      const model = 'gpt-6-astra';
+      expect(resolveModelPricing(model, oc).mode).toBe('tiered_expr');
       await oc.updateSingleOption(
         db,
-        'ModelRatio',
-        JSON.stringify({'gpt-6-astra': 2.5}),
+        'InputPrice',
+        JSON.stringify({[model]: 4}),
       );
-      const l3Override = resolveFiveLevelPricingPrecedence(
-        'gpt-6-astra',
-        oc,
-        false,
-      );
-      expect(l3Override.level).toBe(3);
-      expect(l3Override.mode).toBe('usage_ratio');
-
-      // Explicit `billing_mode === 'tiered_expr'` -> Level 1 wins over everything!
       await oc.updateSingleOption(
         db,
-        'billing_setting.billing_mode',
-        JSON.stringify({'gpt-6-astra': 'tiered_expr'}),
+        'OutputPrice',
+        JSON.stringify({[model]: 9}),
       );
-      const l1 = resolveFiveLevelPricingPrecedence('gpt-6-astra', oc, false);
-      expect(l1.level).toBe(1);
-      expect(l1.mode).toBe('tiered_expr');
-
-      // Level 2: `ModelPrice` fixed price beats `ModelRatio`
+      expect(resolveModelPricing(model, oc)).toMatchObject({
+        mode: 'unit_price',
+        prices: {InputPrice: 4, OutputPrice: 9},
+      });
       await oc.updateSingleOption(
         db,
         'ModelPrice',
-        JSON.stringify({'custom-fixed-model': 0.08}),
+        JSON.stringify({[model]: 0.01}),
       );
+      expect(resolveModelPricing(model, oc)).toEqual({
+        mode: 'fixed_price',
+        modelPrice: 0.01,
+      });
       await oc.updateSingleOption(
         db,
-        'ModelRatio',
-        JSON.stringify({'custom-fixed-model': 5}),
+        'billing_setting.billing_mode',
+        JSON.stringify({[model]: 'tiered_expr'}),
       );
-      const l2 = resolveFiveLevelPricingPrecedence(
-        'custom-fixed-model',
-        oc,
-        false,
-      );
-      expect(l2.level).toBe(2);
-      expect(l2.mode).toBe('fixed_price');
-
-      // Level 5: Unconfigured model rejects with 400 when `acceptUnset=false`,
-      // and falls back to `37.5` when `acceptUnset=true`!
-      expect(
-        resolveFiveLevelPricingPrecedence('totally-unknown-llm', oc, false)
-          .mode,
-      ).toBe('unconfigured');
+      expect(resolveModelPricing(model, oc).mode).toBe('tiered_expr');
+      expect(resolveModelPricing('missing', oc)).toEqual({
+        mode: 'unconfigured',
+      });
       expect(() =>
         prepareModelPricing({
-          originModelName: 'totally-unknown-llm',
-          promptTokens: 100,
+          originModelName: 'missing',
+          promptTokens: 1,
           relayFormat: RELAY_FORMAT_OPENAI,
           optionCenter: oc,
         }),
-      ).toThrow(/Model price not configured/);
-
-      const l5Accept = resolveFiveLevelPricingPrecedence(
-        'totally-unknown-llm',
-        oc,
-        true,
-      );
-      expect(l5Accept).toMatchObject({
-        level: 5,
-        mode: 'unset_fallback_ratio',
-        modelRatio: 37.5,
-      });
-
-      // `resolveBillingModelName` canonicalizes `@effort`/`@thinking`, DeepSeek V4 suffixes, gizmo & gemini `-thinking-`
+      ).toThrow(/price not configured/);
       await oc.updateSingleOption(
         db,
-        'ModelRatio',
+        'InputPrice',
         JSON.stringify({
           'my-reasoner@thinking:on': 8,
           'deepseek-v4': 1.5,
@@ -312,41 +266,17 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       expect(resolveBillingModelName('deepseek-v4-high', oc)).toBe(
         'deepseek-v4',
       );
-
-      // `formatMatchingModelName` is NEVER applied to `CacheRatio`, `CreateCacheRatio`, or `ImageRatio`!
-      await oc.updateSingleOption(
-        db,
-        'CacheRatio',
-        JSON.stringify({
-          'gemini-2.5-pro': 0.25,
-          'gpt-4o-gizmo-*': 0.1,
-        }),
-      );
-      const secProThinking = resolveExactSecondaryRatios(
-        'gemini-2.5-pro-thinking-1024',
-        oc,
-      );
-      expect(secProThinking.cacheRatio).toBe(1.0); // Did NOT match `gemini-2.5-pro` via `formatMatchingModelName`!
-      const secGizmo = resolveExactSecondaryRatios('gpt-4o-gizmo-g-12345', oc);
-      expect(secGizmo.cacheRatio).toBe(1.0);
     } finally {
       await pglite.close();
     }
   });
 
-  it('computes legacy usage formulas: Claude 5m/1h cache, OpenAI 12h cache, OpenRouter cost back-calc, audio, tool surcharges, and min-1 rule', () => {
+  it('settles direct unit prices, cache durations, audio, tool surcharges, and small costs', () => {
     const oc = new OptionCenter();
 
-    // 1. Official locked CompletionRatio (`gpt-5` locked to 8, while `thirdparty/gpt-5` honors custom ratio)
     oc.applyCommittedOptionMapEntries({
-      CompletionRatio: JSON.stringify({
-        'gpt-5': 99,
-        'thirdparty/gpt-5': 2,
-      }),
-      ModelRatio: JSON.stringify({
-        'gpt-5': 0.625,
-        'thirdparty/gpt-5': 0.625,
-      }),
+      InputPrice: JSON.stringify({'gpt-5': 1.25, 'thirdparty/gpt-5': 1.25}),
+      OutputPrice: JSON.stringify({'gpt-5': 99, 'thirdparty/gpt-5': 2}),
     });
     const officialPrepared = prepareModelPricing({
       originModelName: 'gpt-5',
@@ -354,7 +284,7 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       relayFormat: RELAY_FORMAT_OPENAI,
       optionCenter: oc,
     });
-    expect(officialPrepared.priceData.completionRatio).toBe(8);
+    expect(officialPrepared.priceData.prices.OutputPrice).toBe(99);
 
     const thirdPartyPrepared = prepareModelPricing({
       originModelName: 'thirdparty/gpt-5',
@@ -362,17 +292,16 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       relayFormat: RELAY_FORMAT_OPENAI,
       optionCenter: oc,
     });
-    expect(thirdPartyPrepared.priceData.completionRatio).toBe(2);
-
-    // 2. Claude 5m (`1x`) & 1h (`1.6x`) cache creation (does NOT subtract cache tokens from `prompt_tokens`!)
+    expect(thirdPartyPrepared.priceData.prices.OutputPrice).toBe(2);
     const claudePd = new PriceData({
-      modelRatio: 1.5,
-      completionRatio: 5,
-      cacheRatio: 0.1,
-      cacheCreationRatio: 1.25,
-      cacheCreation5mRatio: 1.25,
-      cacheCreation1hRatio: 1.25 * 1.6,
-      cacheCreation12hRatio: 1.25 * 2,
+      prices: {
+        InputPrice: 3,
+        OutputPrice: 15,
+        CachedInputPrice: 0.3,
+        CacheWritePrice: 3.75,
+        CacheWrite1hPrice: 6,
+        CacheWrite12hPrice: 7.5,
+      },
     });
     const claudeSum = calculateTextQuotaSummary({
       billingModelName: 'claude-sonnet-4-5-20250929',
@@ -394,10 +323,8 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       isResponsesMode: false,
       optionCenter: oc,
     });
-    // base=1000 + cacheRead=500*0.1(50) + 5m=100*1.25(125) + 1h=200*2.0(400) + comp=200*5(1000) = 2575 * 1.5 = 3862.5 -> 3863!
     expect(claudeSum.quota).toBe(3863);
 
-    // 3. Non-Claude OpenAI 12h (`2x`) cache creation + `baseTokens` subtraction clamped `>= 0`
     const oaiSum = calculateTextQuotaSummary({
       billingModelName: 'gpt-4o',
       priceData: claudePd,
@@ -417,15 +344,16 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       isResponsesMode: false,
       optionCenter: oc,
     });
-    // Non-Claude subtracts 400+300 from 1000 -> base=300 + read=400*0.1(40) + write_std=100*1.25(125) + write_12h=200*2.5(500) + comp=100*5(500) = 1465 * 1.5 = 2197.5 -> 2198!
     expect(oaiSum.quota).toBe(2198);
 
     // 4. OpenRouter Claude `usage.cost` back-calculation
     const orPd = new PriceData({
-      modelRatio: 1.5, // $3/1M at 500_000/USD -> $0.000003/tok
-      completionRatio: 5,
-      cacheRatio: 0.1,
-      cacheCreationRatio: 1.25, // $0.00000375/tok -> diff = $0.00000075/tok
+      prices: {
+        InputPrice: 3,
+        OutputPrice: 15,
+        CachedInputPrice: 0.3,
+        CacheWritePrice: 3.75,
+      },
     });
     const backCalc = calcOpenRouterCacheCreateTokens(
       {
@@ -436,16 +364,17 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         cost: 0.00465,
       },
       orPd,
-      500_000,
     );
     expect(backCalc).toBe(200);
 
     // 5. Gemini input audio `$/1M` (`gemini-2.5-flash` = `$1.00/1M`) + output audio
     const geminiPd = new PriceData({
-      modelRatio: 0.15,
-      completionRatio: 4,
-      audioRatio: 2,
-      audioCompletionRatio: 3,
+      prices: {
+        InputPrice: 0.3,
+        OutputPrice: 1.2,
+        AudioInputPrice: 1,
+        AudioOutputPrice: 1.8,
+      },
     });
     const geminiSum = calculateTextQuotaSummary({
       billingModelName: 'gemini-2.5-flash',
@@ -464,13 +393,10 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       optionCenter: oc,
     });
     expect(geminiSum.audioInputPrice).toBe(1.0);
-    // base=1000*0.15(150) + textOut=50*4*0.15(30) + audioOut=50*2*3*0.15(45) + geminiAudioIn=(1.0/1e6)*1000*500000(500) = 725
     expect(geminiSum.quota).toBe(725);
 
-    // 6. Minimum `1` quota on legacy non-zero usage vs NEVER minimum `1` on `tiered_expr`!
     const tinyPd = new PriceData({
-      modelRatio: 0.0001,
-      completionRatio: 1,
+      prices: {InputPrice: 0.0002, OutputPrice: 0.0002},
     });
     const legacyTiny = calculateTextQuotaSummary({
       billingModelName: 'tiny-legacy',
@@ -493,7 +419,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         exprString: 'tier("base", p * 0.00001)',
         exprHash: 'abc',
         quotaPerUnit: 500_000,
-        preConsumeMultiplier: 1,
         estimatedPromptTokens: 1,
         estimatedTier: 'base',
         estimatedBillingUnit: 'token',
@@ -508,7 +433,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     expect(tieredTiny.quota).toBe(0);
 
     // 7. Tool pricing: longest `tool:model_prefix*`, terminal `0`, custom vs reserved/built-in guard,
-    // `*-search-preview` auto 1 call, and added AFTER `OtherRatios`!
     const toolIdx = buildToolPriceIndex({
       'web_search:gpt-4o*': 20,
       'web_search:gpt-4o-mini*': 5,
@@ -551,18 +475,15 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     // Built-in `web_search_preview:gpt-4o*` = $25/1K -> 1 call = $0.025 = 12,500 quota
     expect(searchPreviewSurcharge.surchargeQuota.toNumber()).toBe(12_500);
 
-    // Verify ToolCallSurchargeQuota is added AFTER `OtherRatios` (not multiplied by `OtherRatios`)!
     oc.applyCommittedOptionMapEntries({
       'tool_price_setting.prices': JSON.stringify({my_paid_fn: 10}), // $0.01/call = 5,000 quota
     });
-    const fixedWithOther = new PriceData({
+    const perRequest = new PriceData({
       modelPrice: 0.02, // 10,000 quota
-      usePrice: true,
     });
-    fixedWithOther.addOtherRatio('hd', 3); // Scales 10,000 -> 30,000, NOT the 5,000 tool surcharge!
     const fixedToolSum = calculateTextQuotaSummary({
       billingModelName: 'gpt-4o',
-      priceData: fixedWithOther,
+      priceData: perRequest,
       usage: {prompt_tokens: 10, completion_tokens: 10, total_tokens: 20},
       estimatePromptTokens: 10,
       finalRequestRelayFormat: RELAY_FORMAT_OPENAI,
@@ -571,10 +492,100 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
       builtInToolCounts: {my_paid_fn: 1},
       optionCenter: oc,
     });
-    expect(fixedToolSum.quota).toBe(35_000);
+    expect(fixedToolSum.quota).toBe(15_000);
   });
 
-  it('merges user buckets in BatchUpdateManager, throttles multi-channel notifications, and enforces BillingSession double-refund & retry invariants', async () => {
+  it('preserves a zero input price and settles cached and output tokens at independent USD prices', () => {
+    const optionCenter = new OptionCenter();
+    const priceData = new PriceData({
+      prices: {InputPrice: 0, CachedInputPrice: 0.25, OutputPrice: 1.75},
+    });
+    for (const unit of [500_000, 1_000_000]) {
+      optionCenter.applyCommittedOptionMapEntries({QuotaPerUnit: String(unit)});
+      const result = calculateTextQuotaSummary({
+        optionCenter,
+        priceData,
+        billingModelName: 'direct',
+        usage: {
+          prompt_tokens: 800_000,
+          completion_tokens: 200_000,
+          total_tokens: 1_000_000,
+          prompt_tokens_details: {cached_tokens: 400_000},
+        },
+        estimatePromptTokens: 800_000,
+        finalRequestRelayFormat: RELAY_FORMAT_OPENAI,
+        channelType: ChannelType.OpenAI,
+        isResponsesMode: false,
+      });
+      expect(result.quota / unit).toBe(0.45);
+    }
+  });
+
+  it('counts a batch of images once for provider totals and charges each delivered image for fixed prices', () => {
+    const optionCenter = new OptionCenter();
+    const usage = extractImageResponseUsage(
+      {
+        usage: {
+          input_tokens: 100,
+          output_tokens: 20,
+          input_tokens_details: {
+            image_tokens: 60,
+            cached_tokens: 30,
+            cached_tokens_details: {image_tokens: 10},
+          },
+        },
+      },
+      0,
+    );
+    const request = {
+      usage,
+      optionCenter,
+      chargedImageCount: 3,
+      tieredSnapshot: null,
+    };
+    const priceData = new PriceData({
+      prices: {
+        InputPrice: 2,
+        ImageInputPrice: 4,
+        OutputPrice: 6,
+        CachedInputPrice: 0,
+      },
+    });
+    // 20 uncached text, 50 uncached image, 30 cached and 20 output tokens.
+    expect(calculateImageSettlementQuota({...request, priceData}).quota).toBe(
+      180,
+    );
+    expect(
+      calculateImageSettlementQuota({
+        ...request,
+        priceData: new PriceData({modelPrice: 0.04}),
+      }).quota,
+    ).toBe(60_000);
+  });
+
+  it('counts video outputs once for both direct pricing and task usage expressions', () => {
+    const optionCenter = new OptionCenter();
+    const plan = resolveTaskPricingPlan({
+      optionCenter,
+      driverKey: 'video',
+      clientModel: 'sora-2',
+      mappedModel: 'sora-2',
+    });
+    const request = {usageFacts: {count: 3}, quotaPerUnit: 500_000};
+    expect(computeTaskQuota({...request, plan}).quota).toBe(450_000);
+    expect(
+      computeTaskQuota({
+        ...request,
+        plan: {
+          sourceLevel: 'driver_client_model',
+          exprString: 'u("count") * 0.3',
+          baseUsd: 0,
+        },
+      }).quota,
+    ).toBe(450_000);
+  });
+
+  it('merges user buckets in BatchUpdateManager and throttles multi-channel notifications', async () => {
     const pglite = new PGlite();
     const db = drizzle({client: pglite}) as unknown as DatabaseClient;
     await migrate(db as unknown as Parameters<typeof migrate>[0], {
@@ -582,21 +593,12 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
     });
 
     try {
-      const [insertedUser] = await db
-        .insert(users)
-        .values({
-          username: 'batchu',
-          password: 'pw',
-          displayName: 'Batch User',
-          role: 1,
-          status: 1,
-          email: 'batchu@example.com',
-          quota: 100_000,
-          usedQuota: 0,
-          requestCount: 0,
-          setting: {},
-        })
-        .returning();
+      const insertedUser = await insertUser(db, {
+        username: 'batchu',
+        passwordHash: 'pw',
+        displayName: 'Batch User',
+        email: 'batchu@example.com',
+      });
       const userId = insertedUser!.id;
 
       // 1. BatchUpdateManager saturates buckets and merges user updates into 1 row write
@@ -605,7 +607,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         enabled: true,
         intervalSeconds: 60,
       });
-      batchMgr.addRecord(BatchUpdateType.UserQuota, userId, -15_000);
       batchMgr.addRecord(BatchUpdateType.UsedQuota, userId, 15_000);
       batchMgr.addRecord(BatchUpdateType.RequestCount, userId, 1);
       batchMgr.addRecord(BatchUpdateType.RequestCount, userId, 1);
@@ -615,7 +616,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         .select()
         .from(users)
         .where(eq(users.id, userId));
-      expect(afterBatch?.quota).toBe(85_000);
       expect(afterBatch?.usedQuota).toBe(15_000);
       expect(afterBatch?.requestCount).toBe(2);
 
@@ -644,13 +644,6 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         nowMs: () => nowMs,
       });
 
-      expect(
-        isQuotaReminderDue(oc, {quota_warning_threshold: 500}, 600, 499),
-      ).toBe(true);
-      expect(
-        isQuotaReminderDue(oc, {quota_warning_threshold: 500}, 400, 300),
-      ).toBe(false); // Already below threshold before!
-
       for (const chType of ['webhook', 'bark', 'gotify'] as const) {
         nowMs += 15 * 60 * 1000; // Advance past 10m throttle window per channel test
         await notifySvc.notifyUser(
@@ -666,8 +659,8 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
             gotify_priority: 8,
           },
           {
-            type: 'quota_exceed',
-            title: 'Low Balance',
+            type: 'channel_update',
+            title: 'Channel update',
             content: 'Remaining: {{value}}',
             values: ['$0.10'],
           },
@@ -681,88 +674,21 @@ describe('Phase 4 unit: quota_math, PriceData, bounds, 5-level precedence, legac
         generateWebhookSignature('whsec_test_123', whReq.bodyText),
       );
       // Verify Bark URL interpolation
-      expect(outboundRequests[1]!.url).toContain('Low%20Balance');
+      expect(outboundRequests[1]!.url).toContain('Channel%20update');
       // Verify Gotify priority
       expect(JSON.parse(outboundRequests[2]!.bodyText).priority).toBe(8);
 
       // Verify `NOTIFY_LIMIT_COUNT = 2` within 10 minutes
       nowMs += 15 * 60 * 1000;
       expect(
-        await notifySvc.checkNotificationLimit(userId, 'quota_exceed'),
+        await notifySvc.checkNotificationLimit(userId, 'channel_update'),
       ).toBe(true);
       expect(
-        await notifySvc.checkNotificationLimit(userId, 'quota_exceed'),
+        await notifySvc.checkNotificationLimit(userId, 'channel_update'),
       ).toBe(true);
       expect(
-        await notifySvc.checkNotificationLimit(userId, 'quota_exceed'),
+        await notifySvc.checkNotificationLimit(userId, 'channel_update'),
       ).toBe(false); // 3rd blocked!
-
-      // Wallet credits must not be retried after a transient error.
-      const authCache = new AuthCacheManager({
-        db,
-        sessionSecret: 's'.repeat(32),
-        cryptoSecret: 'c'.repeat(32),
-        syncFrequencySeconds: 60,
-        memoryCacheEnabled: false,
-      });
-      const tokenCache = new TokenCacheManager({
-        db,
-        cryptoSecret: 'c'.repeat(32),
-      });
-      const store = new QuotaAccountingStore({
-        db,
-        cryptoSecret: 'c'.repeat(32),
-        authCache,
-        tokenCache,
-      });
-
-      const walletFunding = new WalletFunding(userId, store);
-      walletFunding.consumed = 500;
-      let increaseCalls = 0;
-      vi.spyOn(store, 'increaseUserQuota').mockImplementationOnce(async () => {
-        increaseCalls += 1;
-        throw new Error('simulated transient DB failure');
-      });
-      await expect(walletFunding.refund()).rejects.toThrow(
-        'simulated transient DB failure',
-      );
-      expect(increaseCalls).toBe(1); // Strictly 1 call, NEVER retried!
-      vi.restoreAllMocks();
-
-      // Verify `fundingSettled = true` prevents double refund if token adjustment throws during `settle()`!
-      const dummyCtx: BillingRelayContext = {
-        userId,
-        userEmail: 'batchu@example.com',
-        userSetting: {},
-        userQuota: 85_000,
-        tokenId: 999_999,
-        tokenKey: 'missing-tok',
-        tokenUnlimited: false,
-        tokenRemainQuota: 50_000,
-        isPlayground: false,
-        forcePreConsume: true,
-        isImageRequest: false,
-        imageRequestCount: 1,
-        finalPreConsumedQuota: 0,
-        quotaClamp: null,
-        billing: null,
-      };
-      const wf2 = new WalletFunding(userId, store);
-      wf2.consumed = 1_000;
-      const session = new BillingSession(dummyCtx, wf2, {
-        store,
-        optionCenter: oc,
-      });
-      vi.spyOn(store, 'decreaseTokenQuota').mockRejectedValueOnce(
-        new Error('token update failed after funding settled'),
-      );
-      await expect(session.settle(1_200)).rejects.toThrow(
-        'token update failed after funding settled',
-      );
-      expect(session.needsRefund()).toBe(false); // `fundingSettled` is true -> `refund()` is a safe no-op!
-      const refundSpy = vi.spyOn(wf2, 'refund');
-      await session.refund();
-      expect(refundSpy).not.toHaveBeenCalled();
     } finally {
       await pglite.close();
     }

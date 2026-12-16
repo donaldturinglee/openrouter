@@ -21,7 +21,11 @@ import {OptionCenter} from '../../services/system_service/service/option_service
 import {auditLogs} from '../../services/user_service/domain/audit_log.js';
 import {authFlows} from '../../services/user_service/domain/auth_flow.js';
 import {userOauthBindings} from '../../services/user_service/domain/oauth.js';
-import {users} from '../../services/user_service/domain/user.js';
+import {users, accounts} from '../../services/user_service/domain/user.js';
+import {
+  insertUser,
+  selectUsers,
+} from '../../services/user_service/repository/user_repository.js';
 import {generateTotpCode} from '../../services/user_service/service/mfa_passkey_verify_service.js';
 
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -139,7 +143,7 @@ function createTestWebAuthnKeyPair(credId: string) {
   return {buildRegistrationPayload, buildAssertionPayload};
 }
 
-describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OAuth/Telegram/GitHub/Custom, fail-closed PATs, Casbin RBAC, 2D ModelRequestRateLimit, and separate audit_logs', () => {
+describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OAuth/Telegram/GitHub/Custom, fail-closed PATs, RBAC, 2D ModelRequestRateLimit, and separate audit_logs', () => {
   it('passes the full Phase 8 security regression matrix end to end', async () => {
     const pglite = new PGlite();
     const db = drizzlePglite(pglite) as unknown as DatabaseClient;
@@ -787,7 +791,7 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
         securityNotices.some((n) => n.toEmail === 'alice@first.test'),
       ).toBe(true);
 
-      // 6. Fail-closed `nap_` PATs (`any`/`session`/`scope` + undeclared 403), PAT step-up, Casbin RBAC live intersection, and Root Audit Isolation!
+      // 6. Fail-closed `nap_` PATs (`any`/`session`/`scope` + undeclared 403), PAT step-up, RBAC live intersection, and Root Audit Isolation!
       await request(app)
         .post('/api/user/')
         .set('Authorization', rootBearer)
@@ -833,11 +837,15 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       expect(patOnSessionRoute.status).toBe(403);
       expect(patOnSessionRoute.body.code).toBe('AUTH_SESSION_REQUIRED');
 
-      // (6c) `any` route (`/api/pricing` & `/api/verify/methods`) allows the PAT!
-      const patOnAnyRoute = await request(app)
+      // (6c) A channel-scoped admin PAT lacks model metadata access.
+      await request(app)
         .get('/api/pricing')
-        .set('Authorization', adminPatBearer);
-      expect(patOnAnyRoute.status).toBe(200);
+        .set('Authorization', adminPatBearer)
+        .expect(403);
+      await request(app)
+        .get('/api/status')
+        .set('Authorization', adminPatBearer)
+        .expect(200);
 
       // (6d) PAT cannot obtain `access_token.*` step-up proofs (`ROADMAP.md:341`)!
       const patForbiddenStepUp = await request(app)
@@ -895,10 +903,41 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
         .send({
           overrides: [
             {resource: 'channel', action: 'write', effect: 'deny'},
+            {resource: 'model_meta', action: 'read', effect: 'deny'},
+            {resource: 'profile', action: 'write', effect: 'deny'},
             {resource: 'audit', action: 'read', effect: 'allow'},
           ],
         })
         .expect(200);
+
+      const userMatrix = await request(app)
+        .get(`/api/user/${adminId}/permissions`)
+        .set('Authorization', rootBearer)
+        .expect(200);
+      expect(userMatrix.body.data.effective_permissions).toMatchObject({
+        'channel:write': false,
+        'audit:read': true,
+        'channel:secret_view': false,
+      });
+      await request(app)
+        .post(`/api/channel/${channelId}`)
+        .set('Authorization', adminBearer)
+        .send({remark: 'denied for browser'})
+        .expect(403);
+
+      await request(app)
+        .get('/api/models/')
+        .set('Authorization', adminBearer)
+        .expect(403);
+      await request(app)
+        .get('/api/models/')
+        .set('Authorization', rootBearer)
+        .expect(200);
+      await request(app)
+        .post('/api/user/self')
+        .set('Authorization', adminBearer)
+        .send({display_name: 'denied'})
+        .expect(403);
 
       const revokedPatEdit = await request(app)
         .post(`/api/channel/${channelId}`)
@@ -971,9 +1010,17 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       // 7. GitHub 2-branch Legacy Login-Name Migration (`ROADMAP.md:347`) + Custom OAuth deletion guard & anti-lockout unbind (`ROADMAP.md:351`)!
       // Branch A: `alice` has 2FA enabled; seed legacy login-name `github_id = 'legacy_mfa_octocat'`
       await db
-        .update(users)
+        .update(accounts)
         .set({githubId: 'legacy_mfa_octocat'})
-        .where(eq(users.username, 'alice'));
+        .where(
+          eq(
+            accounts.userId,
+            db
+              .select({id: users.id})
+              .from(users)
+              .where(eq(users.username, 'alice')),
+          ),
+        );
       const ghStateMfa = await request(app)
         .post('/api/oauth/state')
         .send({provider: 'github', intent: 'login'});
@@ -987,10 +1034,9 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       expect(ghCbMfa.body.data.mfa_required).toBe(true);
 
       // Before 2FA completes, `alice.github_id` MUST STILL be `'legacy_mfa_octocat'` (deferred!)
-      const [aliceBefore2Fa] = await db
-        .select()
-        .from(users)
-        .where(eq(users.username, 'alice'));
+      const [aliceBefore2Fa] = await selectUsers(db).where(
+        eq(users.username, 'alice'),
+      );
       expect(aliceBefore2Fa?.githubId).toBe('legacy_mfa_octocat');
 
       // Complete 2FA -> atomically migrates `alice.github_id` to permanent numeric `'555001'`!
@@ -1003,10 +1049,9 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
           code: generateTotpCode(totpSecret, Math.floor(clockMs / 1000)),
         });
       expect(ghMfaFinish.status).toBe(200);
-      const [aliceAfter2Fa] = await db
-        .select()
-        .from(users)
-        .where(eq(users.username, 'alice'));
+      const [aliceAfter2Fa] = await selectUsers(db).where(
+        eq(users.username, 'alice'),
+      );
       expect(aliceAfter2Fa?.githubId).toBe('555001');
 
       // Branch B: user without MFA (`nomfa_gh_user`) with `github_id = 'legacy_nomfa_octocat'` & matching verified email `'nomfa@github.test'`
@@ -1019,11 +1064,19 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
           password: 'NoMfaPassword123!',
         });
       await db
-        .update(users)
+        .update(accounts)
         .set({
           githubId: 'legacy_nomfa_octocat',
         })
-        .where(eq(users.username, 'nomfa_gh'));
+        .where(
+          eq(
+            accounts.userId,
+            db
+              .select({id: users.id})
+              .from(users)
+              .where(eq(users.username, 'nomfa_gh')),
+          ),
+        );
       const ghStateNoMfa = await request(app)
         .post('/api/oauth/state')
         .send({provider: 'github', intent: 'login'});
@@ -1036,10 +1089,9 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       expect(ghCbNoMfa.status).toBe(200);
       expect(ghCbNoMfa.body.data.access_token).toBeTruthy();
       expect(ghCbNoMfa.body.data.redirect_path).toBe('/overview');
-      const [noMfaAfter] = await db
-        .select()
-        .from(users)
-        .where(eq(users.username, 'nomfa_gh'));
+      const [noMfaAfter] = await selectUsers(db).where(
+        eq(users.username, 'nomfa_gh'),
+      );
       expect(noMfaAfter?.githubId).toBe('555002');
 
       // Custom OAuth provider with `AuthStyle = 2` (HTTP Basic), `gjson` paths, and 12-op `AccessPolicy`!
@@ -1084,10 +1136,10 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       );
 
       // A previously linked passwordless account can still sign in.
-      const [corpUser] = await db
-        .insert(users)
-        .values({username: 'corpalice', password: ''})
-        .returning();
+      const corpUser = await insertUser(db, {
+        username: 'corpalice',
+        passwordHash: '',
+      });
       await db.insert(userOauthBindings).values({
         userId: corpUser!.id,
         providerId: corpProvId,
@@ -1148,7 +1200,7 @@ describe('Phase 8 integration: MFA/passkeys, X-Security-Proof, email binding, OA
       await request(app)
         .post('/api/token/')
         .set('Authorization', rootBearer)
-        .send({name: 'rl-key', unlimited_quota: true, expired_time: -1})
+        .send({name: 'rl-key', expired_time: -1})
         .expect(200);
       const tokList = await request(app)
         .get('/api/token/?p=1&page_size=10')

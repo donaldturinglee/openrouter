@@ -1,7 +1,6 @@
 import {Decimal} from 'decimal.js';
 import {
   ERROR_CODE_INVALID_REQUEST,
-  ERROR_CODE_MODEL_PRICE_ERROR,
   NewApiError,
   isPlainRecord,
   type Usage,
@@ -18,22 +17,15 @@ import type {PriceData} from '../domain/price_data.js';
 import {
   MAX_IMAGE_N,
   quotaFromDecimalChecked,
-  quotaFromFloatStrict,
   quotaRoundChecked,
-  quotaRoundStrict,
   type QuotaClamp,
   type QuotaSysErrorLogger,
 } from '../domain/quota_math.js';
-import type {BillingRelayContext} from './billing_session.js';
-import {
-  getInputPreConsumeMultiplier,
-  getQuotaPerUnit,
-} from './pricing_engine.js';
+import {getQuotaPerUnit} from './pricing_engine.js';
 import {resolveImageRequestCount} from './request_validation.js';
 import {
   evaluateTieredExpr,
   resolveAutoExcludedTokenParams,
-  type RequestRuleTrace,
   type TieredBillingSnapshot,
 } from './tiered_expr_runtime.js';
 
@@ -159,115 +151,6 @@ export function extractOutboundImageCount(params: {
   }
 
   return 1;
-}
-
-/**
- * Re-evaluates and tops up image billing reservation right before upstream submission (`PrepareImageBillingForRequest`, `ROADMAP.md:225, 279`).
- *
- * - Skips re-reservation ONLY for token-only tiered image expressions (`tieredSnapshot.estimatedImageCount === undefined`),
- *   which preserve the `TrustQuotaUSD` bypass.
- * - For all other image requests, recomputes target reservation for `outboundImageCount` and calls `billing.reserve(targetQuota)`,
- *   which upgrades `requireAvailableQuota = true`, clears `trusted`, and fails with 403 before submitting in debt.
- */
-export async function recheckOutboundImageBilling(params: {
-  info: BillingRelayContext & {
-    priceData: PriceData;
-    tieredSnapshot: TieredBillingSnapshot | null;
-  };
-  outboundImageCount: number;
-  optionCenter: OptionCenter;
-  onSysError?: QuotaSysErrorLogger;
-}): Promise<void> {
-  const {info, outboundImageCount, optionCenter, onSysError} = params;
-
-  // Token-only tiered image expressions (`EstimatedImageCount == nil`) skip `image_count` re-reservation and keep trust!
-  if (
-    info.tieredSnapshot !== null &&
-    info.tieredSnapshot.estimatedImageCount === undefined
-  ) {
-    return;
-  }
-
-  const count = resolveImageRequestCount(outboundImageCount);
-  info.imageRequestCount = count;
-
-  let targetQuota: number;
-  try {
-    if (info.tieredSnapshot !== null) {
-      const snap = info.tieredSnapshot;
-      const evalOut = evaluateTieredExpr(
-        snap.exprString,
-        {
-          p: snap.estimatedPromptTokens,
-          c: 0,
-          len: snap.estimatedPromptTokens,
-          image_count: count,
-        },
-        Date.now(),
-        snap.requestContext,
-      );
-      let rawQuota = (evalOut.rawCost / 1_000_000) * snap.quotaPerUnit;
-      if (evalOut.billingUnit !== 'request') {
-        rawQuota *= snap.preConsumeMultiplier;
-      }
-      targetQuota = quotaRoundStrict(rawQuota, onSysError);
-
-      info.tieredSnapshot = {
-        ...snap,
-        estimatedTier: evalOut.matchedTier,
-        estimatedBillingUnit: evalOut.billingUnit,
-        estimatedFixedPrice: evalOut.fixedPrice,
-        estimatedImageCount: evalOut.imageCount ?? count,
-      };
-    } else if (info.priceData.usePrice) {
-      const quotaPerUnit = getQuotaPerUnit(optionCenter);
-      info.priceData.addOtherRatio('n', count);
-      if (info.priceData.freeModel) {
-        targetQuota = 0;
-      } else {
-        const raw = info.priceData.applyOtherRatiosToFloat(
-          info.priceData.modelPrice * quotaPerUnit,
-        );
-        targetQuota = quotaFromFloatStrict(raw, onSysError);
-      }
-    } else {
-      const mult = getInputPreConsumeMultiplier(optionCenter);
-      const baseTokens = Math.max(
-        1,
-        info.priceData.quotaToPreConsume > 0 ? 0 : 0,
-      );
-      void baseTokens;
-      if (info.priceData.freeModel) {
-        targetQuota = 0;
-      } else {
-        info.priceData.addOtherRatio('n', count);
-        const baseFloat =
-          info.finalPreConsumedQuota > 0
-            ? info.finalPreConsumedQuota
-            : info.priceData.quotaToPreConsume;
-        targetQuota =
-          count > 1 && baseFloat > 0
-            ? quotaFromFloatStrict(baseFloat * count * mult, onSysError)
-            : info.priceData.quotaToPreConsume;
-      }
-    }
-  } catch (err) {
-    if (err instanceof NewApiError) {
-      throw err;
-    }
-    throw new NewApiError(err instanceof Error ? err.message : String(err), {
-      statusCode: 400,
-      errorType: 'new_api_error',
-      errorCode: ERROR_CODE_MODEL_PRICE_ERROR,
-      skipRetry: true,
-      localError: true,
-    });
-  }
-
-  info.priceData.quotaToPreConsume = targetQuota;
-  if (info.billing) {
-    await info.billing.reserve(targetQuota);
-  }
 }
 
 /**
@@ -429,6 +312,16 @@ export function extractImageResponseUsage(
       details && typeof details.image_tokens === 'number'
         ? details.image_tokens
         : 0;
+    const cached =
+      typeof details?.cached_tokens === 'number'
+        ? Math.max(0, details.cached_tokens)
+        : 0;
+    const cachedDetails = details?.cached_tokens_details;
+    const cachedImages =
+      isPlainRecord(cachedDetails) &&
+      typeof cachedDetails.image_tokens === 'number'
+        ? cachedDetails.image_tokens
+        : 0;
     const textTokens =
       details && typeof details.text_tokens === 'number'
         ? details.text_tokens
@@ -438,10 +331,14 @@ export function extractImageResponseUsage(
       prompt_tokens: inputTokens,
       completion_tokens: outputTokens,
       total_tokens: totalTokens,
-      ...(imageTokens > 0 || textTokens !== undefined
+      ...(imageTokens > 0 || textTokens !== undefined || cached > 0
         ? {
             prompt_tokens_details: {
               ...(imageTokens > 0 ? {image_tokens: imageTokens} : {}),
+              ...(cached > 0 ? {cached_tokens: cached} : {}),
+              ...(cachedImages > 0
+                ? {cached_tokens_details: {image_tokens: cachedImages}}
+                : {}),
               ...(textTokens !== undefined ? {text_tokens: textTokens} : {}),
             },
           }
@@ -458,7 +355,7 @@ export function extractImageResponseUsage(
 
 /**
  * Computes final settled quota for an image request given the effective `chargedImageCount` and `usage`.
- * Supports `tiered_expr` (`image_count` and/or token variables), per-call `ModelPrice`, and `ModelRatio`.
+ * Supports `tiered_expr` (`image_count` and/or token variables), per-call `ModelPrice`, and token unit prices.
  */
 export function calculateImageSettlementQuota(params: {
   priceData: PriceData;
@@ -470,7 +367,6 @@ export function calculateImageSettlementQuota(params: {
 }): {
   quota: number;
   clamp: QuotaClamp | null;
-  requestRules?: RequestRuleTrace[];
 } {
   const {priceData, tieredSnapshot, chargedImageCount, usage, optionCenter} =
     params;
@@ -501,49 +397,41 @@ export function calculateImageSettlementQuota(params: {
     const rounded = quotaRoundChecked(rawQuota, params.onSysError);
     return {
       ...rounded,
-      ...(evalOut.requestRules.length > 0
-        ? {requestRules: evalOut.requestRules}
-        : {}),
     };
   }
 
   const quotaPerUnit = getQuotaPerUnit(optionCenter);
   if (priceData.usePrice) {
-    priceData.addOtherRatio('n', chargedImageCount);
-    let baseDec = new Decimal(priceData.modelPrice).mul(
-      new Decimal(quotaPerUnit),
-    );
-    baseDec = priceData.applyOtherRatiosToDecimal(baseDec);
-    return quotaFromDecimalChecked(baseDec, params.onSysError);
+    const cost = new Decimal(priceData.modelPrice)
+      .mul(chargedImageCount)
+      .mul(quotaPerUnit);
+    return quotaFromDecimalChecked(cost, params.onSysError);
   }
 
-  // Token/ratio-based image model (such as `gpt-image-1` when billed via `ModelRatio` + `ImageRatio` + `CompletionRatio`)
   const promptTokens = usage.prompt_tokens ?? 0;
   const completionTokens = usage.completion_tokens ?? 0;
-  const imgTokens = usage.prompt_tokens_details?.image_tokens ?? 0;
-  const textTokens = Math.max(0, promptTokens - imgTokens);
-  const ratio = new Decimal(priceData.modelRatio);
-
-  if (completionTokens > 0 || imgTokens > 0) {
-    let dec = new Decimal(textTokens)
-      .add(new Decimal(imgTokens).mul(new Decimal(priceData.imageRatio)))
-      .add(
-        new Decimal(completionTokens).mul(
-          new Decimal(priceData.completionRatio),
-        ),
-      )
-      .mul(ratio);
-    if (!ratio.isZero() && promptTokens + completionTokens > 0 && dec.lte(0)) {
-      dec = new Decimal(1);
-    }
-    return quotaFromDecimalChecked(dec, params.onSysError);
-  }
-
-  priceData.addOtherRatio('n', chargedImageCount);
-  let dec = new Decimal(promptTokens).mul(ratio);
-  dec = priceData.applyOtherRatiosToDecimal(dec);
-  if (!ratio.isZero() && promptTokens > 0 && dec.lte(0)) {
-    dec = new Decimal(1);
-  }
-  return quotaFromDecimalChecked(dec, params.onSysError);
+  const details = usage.prompt_tokens_details;
+  const cachedInput = details?.cached_tokens ?? 0;
+  const imgTokens = details?.image_tokens ?? 0;
+  const imageInput =
+    imgTokens -
+    Math.min(
+      cachedInput,
+      imgTokens,
+      Math.max(0, details?.cached_tokens_details?.image_tokens ?? 0),
+    );
+  const textTokens = Math.max(0, promptTokens - imageInput - cachedInput);
+  // Provider token totals already cover the whole batch. A local prompt estimate is per image.
+  const quantity =
+    completionTokens > 0 || imgTokens > 0 ? 1 : chargedImageCount;
+  const cost = priceData.quotaForTokens(
+    {
+      input: textTokens * quantity,
+      output: completionTokens,
+      imageInput,
+      cachedInput,
+    },
+    quotaPerUnit,
+  );
+  return quotaFromDecimalChecked(cost, params.onSysError);
 }

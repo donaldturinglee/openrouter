@@ -21,8 +21,8 @@ import {
   findUserSessionBySid,
 } from '../repository/user_session_repository.js';
 
-/** Schema version for signed Valkey `user:<id>` hashes (`Quota` excluded from MAC). */
-export const USER_CACHE_SCHEMA_VERSION = 3;
+/** Schema version for signed Valkey `user:<id>` hashes. */
+export const USER_CACHE_SCHEMA_VERSION = 4;
 
 /** Schema version for signed Valkey `auth:session:<hmac>` hashes. */
 export const USER_SESSION_CACHE_SCHEMA_VERSION = 1;
@@ -50,7 +50,6 @@ export interface CachedUserSnapshot {
   readonly email: string;
   readonly role: number;
   readonly status: number;
-  readonly quota: number;
   readonly setting: string;
   readonly parsedSetting: UserSettingJson;
   readonly authVersion: number;
@@ -97,16 +96,13 @@ end
 if ARGV[9] == '0' and redis.call('EXISTS', KEYS[1]) == 0 then
   return 1
 end
-redis.call('HDEL', KEYS[1], 'Group')
+redis.call('HDEL', KEYS[1], 'Group', 'Quota')
 redis.call('HSET', KEYS[1],
   'Id', ARGV[2], 'Email', ARGV[3],
   'Status', ARGV[4], 'Role', ARGV[5], 'Username', ARGV[6],
   'Setting', ARGV[7], 'AuthVersion', ARGV[1], 'CacheSchema', ARGV[8],
-  'CacheExpiresAt', ARGV[12], 'CacheMAC', ARGV[13])
-if ARGV[9] == '1' and not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') then
-  redis.call('HSET', KEYS[1], 'Quota', ARGV[10])
-end
-redis.call('EXPIRE', KEYS[1], ARGV[11])
+  'CacheExpiresAt', ARGV[11], 'CacheMAC', ARGV[12])
+redis.call('EXPIRE', KEYS[1], ARGV[10])
 return 1
 `;
 
@@ -135,19 +131,6 @@ end
 if pending > 0 and pending <= incoming then
   redis.call('DEL', KEYS[2])
 end
-return 1
-`;
-
-/**
- * Guarded in-place `HINCRBY` for `user:<id>.Quota` (`CacheMAC` stays valid because `Quota` is zeroed in MAC).
- */
-export const USER_QUOTA_DELTA_LUA = `
-if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
-  or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
-  or redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
-  return -1
-end
-redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[1])
 return 1
 `;
 
@@ -218,10 +201,6 @@ export function buildUserCacheKeys(userId: number): {
   };
 }
 
-/**
- * Computes `CacheMAC` for `user:<id>`, deliberately zeroing the volatile `Quota` field
- * so in-place Valkey Lua `HINCRBY` deductions never break signature verification.
- */
 export function computeUserCacheMac(params: {
   cryptoSecret: string;
   userKey: string;
@@ -238,7 +217,6 @@ export function computeUserCacheMac(params: {
     User: {
       Id: params.id,
       Email: params.email,
-      Quota: 0,
       Status: params.status,
       Role: params.role,
       Username: params.username,
@@ -303,7 +281,6 @@ function toCachedUserSnapshot(row: UserRow): CachedUserSnapshot {
     email: row.email,
     role: row.role,
     status: row.status,
-    quota: row.quota,
     setting: serializedSetting,
     parsedSetting: parseUserSetting(row.setting),
     authVersion: row.authVersion,
@@ -347,7 +324,7 @@ interface LocalSessionCacheEntry {
 
 /**
  * Coordinates signed `CacheMAC` verification, 3-key `{user:<id>}` version fencing,
- * volatile `Quota` exclusion, and session observation-deadline / tombstone caching.
+ * and session observation-deadline / tombstone caching.
  */
 export class AuthCacheManager {
   private readonly db: DatabaseClient;
@@ -459,7 +436,7 @@ export class AuthCacheManager {
   }
 
   /**
-   * Increments `users.auth_version` inside `tx` and immediately sets the Valkey pending fence
+   * Increments `accounts.auth_version` inside `tx` and immediately sets the Valkey pending fence
    * so concurrent cache refills cannot write back an older `auth_version` snapshot.
    */
   async incrementUserAuthVersionWithFenceInTx(
@@ -510,10 +487,10 @@ export class AuthCacheManager {
     this.localUsers.delete(userId);
   }
 
-  /** Writes a user snapshot into cache under 3-key version fencing (`includeQuota = false` on profile edits). */
+  /** Writes a user snapshot into cache under 3-key version fencing (`createIfMissing = false` on profile edits). */
   async writeUserCache(
     snapshot: CachedUserSnapshot,
-    includeQuota = true,
+    createIfMissing = true,
   ): Promise<boolean> {
     const now = this.nowMs();
     const ttlSeconds = this.userCacheTtlSeconds();
@@ -547,8 +524,7 @@ export class AuthCacheManager {
         snapshot.username,
         snapshot.setting,
         String(USER_CACHE_SCHEMA_VERSION),
-        includeQuota ? '1' : '0',
-        String(snapshot.quota),
+        createIfMissing ? '1' : '0',
         String(ttlSeconds),
         String(cacheExpiresAtMs),
         mac,
@@ -571,15 +547,11 @@ export class AuthCacheManager {
         snapshot.id,
         snapshot.authVersion,
       );
-      if (!includeQuota && (!current || current.expiresAtMs <= now)) {
+      if (!createIfMissing && (!current || current.expiresAtMs <= now)) {
         return true;
       }
-      const preservedQuota =
-        current && current.expiresAtMs > now
-          ? current.snapshot.quota
-          : snapshot.quota;
       this.localUsers.set(snapshot.id, {
-        snapshot: {...snapshot, quota: preservedQuota},
+        snapshot: {...snapshot},
         expiresAtMs: cacheExpiresAtMs,
         mac,
       });
@@ -591,7 +563,7 @@ export class AuthCacheManager {
   /** Reloads a user row from PostgreSQL and publishes its committed `auth_version` + cache snapshot. */
   async publishUserAuthCache(
     userId: number,
-    includeQuota = false,
+    createIfMissing = false,
   ): Promise<void> {
     const row = await findUserById(this.db, userId);
     if (!row) {
@@ -599,33 +571,7 @@ export class AuthCacheManager {
       return;
     }
     await this.publishCommittedUserAuthVersion(userId, row.authVersion);
-    await this.writeUserCache(toCachedUserSnapshot(row), includeQuota);
-  }
-
-  /** Applies an atomic quota delta to `user:<id>` without touching `CacheMAC`. */
-  async applyUserQuotaDelta(userId: number, delta: number): Promise<void> {
-    if (delta === 0) {
-      return;
-    }
-    if (this.valkey) {
-      const {userKey} = buildUserCacheKeys(userId);
-      await this.valkey.eval(
-        USER_QUOTA_DELTA_LUA,
-        1,
-        userKey,
-        String(delta),
-        String(userId),
-        String(USER_CACHE_SCHEMA_VERSION),
-      );
-      return;
-    }
-    const existing = this.localUsers.get(userId);
-    if (existing && existing.expiresAtMs > this.nowMs()) {
-      existing.snapshot = {
-        ...existing.snapshot,
-        quota: existing.snapshot.quota + delta,
-      };
-    }
+    await this.writeUserCache(toCachedUserSnapshot(row), createIfMissing);
   }
 
   /**
@@ -661,7 +607,6 @@ export class AuthCacheManager {
           const role = Number(hash.Role ?? '0');
           const username = hash.Username ?? '';
           const setting = hash.Setting ?? '';
-          const quota = Number(hash.Quota ?? '0');
 
           const expectedMac = computeUserCacheMac({
             cryptoSecret: this.cryptoSecret,
@@ -676,10 +621,7 @@ export class AuthCacheManager {
             cacheExpiresAtMs,
           });
 
-          if (
-            timingSafeHexEqual(storedMac, expectedMac) &&
-            Number.isSafeInteger(quota)
-          ) {
+          if (timingSafeHexEqual(storedMac, expectedMac)) {
             if (floor > authVersion) {
               throw new UserAuthCachePendingError();
             }
@@ -689,7 +631,6 @@ export class AuthCacheManager {
               email,
               role,
               status,
-              quota,
               setting,
               parsedSetting: parseUserSetting(setting),
               authVersion,

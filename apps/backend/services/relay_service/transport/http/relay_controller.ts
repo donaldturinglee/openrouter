@@ -50,20 +50,17 @@ function buildSyntheticPlaygroundToken(userId: number): TokenRow {
     createdTime: 0,
     accessedTime: 0,
     expiredTime: -1,
-    remainQuota: 0,
-    unlimitedQuota: true,
     modelLimitsEnabled: false,
     modelLimits: '',
     allowIps: '',
     usedQuota: 0,
-    allowUserQuotaQuery: false,
     deletedAt: null,
   };
 }
 
 /**
  * Phase 3 OpenAI-compatible relay router (`new-api/router/relay-router.go`, `controller/relay.go`, `controller/playground.go`):
- * - `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`, `POST /v1/moderations`, `POST /v1/rerank`
+ * - `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`, `POST /v1/moderations`, `POST /v1/decisions`, `POST /v1/rerank`
  * - `POST /pg/chat/completions` (Playground session-authenticated entry point)
  * - All 11 explicit `501 Not Implemented` OpenAI-compatible placeholder routes.
  */
@@ -234,7 +231,7 @@ export function createRelayRouter(deps: {
     runRelayHandler,
   );
   router.post(
-    '/moderations',
+    ['/moderations', '/decisions'],
     v1OnlyGuard,
     deps.tokenAuthMiddleware,
     deps.distributeMiddleware,

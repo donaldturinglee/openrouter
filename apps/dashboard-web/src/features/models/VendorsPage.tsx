@@ -309,7 +309,7 @@ export function VendorsPage() {
 
   return (
     <div className="space-y-6">
-      <ModelsNavTabs />
+      <ModelsNavTabs active="vendors" />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -378,7 +378,7 @@ export function VendorsPage() {
         isLoading={isLoading}
         emptyTitle={t('No vendors configured')}
         emptyDescription={t(
-          'Create vendors or run Official Sync on Model Metadata to populate providers.',
+          'Create vendors or run Official Sync on Model Management to populate providers.',
         )}
         getRowKey={(row) => row.id}
         columns={columns}

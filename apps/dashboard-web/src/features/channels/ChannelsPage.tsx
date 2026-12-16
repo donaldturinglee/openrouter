@@ -13,6 +13,7 @@ import {
   Textarea,
   toast,
 } from '@gamecrafters/base-ui/react';
+import {CloudArrowDownRegular} from '@gamecrafters/base-ui-icons';
 import {useMemo, useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
@@ -21,6 +22,7 @@ import {
   type UrlDataTableColumn,
 } from '@/components/data-table/UrlDataTable';
 import {useUrlTableState} from '@/components/data-table/useUrlTableState';
+import {ReorderButton} from '@/components/data-table/ReorderButton';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {
@@ -30,6 +32,8 @@ import {
 } from '@/utilities/error';
 import {formatNumber, formatQuotaWithCurrency} from '@/utilities/format';
 import {api} from '@/utilities/http';
+
+import {ChannelModelTags} from './ChannelModelTags';
 
 export interface ChannelItem {
   id: number;
@@ -53,11 +57,6 @@ export interface ChannelItem {
   setting: string;
   settings: string;
   remark: string;
-  channel_info: {
-    is_multi_key: boolean;
-    multi_key_size: number;
-    multi_key_mode: string;
-  };
 }
 
 interface ChannelsPageResponse {
@@ -78,25 +77,6 @@ interface PriorityOrderResponse {
   revision: string;
   items: Array<{id: number; priority: number | null}>;
   changes: PriorityChangeItem[];
-}
-
-interface MultiKeyStatusItem {
-  index: number;
-  status: number;
-  key_preview: string;
-  disabled_time?: number;
-  reason?: string;
-}
-
-interface MultiKeyStatusResponse {
-  keys: MultiKeyStatusItem[];
-  total: number;
-  page: number;
-  page_size: number;
-  total_pages: number;
-  enabled_count: number;
-  manual_disabled_count: number;
-  auto_disabled_count: number;
 }
 
 interface UpstreamDetectResult {
@@ -492,12 +472,6 @@ export function ChannelsPage() {
     null,
   );
   const [providerSearchQuery, setProviderSearchQuery] = useState('');
-  const [formAddMode, setFormAddMode] = useState<
-    'single' | 'multi_to_single' | 'batch'
-  >('single');
-  const [formMultiKeyMode, setFormMultiKeyMode] = useState<
-    'random' | 'polling'
-  >('random');
   const [formType, setFormType] = useState(1);
   const [formName, setFormName] = useState('');
   const [formBaseUrl, setFormBaseUrl] = useState('');
@@ -562,13 +536,6 @@ export function ChannelsPage() {
   const [formUpstreamAutoAdd, setFormUpstreamAutoAdd] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isFetchingFormModels, setIsFetchingFormModels] = useState(false);
-
-  // Multi-Key Management Dialog
-  const [multiKeyChannel, setMultiKeyChannel] = useState<ChannelItem | null>(
-    null,
-  );
-  const [multiKeyData, setMultiKeyData] =
-    useState<MultiKeyStatusResponse | null>(null);
 
   // Upstream Model Updates Dialog
   const [upstreamUpdateResult, setUpstreamUpdateResult] =
@@ -715,8 +682,6 @@ export function ChannelsPage() {
   const openCreateDrawer = () => {
     setDrawerMode('create');
     setEditingChannel(null);
-    setFormAddMode('single');
-    setFormMultiKeyMode('random');
     setFormType(1);
     setFormName('');
     setFormBaseUrl('');
@@ -756,10 +721,6 @@ export function ChannelsPage() {
     setFormHeaderOverride(ch.header_override);
     setFormOther(ch.other);
     setFormRemark(ch.remark);
-    setFormMultiKeyMode(
-      ch.channel_info?.multi_key_mode === 'polling' ? 'polling' : 'random',
-    );
-
     const parsedSetting = parseJsonObjectSafe(ch.setting);
     setFormPassThroughBody(Boolean(parsedSetting.pass_through_body_enabled));
     setFormSystemPrompt(
@@ -941,11 +902,7 @@ export function ChannelsPage() {
       if (drawerMode === 'create') {
         const res = await api.post<ApiEnvelope<null>>(
           '/api/channel/',
-          {
-            mode: formAddMode,
-            multi_key_mode: formMultiKeyMode,
-            channel: channelPayload,
-          },
+          {channel: channelPayload},
           {skipErrorHandler: true},
         );
         requireServerSuccess(res.data);
@@ -953,17 +910,7 @@ export function ChannelsPage() {
       } else if (drawerMode === 'edit' && editingChannel) {
         const res = await api.post<ApiEnvelope<ChannelItem>>(
           `/api/channel/${editingChannel.id}`,
-          {
-            ...channelPayload,
-            ...(editingChannel.channel_info?.is_multi_key
-              ? {
-                  channel_info: {
-                    ...editingChannel.channel_info,
-                    multi_key_mode: formMultiKeyMode,
-                  },
-                }
-              : {}),
-          },
+          channelPayload,
           {skipErrorHandler: true},
         );
         requireServerSuccess(res.data);
@@ -1185,42 +1132,6 @@ export function ChannelsPage() {
       await reloadChannels();
     } catch (error) {
       handleServerError(error, t('Failed to delete channels'));
-    }
-  };
-
-  const openMultiKeyManager = async (ch: ChannelItem) => {
-    setMultiKeyChannel(ch);
-    try {
-      const res = await api.post<ApiEnvelope<MultiKeyStatusResponse>>(
-        '/api/channel/multi_key/manage',
-        {channel_id: ch.id, action: 'get_key_status', page: 1, page_size: 50},
-        {skipErrorHandler: true},
-      );
-      setMultiKeyData(requireServerSuccess(res.data).data ?? null);
-    } catch (error) {
-      handleServerError(error, t('Failed to load multi-key status'));
-    }
-  };
-
-  const handleMultiKeyAction = async (action: string, keyIndex?: number) => {
-    if (!multiKeyChannel) {
-      return;
-    }
-    try {
-      const res = await api.post<ApiEnvelope<unknown>>(
-        '/api/channel/multi_key/manage',
-        {
-          channel_id: multiKeyChannel.id,
-          action,
-          ...(keyIndex !== undefined ? {key_index: keyIndex} : {}),
-        },
-        {skipErrorHandler: true},
-      );
-      requireServerSuccess(res.data);
-      await openMultiKeyManager(multiKeyChannel);
-      await reloadChannels();
-    } catch (error) {
-      handleServerError(error, t('Multi-key operation failed'));
     }
   };
 
@@ -1466,12 +1377,6 @@ export function ChannelsPage() {
                 {row.tag}
               </Badge>
             )}
-            {row.channel_info?.is_multi_key && (
-              <Badge variant="primary" size="small">
-                {row.channel_info.multi_key_size} {t('Keys')} (
-                {t(row.channel_info.multi_key_mode || 'random')})
-              </Badge>
-            )}
           </div>
           <div className="text-xs text-ink-muted">
             {t('Models')}:{' '}
@@ -1499,30 +1404,22 @@ export function ChannelsPage() {
             P:{row.priority ?? 0} / W:{row.weight ?? 0}
           </span>
           {idx > 0 && (
-            <Button
-              type="button"
-              size="small"
-              variant="invisible"
-              aria-label={`${t('Move higher priority')} ${row.name}`}
+            <ReorderButton
+              direction="up"
+              label={`${t('Move higher priority')} ${row.name}`}
               onClick={() =>
                 void handleReorderPriority(row.id, items[idx - 1].id, 'before')
               }
-            >
-              ↑
-            </Button>
+            />
           )}
           {idx < items.length - 1 && (
-            <Button
-              type="button"
-              size="small"
-              variant="invisible"
-              aria-label={`${t('Move lower priority')} ${row.name}`}
+            <ReorderButton
+              direction="down"
+              label={`${t('Move lower priority')} ${row.name}`}
               onClick={() =>
                 void handleReorderPriority(row.id, items[idx + 1].id, 'after')
               }
-            >
-              ↓
-            </Button>
+            />
           )}
         </div>
       ),
@@ -1566,7 +1463,7 @@ export function ChannelsPage() {
           </Heading>
           <Text as="p" size="small" className="mt-1 block text-ink-muted">
             {t(
-              'Configure upstream provider channels, drag-and-drop priorities, multi-key pools, and model sync',
+              'Configure upstream channels, drag to reorder priorities, and sync models',
             )}
           </Text>
         </div>
@@ -1782,16 +1679,6 @@ export function ChannelsPage() {
             >
               {t('Sync Check')}
             </Button>
-            {row.channel_info?.is_multi_key && (
-              <Button
-                type="button"
-                size="small"
-                variant="default"
-                onClick={() => void openMultiKeyManager(row)}
-              >
-                {t('Keys')}
-              </Button>
-            )}
             <Button
               type="button"
               size="small"
@@ -1803,10 +1690,10 @@ export function ChannelsPage() {
             <Button
               type="button"
               size="small"
-              variant="invisible"
+              variant="default"
               onClick={() => void handleCopyChannel(row)}
             >
-              {t('Copy')}
+              {t('Duplicate channel')}
             </Button>
             <Button
               type="button"
@@ -1841,57 +1728,6 @@ export function ChannelsPage() {
               onSubmit={(e) => void handleSaveChannel(e)}
               className="space-y-4"
             >
-              {drawerMode === 'create' && (
-                <FormControl>
-                  <FormControl.Label>{t('Creation Mode')}</FormControl.Label>
-                  <NativeSelect
-                    value={formAddMode}
-                    onChange={(e) =>
-                      setFormAddMode(
-                        e.target.value as
-                          'single' | 'multi_to_single' | 'batch',
-                      )
-                    }
-                    block
-                  >
-                    <NativeSelect.Option value="single">
-                      {t('Single Channel')}
-                    </NativeSelect.Option>
-                    <NativeSelect.Option value="multi_to_single">
-                      {t('Multi-Key Aggregated Channel')}
-                    </NativeSelect.Option>
-                    <NativeSelect.Option value="batch">
-                      {t('Batch Create (one channel per key)')}
-                    </NativeSelect.Option>
-                  </NativeSelect>
-                </FormControl>
-              )}
-
-              {(formAddMode === 'multi_to_single' ||
-                editingChannel?.channel_info?.is_multi_key) && (
-                <FormControl>
-                  <FormControl.Label>
-                    {t('Multi-Key Rotation Strategy')}
-                  </FormControl.Label>
-                  <NativeSelect
-                    value={formMultiKeyMode}
-                    onChange={(e) =>
-                      setFormMultiKeyMode(
-                        e.target.value as 'random' | 'polling',
-                      )
-                    }
-                    block
-                  >
-                    <NativeSelect.Option value="random">
-                      {t('Random')}
-                    </NativeSelect.Option>
-                    <NativeSelect.Option value="polling">
-                      {t('Round-Robin Polling')}
-                    </NativeSelect.Option>
-                  </NativeSelect>
-                </FormControl>
-              )}
-
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <FormControl>
                   <FormControl.Label>{t('Provider Type')}</FormControl.Label>
@@ -1985,8 +1821,8 @@ export function ChannelsPage() {
               >
                 <FormControl.Label>
                   {drawerMode === 'edit'
-                    ? t('API Key(s) (leave blank to keep existing)')
-                    : t('API Key(s) (one per line for multi-key/batch)')}
+                    ? t('API Key (leave blank to keep existing)')
+                    : t('API Key')}
                 </FormControl.Label>
                 <Textarea
                   aria-label="ChannelKeyInput"
@@ -2024,29 +1860,41 @@ export function ChannelsPage() {
               </div>
 
               <FormControl>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex w-full items-center justify-between gap-2">
                   <FormControl.Label>
-                    {t('Supported Models (comma-separated)')}
+                    {drawerMode === 'create'
+                      ? t('Supported Models')
+                      : t('Supported Models (comma-separated)')}
                   </FormControl.Label>
                   <Button
                     type="button"
                     size="small"
-                    variant="invisible"
+                    variant="default"
+                    className="shrink-0"
+                    leadingVisual={CloudArrowDownRegular}
+                    loading={isFetchingFormModels}
+                    loadingAnnouncement={t('Fetching...')}
                     disabled={isFetchingFormModels}
                     onClick={() => void handleFetchModelsInForm()}
                   >
-                    {isFetchingFormModels
-                      ? t('Fetching...')
-                      : t('Fetch Upstream Models')}
+                    {t('Fetch from upstream')}
                   </Button>
                 </div>
-                <Textarea
-                  aria-label="ChannelModelsInput"
-                  value={formModels}
-                  onChange={(e) => setFormModels(e.target.value)}
-                  rows={2}
-                  block
-                />
+                {drawerMode === 'create' ? (
+                  <ChannelModelTags
+                    channelType={formType}
+                    value={formModels}
+                    onChange={setFormModels}
+                  />
+                ) : (
+                  <Textarea
+                    aria-label="ChannelModelsInput"
+                    value={formModels}
+                    onChange={(e) => setFormModels(e.target.value)}
+                    rows={2}
+                    block
+                  />
+                )}
               </FormControl>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -2675,115 +2523,6 @@ export function ChannelsPage() {
               >
                 {opsOutput}
               </pre>
-            )}
-          </div>
-        </Dialog>
-      )}
-
-      {/* Multi-Key Management Dialog */}
-      {multiKeyChannel && (
-        <Dialog
-          title={`${t('Multi-Key Pool')} — ${multiKeyChannel.name}`}
-          onClose={() => {
-            setMultiKeyChannel(null);
-            setMultiKeyData(null);
-          }}
-        >
-          <div className="space-y-4">
-            {multiKeyData && (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex gap-2">
-                    <Badge variant="success" size="small">
-                      {t('Enabled')}: {multiKeyData.enabled_count}
-                    </Badge>
-                    <Badge variant="danger" size="small">
-                      {t('Manual Disabled')}:{' '}
-                      {multiKeyData.manual_disabled_count}
-                    </Badge>
-                    <Badge variant="attention" size="small">
-                      {t('Auto Disabled')}: {multiKeyData.auto_disabled_count}
-                    </Badge>
-                  </div>
-                  <div className="flex gap-1.5">
-                    <Button
-                      type="button"
-                      size="small"
-                      variant="default"
-                      onClick={() =>
-                        void handleMultiKeyAction('enable_all_keys')
-                      }
-                    >
-                      {t('Enable All')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="small"
-                      variant="default"
-                      onClick={() =>
-                        void handleMultiKeyAction('disable_all_keys')
-                      }
-                    >
-                      {t('Disable All')}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="small"
-                      variant="danger"
-                      onClick={() =>
-                        void handleMultiKeyAction('delete_disabled_keys')
-                      }
-                    >
-                      {t('Purge Auto-Disabled')}
-                    </Button>
-                  </div>
-                </div>
-                <div className="max-h-64 divide-y divide-line overflow-y-auto rounded border border-line">
-                  {multiKeyData.keys.map((k) => (
-                    <div
-                      key={k.index}
-                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                    >
-                      <div>
-                        <span className="font-mono">
-                          #{k.index} {k.key_preview}
-                        </span>
-                        {k.reason && (
-                          <span className="ml-2 text-ink-muted">
-                            ({k.reason})
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {renderChannelStatus(k.status, t)}
-                        <Button
-                          type="button"
-                          size="small"
-                          variant="default"
-                          onClick={() =>
-                            void handleMultiKeyAction(
-                              k.status === 1 ? 'disable_key' : 'enable_key',
-                              k.index,
-                            )
-                          }
-                        >
-                          {k.status === 1 ? t('Disable') : t('Enable')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="small"
-                          variant="danger"
-                          onClick={() =>
-                            void handleMultiKeyAction('delete_key', k.index)
-                          }
-                        >
-                          {t('Delete')}
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </>
             )}
           </div>
         </Dialog>

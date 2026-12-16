@@ -12,29 +12,22 @@ import {
   CHANNEL_STATUS_AUTO_DISABLED,
   CHANNEL_STATUS_ENABLED,
   CHANNEL_STATUS_MANUALLY_DISABLED,
-  CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED,
   CHANNEL_TYPE_NAMES,
   ChannelType,
   isSupportedChannelType,
-  DEFAULT_CHANNEL_INFO,
   channels,
-  normalizeChannelInfo,
-  parseChannelKeys,
   parseChannelModelMapping,
   parseChannelModels,
   parseChannelOtherInfo,
   parseChannelOtherSettings,
   resolveChannelBaseUrl,
-  type ChannelInfoJson,
   type ChannelRow,
-  type MultiKeyMode,
   type NewChannelRow,
 } from '../domain/channel.js';
 import {
   deleteChannelAbilities,
   deleteChannelAbilitiesBatch,
   insertChannelAbilities,
-  insertChannelsAbilitiesBatch,
   listDistinctEnabledModels,
   replaceChannelAbilities,
   updateAbilityByTag,
@@ -51,7 +44,6 @@ import {
   findChannelById,
   findChannelsByTag,
   insertChannel,
-  insertChannelsBatch,
   listChannelModelAssignments,
   listChannelPrioritySnapshots,
   listChannelsPage,
@@ -77,6 +69,10 @@ export const BUILTIN_MODELS_BY_CHANNEL_TYPE: Readonly<
   Record<number, readonly string[]>
 > = {
   [ChannelType.OpenAI]: [
+    'gpt-6-luna',
+    'gpt-5',
+    'gpt-5-mini',
+    'gpt-5-nano',
     'gpt-4o',
     'gpt-4o-mini',
     'gpt-4.1',
@@ -86,9 +82,6 @@ export const BUILTIN_MODELS_BY_CHANNEL_TYPE: Readonly<
     'o3',
     'o3-mini',
     'o4-mini',
-    'gpt-5',
-    'gpt-5-mini',
-    'gpt-5-nano',
     'text-embedding-3-small',
     'text-embedding-3-large',
     'whisper-1',
@@ -463,12 +456,34 @@ function applySelectedModelChanges(
   return merged.filter((m) => !removeSet.has(m));
 }
 
+function readChannelKey(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') {
+    const key = value.trim();
+    if (!key.startsWith('[') && !/[\r\n]/.test(key)) return key;
+    // One JSON credential (for example, a service account) can span several lines.
+    if (key.startsWith('{')) {
+      try {
+        JSON.parse(key);
+        return key;
+      } catch {
+        // Reject multiple or malformed credentials.
+      }
+    }
+  }
+  throw new ResponseError({
+    statusCode: 400,
+    message: createMessage('Enter one API key per channel.'),
+  });
+}
+
 function scrubSecretFromErrorMessage(message: string, secret: string): string {
   if (!secret) {
     return message;
   }
   let sanitized = message;
-  for (const line of parseChannelKeys(secret)) {
+  for (const part of secret.split(/[\r\n]+/)) {
+    const line = part.trim();
     if (line.length >= 4) {
       sanitized = sanitized.split(line).join('***');
     }
@@ -499,18 +514,9 @@ export interface ChannelInputDto {
   param_override?: string | null;
   header_override?: string | null;
   remark?: string | null;
-  channel_info?: Partial<ChannelInfoJson>;
 }
 
-/** Wrapper DTO accepted by `POST /api/channel/`. */
-export interface AddChannelRequestDto extends ChannelInputDto {
-  mode?: 'single' | 'batch' | 'multi_to_single';
-  multi_key_mode?: MultiKeyMode;
-  batch_add_set_key_prefix_2_name?: boolean;
-  channel?: ChannelInputDto;
-}
-
-/** Domain service implementing Phase 2 channel CRUD, priority reorder, multi-key ops, and upstream model sync. */
+/** Domain service implementing Phase 2 channel CRUD, priority reorder, and upstream model sync. */
 export class ChannelService {
   private readonly db: DatabaseClient;
   private readonly optionCenter: OptionCenter;
@@ -782,7 +788,6 @@ export class ChannelService {
       param_override: clean.paramOverride ?? '',
       header_override: clean.headerOverride ?? '',
       remark: clean.remark ?? '',
-      channel_info: clean.channelInfo,
       settings: clean.settings,
     };
   }
@@ -930,7 +935,9 @@ export class ChannelService {
   }
 
   /** `GET /api/channel/models` — OpenAI model objects for built-in + configured channel models. */
-  async listAllCatalogModels(): Promise<
+  async listAllCatalogModels(
+    channelType?: number,
+  ): Promise<
     Array<{id: string; object: 'model'; created: number; owned_by: string}>
   > {
     const map = new Map<
@@ -940,6 +947,8 @@ export class ChannelService {
     for (const [typeStr, modelNames] of Object.entries(
       BUILTIN_MODELS_BY_CHANNEL_TYPE,
     )) {
+      if (channelType !== undefined && Number(typeStr) !== channelType)
+        continue;
       const owner = (
         CHANNEL_TYPE_NAMES[Number(typeStr)] ?? 'custom'
       ).toLowerCase();
@@ -954,7 +963,7 @@ export class ChannelService {
         }
       }
     }
-    const configured = await listChannelModelAssignments(this.db);
+    const configured = await listChannelModelAssignments(this.db, channelType);
     for (const ch of configured) {
       for (const m of ch.models) {
         if (!map.has(m)) {
@@ -1039,15 +1048,10 @@ export class ChannelService {
     return result;
   }
 
-  /**
-   * `POST /api/channel/` — creates channel(s) in `single`, `multi_to_single`, or `batch` mode.
-   * Batch inserts share the channel rows' transaction; single-channel writes update `abilities` right after.
-   */
-  async addChannel(dto: AddChannelRequestDto): Promise<void> {
-    const mode = dto.mode ?? 'single';
-    const input = dto.channel ?? dto;
+  /** `POST /api/channel/` — creates a single upstream channel. */
+  async addChannel(input: ChannelInputDto): Promise<void> {
     const type = Math.trunc(input.type ?? ChannelType.OpenAI);
-    const rawKey = input.key ?? '';
+    const key = readChannelKey(input.key);
     const baseUrl = (input.base_url ?? '').trim();
     const other = input.other ?? '';
     const modelsStr = (input.models ?? '').trim();
@@ -1056,7 +1060,7 @@ export class ChannelService {
 
     this.validateChannelFields({
       type,
-      key: rawKey,
+      key,
       baseUrl,
       other,
       models: modelsStr,
@@ -1068,7 +1072,7 @@ export class ChannelService {
     const now = this.nowSeconds();
     const baseValues: NewChannelRow = {
       type,
-      key: rawKey.trim(),
+      key,
       openaiOrganization: input.openai_organization ?? '',
       testModel: input.test_model ?? '',
       status: input.status ?? CHANNEL_STATUS_ENABLED,
@@ -1093,67 +1097,9 @@ export class ChannelService {
       paramOverride: input.param_override ?? '',
       headerOverride: input.header_override ?? '',
       remark: input.remark ?? '',
-      channelInfo: {...DEFAULT_CHANNEL_INFO},
       settings: settingsStr,
     };
 
-    if (mode === 'multi_to_single') {
-      const cleanKeys = parseChannelKeys(rawKey);
-      if (cleanKeys.length === 0) {
-        throw new ResponseError({
-          message: createMessage('Channel key cannot be empty'),
-        });
-      }
-      const multiMode: MultiKeyMode =
-        dto.multi_key_mode === 'polling' ? 'polling' : 'random';
-      const created = await insertChannel(this.db, {
-        ...baseValues,
-        key: cleanKeys.join('\n'),
-        channelInfo: {
-          ...DEFAULT_CHANNEL_INFO,
-          is_multi_key: true,
-          multi_key_size: cleanKeys.length,
-          multi_key_mode: multiMode,
-        },
-      });
-      await insertChannelAbilities(this.db, created);
-      this.channelCache.bumpSyncTopicChannels();
-      await this.channelCache.initChannelCache();
-      return;
-    }
-
-    if (mode === 'batch') {
-      const cleanKeys = parseChannelKeys(rawKey);
-      if (cleanKeys.length === 0) {
-        throw new ResponseError({
-          message: createMessage('Channel key cannot be empty'),
-        });
-      }
-      const rowsToInsert: NewChannelRow[] = cleanKeys.map((k) => {
-        const suffix = dto.batch_add_set_key_prefix_2_name
-          ? `_${k.slice(0, Math.min(8, k.length))}`
-          : '';
-        return {
-          ...baseValues,
-          name: `${baseValues.name}${suffix}`,
-          key: k,
-        };
-      });
-
-      // Batch inserts share the channel rows' transaction (`ROADMAP.md:140`).
-      await this.db.transaction(async (tx) => {
-        for (let i = 0; i < rowsToInsert.length; i += 50) {
-          const chunk = rowsToInsert.slice(i, i + 50);
-          const inserted = await insertChannelsBatch(tx, chunk);
-          await insertChannelsAbilitiesBatch(tx, inserted);
-        }
-      });
-      this.channelCache.bumpSyncTopicChannels();
-      await this.channelCache.initChannelCache();
-      return;
-    }
-
-    // Single-channel write updates `abilities` in a separate step right after the channel row (`ROADMAP.md:140`).
     const created = await insertChannel(this.db, baseValues);
     await insertChannelAbilities(this.db, created);
     this.channelCache.bumpSyncTopicChannels();
@@ -1167,7 +1113,7 @@ export class ChannelService {
 
   /**
    * `POST /api/channel/:id` — updates an existing channel (replacing `PUT /api/channel/` per Cross-Phase Rule 6).
-   * Preserves `existing.key` when `dto.key` is omitted or empty; updates `key` + `multi_key_size` when provided.
+   * Preserves `existing.key` when `dto.key` is omitted or empty; replaces the credential when provided.
    */
   async updateChannel(
     id: number,
@@ -1182,8 +1128,8 @@ export class ChannelService {
 
     const nextType =
       dto.type !== undefined ? Math.trunc(dto.type) : existing.type;
-    const hasNewKey = dto.key !== undefined && dto.key.trim() !== '';
-    const nextKey = hasNewKey ? dto.key!.trim() : existing.key;
+    const newKey = readChannelKey(dto.key);
+    const nextKey = newKey || existing.key;
     const nextBaseUrl =
       dto.base_url !== undefined
         ? (dto.base_url ?? '').trim()
@@ -1209,30 +1155,9 @@ export class ChannelService {
       isAdd: false,
     });
 
-    const nextChannelInfo = normalizeChannelInfo({
-      ...existing.channelInfo,
-      ...(dto.channel_info ?? {}),
-    });
-    let finalKey = nextKey;
-    if (nextChannelInfo.is_multi_key) {
-      const parsedKeys = parseChannelKeys(nextKey);
-      finalKey = parsedKeys.join('\n');
-      nextChannelInfo.multi_key_size = parsedKeys.length;
-      if (nextChannelInfo.multi_key_status_list) {
-        for (const k of Object.keys(nextChannelInfo.multi_key_status_list)) {
-          if (Number(k) >= parsedKeys.length) {
-            delete nextChannelInfo.multi_key_status_list[Number(k)];
-          }
-        }
-      }
-      if (!nextChannelInfo.multi_key_mode) {
-        nextChannelInfo.multi_key_mode = 'random';
-      }
-    }
-
     const patch: Partial<NewChannelRow> = {
       type: nextType,
-      ...(hasNewKey ? {key: finalKey} : {}),
+      ...(newKey ? {key: newKey} : {}),
       openaiOrganization:
         dto.openai_organization !== undefined
           ? (dto.openai_organization ?? '')
@@ -1278,7 +1203,6 @@ export class ChannelService {
           ? (dto.header_override ?? '')
           : existing.headerOverride,
       remark: dto.remark !== undefined ? (dto.remark ?? '') : existing.remark,
-      channelInfo: nextChannelInfo,
       settings: nextSettings,
     };
 
@@ -1467,427 +1391,12 @@ export class ChannelService {
       paramOverride: origin.paramOverride,
       headerOverride: origin.headerOverride,
       remark: origin.remark,
-      channelInfo: normalizeChannelInfo(origin.channelInfo),
       settings: origin.settings,
     });
     await insertChannelAbilities(this.db, cloned);
     this.channelCache.bumpSyncTopicChannels();
     await this.channelCache.initChannelCache();
     return {id: cloned.id};
-  }
-
-  /** `POST /api/channel/multi_key/manage` — inspects, enables, disables, or deletes individual multi-keys. */
-  async manageMultiKeys(dto: {
-    channel_id: number;
-    action: string;
-    key_index?: number;
-    page?: number;
-    page_size?: number;
-    status?: number;
-  }): Promise<Record<string, unknown> | null> {
-    return this.channelCache.withChannelPollingLock(
-      dto.channel_id,
-      async () => {
-        const channel = await findChannelById(this.db, dto.channel_id, true);
-        if (!channel) {
-          throw new ResponseError({
-            message: createMessage('Channel does not exist'),
-          });
-        }
-        const info = normalizeChannelInfo(channel.channelInfo);
-        if (!info.is_multi_key) {
-          throw new ResponseError({
-            message: createMessage('This channel is not in multi-key mode'),
-          });
-        }
-        const keys = parseChannelKeys(channel.key);
-        info.multi_key_size = keys.length;
-        const statusMap: Record<number, number> = {
-          ...(info.multi_key_status_list ?? {}),
-        };
-        const timeMap: Record<number, number> = {
-          ...(info.multi_key_disabled_time ?? {}),
-        };
-        const reasonMap: Record<number, string> = {
-          ...(info.multi_key_disabled_reason ?? {}),
-        };
-
-        const hasEnabledKey = (
-          keyList: readonly string[],
-          sMap: Readonly<Record<number, number>>,
-        ): boolean =>
-          keyList.some(
-            (_, idx) =>
-              (sMap[idx] ?? CHANNEL_STATUS_ENABLED) === CHANNEL_STATUS_ENABLED,
-          );
-
-        const syncWholeChannelStatus = (
-          keyList: readonly string[],
-          sMap: Readonly<Record<number, number>>,
-        ): {nextStatus: number; nextOtherInfo: string} => {
-          const otherInfo = parseChannelOtherInfo(channel.otherInfo);
-          const now = this.nowSeconds();
-          let nextStatus = channel.status;
-          if (!hasEnabledKey(keyList, sMap)) {
-            if (nextStatus === CHANNEL_STATUS_ENABLED) {
-              nextStatus = CHANNEL_STATUS_MANUALLY_DISABLED;
-              otherInfo.status_reason = CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED;
-              otherInfo.status_time = now;
-            }
-          } else if (
-            (nextStatus === CHANNEL_STATUS_MANUALLY_DISABLED ||
-              nextStatus === CHANNEL_STATUS_AUTO_DISABLED) &&
-            otherInfo.status_reason === CHANNEL_STATUS_REASON_ALL_KEYS_DISABLED
-          ) {
-            nextStatus = CHANNEL_STATUS_ENABLED;
-            otherInfo.status_reason = '';
-            otherInfo.status_time = now;
-          }
-          return {nextStatus, nextOtherInfo: JSON.stringify(otherInfo)};
-        };
-
-        switch (dto.action) {
-          case 'get_key_status': {
-            const page = Math.max(1, Math.trunc(dto.page ?? 1));
-            const pageSize = Math.max(1, Math.trunc(dto.page_size ?? 50));
-            let enabledCount = 0;
-            let manualDisabledCount = 0;
-            let autoDisabledCount = 0;
-
-            const allItems = keys.map((k, idx) => {
-              const st = statusMap[idx] ?? CHANNEL_STATUS_ENABLED;
-              if (st === CHANNEL_STATUS_ENABLED) {
-                enabledCount += 1;
-              } else if (st === CHANNEL_STATUS_MANUALLY_DISABLED) {
-                manualDisabledCount += 1;
-              } else if (st === CHANNEL_STATUS_AUTO_DISABLED) {
-                autoDisabledCount += 1;
-              }
-              const preview = k.length > 10 ? `${k.slice(0, 10)}...` : k;
-              return {
-                index: idx,
-                status: st,
-                ...(st !== CHANNEL_STATUS_ENABLED && timeMap[idx]
-                  ? {disabled_time: timeMap[idx]}
-                  : {}),
-                ...(st !== CHANNEL_STATUS_ENABLED && reasonMap[idx]
-                  ? {reason: reasonMap[idx]}
-                  : {}),
-                key_preview: preview,
-              };
-            });
-
-            const filtered =
-              dto.status !== undefined
-                ? allItems.filter((item) => item.status === dto.status)
-                : allItems;
-            const total = filtered.length;
-            const totalPages = Math.max(1, Math.ceil(total / pageSize));
-            const clampedPage = Math.min(page, totalPages);
-            const start = (clampedPage - 1) * pageSize;
-            return {
-              keys: filtered.slice(start, start + pageSize),
-              total,
-              page: clampedPage,
-              page_size: pageSize,
-              total_pages: totalPages,
-              enabled_count: enabledCount,
-              manual_disabled_count: manualDisabledCount,
-              auto_disabled_count: autoDisabledCount,
-            };
-          }
-
-          case 'disable_key': {
-            const idx = dto.key_index;
-            if (idx === undefined || idx < 0 || idx >= keys.length) {
-              throw new ResponseError({
-                message: createMessage('Key index out of range'),
-              });
-            }
-            statusMap[idx] = CHANNEL_STATUS_MANUALLY_DISABLED;
-            info.multi_key_status_list = statusMap;
-            const {nextStatus, nextOtherInfo} = syncWholeChannelStatus(
-              keys,
-              statusMap,
-            );
-            await updateChannelById(this.db, channel.id, {
-              status: nextStatus,
-              channelInfo: info,
-              otherInfo: nextOtherInfo,
-            });
-            if (nextStatus !== channel.status) {
-              await updateAbilityStatus(
-                this.db,
-                channel.id,
-                nextStatus === CHANNEL_STATUS_ENABLED,
-              );
-              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
-                this.channelCache.notifyChannelClosed(
-                  channel.id,
-                  'all keys disabled',
-                );
-              }
-            }
-            this.channelCache.bumpSyncTopicChannels();
-            await this.channelCache.initChannelCache();
-            return null;
-          }
-
-          case 'enable_key': {
-            const idx = dto.key_index;
-            if (idx === undefined || idx < 0 || idx >= keys.length) {
-              throw new ResponseError({
-                message: createMessage('Key index out of range'),
-              });
-            }
-            delete statusMap[idx];
-            delete timeMap[idx];
-            delete reasonMap[idx];
-            info.multi_key_status_list = statusMap;
-            info.multi_key_disabled_time = timeMap;
-            info.multi_key_disabled_reason = reasonMap;
-            const {nextStatus, nextOtherInfo} = syncWholeChannelStatus(
-              keys,
-              statusMap,
-            );
-            await updateChannelById(this.db, channel.id, {
-              status: nextStatus,
-              channelInfo: info,
-              otherInfo: nextOtherInfo,
-            });
-            if (nextStatus !== channel.status) {
-              await updateAbilityStatus(
-                this.db,
-                channel.id,
-                nextStatus === CHANNEL_STATUS_ENABLED,
-              );
-              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
-                this.channelCache.notifyChannelClosed(
-                  channel.id,
-                  'all keys disabled',
-                );
-              }
-            }
-            this.channelCache.bumpSyncTopicChannels();
-            await this.channelCache.initChannelCache();
-            return null;
-          }
-
-          case 'enable_all_keys': {
-            info.multi_key_status_list = {};
-            info.multi_key_disabled_time = {};
-            info.multi_key_disabled_reason = {};
-            const {nextStatus, nextOtherInfo} = syncWholeChannelStatus(
-              keys,
-              {},
-            );
-            await updateChannelById(this.db, channel.id, {
-              status: nextStatus,
-              channelInfo: info,
-              otherInfo: nextOtherInfo,
-            });
-            if (nextStatus !== channel.status) {
-              await updateAbilityStatus(
-                this.db,
-                channel.id,
-                nextStatus === CHANNEL_STATUS_ENABLED,
-              );
-              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
-                this.channelCache.notifyChannelClosed(
-                  channel.id,
-                  'all keys disabled',
-                );
-              }
-            }
-            this.channelCache.bumpSyncTopicChannels();
-            await this.channelCache.initChannelCache();
-            return null;
-          }
-
-          case 'disable_all_keys': {
-            let disabledCount = 0;
-            for (let i = 0; i < keys.length; i++) {
-              if (
-                (statusMap[i] ?? CHANNEL_STATUS_ENABLED) ===
-                CHANNEL_STATUS_ENABLED
-              ) {
-                statusMap[i] = CHANNEL_STATUS_MANUALLY_DISABLED;
-                disabledCount += 1;
-              }
-            }
-            if (disabledCount === 0) {
-              throw new ResponseError({
-                message: createMessage('No keys to disable'),
-              });
-            }
-            info.multi_key_status_list = statusMap;
-            const {nextStatus, nextOtherInfo} = syncWholeChannelStatus(
-              keys,
-              statusMap,
-            );
-            await updateChannelById(this.db, channel.id, {
-              status: nextStatus,
-              channelInfo: info,
-              otherInfo: nextOtherInfo,
-            });
-            if (nextStatus !== channel.status) {
-              await updateAbilityStatus(
-                this.db,
-                channel.id,
-                nextStatus === CHANNEL_STATUS_ENABLED,
-              );
-              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
-                this.channelCache.notifyChannelClosed(
-                  channel.id,
-                  'all keys disabled',
-                );
-              }
-            }
-            this.channelCache.bumpSyncTopicChannels();
-            await this.channelCache.initChannelCache();
-            return null;
-          }
-
-          case 'delete_key': {
-            const idx = dto.key_index;
-            if (idx === undefined || idx < 0 || idx >= keys.length) {
-              throw new ResponseError({
-                message: createMessage('Key index out of range'),
-              });
-            }
-            if (keys.length <= 1) {
-              throw new ResponseError({
-                message: createMessage('Cannot delete the last key'),
-              });
-            }
-            const remainingKeys: string[] = [];
-            const nextStatusList: Record<number, number> = {};
-            const nextTimeList: Record<number, number> = {};
-            const nextReasonList: Record<number, string> = {};
-            let newIdx = 0;
-            for (let i = 0; i < keys.length; i++) {
-              if (i === idx) {
-                continue;
-              }
-              remainingKeys.push(keys[i]);
-              const st = statusMap[i] ?? CHANNEL_STATUS_ENABLED;
-              if (st !== CHANNEL_STATUS_ENABLED) {
-                nextStatusList[newIdx] = st;
-                if (timeMap[i]) {
-                  nextTimeList[newIdx] = timeMap[i];
-                }
-                if (reasonMap[i]) {
-                  nextReasonList[newIdx] = reasonMap[i];
-                }
-              }
-              newIdx += 1;
-            }
-            info.multi_key_size = remainingKeys.length;
-            info.multi_key_status_list = nextStatusList;
-            info.multi_key_disabled_time = nextTimeList;
-            info.multi_key_disabled_reason = nextReasonList;
-            const {nextStatus, nextOtherInfo} = syncWholeChannelStatus(
-              remainingKeys,
-              nextStatusList,
-            );
-            await updateChannelById(this.db, channel.id, {
-              key: remainingKeys.join('\n'),
-              status: nextStatus,
-              channelInfo: info,
-              otherInfo: nextOtherInfo,
-            });
-            if (nextStatus !== channel.status) {
-              await updateAbilityStatus(
-                this.db,
-                channel.id,
-                nextStatus === CHANNEL_STATUS_ENABLED,
-              );
-              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
-                this.channelCache.notifyChannelClosed(
-                  channel.id,
-                  'all keys disabled',
-                );
-              }
-            }
-            this.channelCache.bumpSyncTopicChannels();
-            await this.channelCache.initChannelCache();
-            return null;
-          }
-
-          case 'delete_disabled_keys': {
-            const remainingKeys: string[] = [];
-            const nextStatusList: Record<number, number> = {};
-            const nextTimeList: Record<number, number> = {};
-            const nextReasonList: Record<number, string> = {};
-            let deletedCount = 0;
-            let newIdx = 0;
-            for (let i = 0; i < keys.length; i++) {
-              const st = statusMap[i] ?? CHANNEL_STATUS_ENABLED;
-              if (st === CHANNEL_STATUS_AUTO_DISABLED) {
-                deletedCount += 1;
-                continue;
-              }
-              remainingKeys.push(keys[i]);
-              if (st !== CHANNEL_STATUS_ENABLED) {
-                nextStatusList[newIdx] = st;
-                if (timeMap[i]) {
-                  nextTimeList[newIdx] = timeMap[i];
-                }
-                if (reasonMap[i]) {
-                  nextReasonList[newIdx] = reasonMap[i];
-                }
-              }
-              newIdx += 1;
-            }
-            if (deletedCount === 0) {
-              throw new ResponseError({
-                message: createMessage('No auto-disabled keys to delete'),
-              });
-            }
-            if (remainingKeys.length === 0) {
-              throw new ResponseError({
-                message: createMessage('Cannot delete the last key'),
-              });
-            }
-            info.multi_key_size = remainingKeys.length;
-            info.multi_key_status_list = nextStatusList;
-            info.multi_key_disabled_time = nextTimeList;
-            info.multi_key_disabled_reason = nextReasonList;
-            const {nextStatus, nextOtherInfo} = syncWholeChannelStatus(
-              remainingKeys,
-              nextStatusList,
-            );
-            await updateChannelById(this.db, channel.id, {
-              key: remainingKeys.join('\n'),
-              status: nextStatus,
-              channelInfo: info,
-              otherInfo: nextOtherInfo,
-            });
-            if (nextStatus !== channel.status) {
-              await updateAbilityStatus(
-                this.db,
-                channel.id,
-                nextStatus === CHANNEL_STATUS_ENABLED,
-              );
-              if (nextStatus !== CHANNEL_STATUS_ENABLED) {
-                this.channelCache.notifyChannelClosed(
-                  channel.id,
-                  'all keys disabled',
-                );
-              }
-            }
-            this.channelCache.bumpSyncTopicChannels();
-            await this.channelCache.initChannelCache();
-            return {deleted: deletedCount};
-          }
-
-          default:
-            throw new ResponseError({
-              message: createMessage('Unsupported operation'),
-            });
-        }
-      },
-    );
   }
 
   /** `POST /api/channel/tag/enabled` & `POST /api/channel/tag/disabled`. */
@@ -2043,25 +1552,25 @@ export class ChannelService {
       throw new Error('Upstream base URL is empty');
     }
 
-    const firstKey = parseChannelKeys(params.key)[0] ?? params.key.trim();
+    const apiKey = params.key.trim();
     const headers: Record<string, string> = {
       Accept: 'application/json',
     };
 
     let url = `${base}/v1/models`;
     if (params.type === ChannelType.Anthropic) {
-      headers['x-api-key'] = firstKey;
+      headers['x-api-key'] = apiKey;
       headers['anthropic-version'] = '2023-06-01';
     } else if (params.type === ChannelType.Gemini) {
       url = `${base}/v1beta/models`;
-      headers['x-goog-api-key'] = firstKey;
+      headers['x-goog-api-key'] = apiKey;
     } else if (params.type === ChannelType.Ollama) {
       url = `${base}/api/tags`;
-      if (firstKey) {
-        headers.Authorization = `Bearer ${firstKey}`;
+      if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
       }
-    } else if (firstKey) {
-      headers.Authorization = `Bearer ${firstKey}`;
+    } else if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
 
     if (params.headerOverride && params.headerOverride.trim() !== '') {
@@ -2074,7 +1583,7 @@ export class ChannelService {
         ) {
           for (const [k, v] of Object.entries(overrides)) {
             if (typeof v === 'string') {
-              headers[k] = v.replaceAll('{api_key}', firstKey);
+              headers[k] = v.replaceAll('{api_key}', apiKey);
             }
           }
         }
@@ -2165,11 +1674,12 @@ export class ChannelService {
     key?: string;
     header_override?: string;
   }): Promise<string[]> {
+    const key = readChannelKey(dto.key);
     try {
       return await this.requestUpstreamModelIds({
         type: dto.type ?? ChannelType.OpenAI,
         baseUrl: dto.base_url ?? '',
-        key: dto.key ?? '',
+        key,
         headerOverride: dto.header_override,
       });
     } catch (err) {
@@ -2397,7 +1907,7 @@ export class ChannelService {
       };
     }
 
-    const firstKey = parseChannelKeys(channel.key)[0] ?? channel.key.trim();
+    const apiKey = channel.key.trim();
     const startedAt = performance.now();
     try {
       const headers: Record<string, string> = {
@@ -2412,14 +1922,14 @@ export class ChannelService {
 
       if (channel.type === ChannelType.Anthropic) {
         url = `${base}/v1/messages`;
-        headers['x-api-key'] = firstKey;
+        headers['x-api-key'] = apiKey;
         headers['anthropic-version'] = '2023-06-01';
       } else if (channel.type === ChannelType.Gemini) {
         url = `${base}/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
-        headers['x-goog-api-key'] = firstKey;
+        headers['x-goog-api-key'] = apiKey;
         body = {contents: [{parts: [{text: 'hi'}]}]};
       } else {
-        headers.Authorization = `Bearer ${firstKey}`;
+        headers.Authorization = `Bearer ${apiKey}`;
       }
 
       const resp = await this.fetchFn(url, {
@@ -2447,9 +1957,8 @@ export class ChannelService {
           (channel.autoBan ?? 1) === 1 &&
           resp.status === 401
         ) {
-          await this.channelCache.updateChannelOrKeyStatus({
+          await this.channelCache.updateChannelStatus({
             channelId: channel.id,
-            usingKey: channel.channelInfo.is_multi_key ? firstKey : '',
             status: CHANNEL_STATUS_AUTO_DISABLED,
             reason: `Upstream returned HTTP ${resp.status}`,
           });
@@ -2467,9 +1976,8 @@ export class ChannelService {
         false,
       );
       if (autoEnableOn && channel.status === CHANNEL_STATUS_AUTO_DISABLED) {
-        await this.channelCache.updateChannelOrKeyStatus({
+        await this.channelCache.updateChannelStatus({
           channelId: channel.id,
-          usingKey: channel.channelInfo.is_multi_key ? firstKey : '',
           status: CHANNEL_STATUS_ENABLED,
           reason: '',
         });
@@ -2504,7 +2012,7 @@ export class ChannelService {
     id: number,
     expectedType: number,
     typeLabel: string,
-  ): Promise<{channel: ChannelRow; base: string; firstKey: string}> {
+  ): Promise<{channel: ChannelRow; base: string; apiKey: string}> {
     const channel = await findChannelById(this.db, id, true);
     if (!channel) {
       throw new ResponseError({
@@ -2522,8 +2030,8 @@ export class ChannelService {
         message: createMessage(`${typeLabel} channel base URL cannot be empty`),
       });
     }
-    const firstKey = parseChannelKeys(channel.key)[0] ?? channel.key.trim();
-    return {channel, base, firstKey};
+    const apiKey = channel.key.trim();
+    return {channel, base, apiKey};
   }
 
   /** `POST /api/channel/ollama/pull` — pulls a model synchronously on an Ollama channel. */
@@ -2537,7 +2045,7 @@ export class ChannelService {
         message: createMessage('Model name is required'),
       });
     }
-    const {base, firstKey} = await this.loadTypedChannelForOps(
+    const {base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.Ollama,
       'Ollama',
@@ -2545,8 +2053,8 @@ export class ChannelService {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-    if (firstKey) {
-      headers.Authorization = `Bearer ${firstKey}`;
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
     const resp = await this.fetchFn(`${base}/api/pull`, {
       method: 'POST',
@@ -2562,7 +2070,7 @@ export class ChannelService {
       throw new ResponseError({
         message: createMessage('Ollama pull failed ({{status}}): {{detail}}', {
           status: resp.status,
-          detail: scrubSecretFromErrorMessage(errText, firstKey),
+          detail: scrubSecretFromErrorMessage(errText, apiKey),
         }),
       });
     }
@@ -2589,7 +2097,7 @@ export class ChannelService {
         message: createMessage('Model name is required'),
       });
     }
-    const {base, firstKey} = await this.loadTypedChannelForOps(
+    const {base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.Ollama,
       'Ollama',
@@ -2597,8 +2105,8 @@ export class ChannelService {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-    if (firstKey) {
-      headers.Authorization = `Bearer ${firstKey}`;
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
 
     const abortCtrl = new AbortController();
@@ -2624,7 +2132,7 @@ export class ChannelService {
       throw new ResponseError({
         message: createMessage('Ollama pull failed ({{status}}): {{detail}}', {
           status: resp.status,
-          detail: scrubSecretFromErrorMessage(errText, firstKey),
+          detail: scrubSecretFromErrorMessage(errText, apiKey),
         }),
       });
     }
@@ -2689,7 +2197,7 @@ export class ChannelService {
         message: createMessage('Model name is required'),
       });
     }
-    const {base, firstKey} = await this.loadTypedChannelForOps(
+    const {base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.Ollama,
       'Ollama',
@@ -2697,8 +2205,8 @@ export class ChannelService {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
-    if (firstKey) {
-      headers.Authorization = `Bearer ${firstKey}`;
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
     const resp = await this.fetchFn(`${base}/api/delete`, {
       method: 'DELETE',
@@ -2712,7 +2220,7 @@ export class ChannelService {
           'Ollama delete failed ({{status}}): {{detail}}',
           {
             status: resp.status,
-            detail: scrubSecretFromErrorMessage(errText, firstKey),
+            detail: scrubSecretFromErrorMessage(errText, apiKey),
           },
         ),
       });
@@ -2722,14 +2230,14 @@ export class ChannelService {
 
   /** `GET /api/channel/ollama/version/:id` — queries an Ollama channel's upstream daemon version. */
   async getOllamaVersion(id: number): Promise<{version: string}> {
-    const {base, firstKey} = await this.loadTypedChannelForOps(
+    const {base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.Ollama,
       'Ollama',
     );
     const headers: Record<string, string> = {};
-    if (firstKey) {
-      headers.Authorization = `Bearer ${firstKey}`;
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
     const resp = await this.fetchFn(`${base}/api/version`, {
       method: 'GET',
@@ -2750,14 +2258,14 @@ export class ChannelService {
 
   /** `POST /api/channel/:id/codex/refresh` — refreshes OAuth credentials for a Codex subscription channel. */
   async refreshCodexChannelOAuth(id: number): Promise<Record<string, unknown>> {
-    const {channel, firstKey} = await this.loadTypedChannelForOps(
+    const {channel, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.Codex,
       'Codex',
     );
     let currentOAuth;
     try {
-      currentOAuth = parseCodexOAuthKey(firstKey || channel.key);
+      currentOAuth = parseCodexOAuthKey(apiKey);
     } catch (err) {
       throw new ResponseError({
         message: createMessage(
@@ -2797,12 +2305,12 @@ export class ChannelService {
 
   /** `GET /api/channel/:id/codex/usage` — fetches Codex WHAM subscription usage & rate-limit windows. */
   async getCodexChannelUsage(id: number): Promise<Record<string, unknown>> {
-    const {channel, base, firstKey} = await this.loadTypedChannelForOps(
+    const {channel, base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.Codex,
       'Codex',
     );
-    const oauth = parseCodexOAuthKey(firstKey || channel.key);
+    const oauth = parseCodexOAuthKey(apiKey);
     const resp = await this.fetchFn(`${base}/backend-api/wham/usage`, {
       method: 'GET',
       headers: buildCodexWhamHeaders(oauth),
@@ -2827,12 +2335,12 @@ export class ChannelService {
     id: number,
     payload?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    const {channel, base, firstKey} = await this.loadTypedChannelForOps(
+    const {channel, base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.Codex,
       'Codex',
     );
-    const oauth = parseCodexOAuthKey(firstKey || channel.key);
+    const oauth = parseCodexOAuthKey(apiKey);
     const requestBody = {
       request_id: generateCodexRedeemRequestId(),
       ...(payload ?? {}),
@@ -2873,14 +2381,14 @@ export class ChannelService {
 
   /** `GET /api/channel/:id/vllm/status` — probes health, version, and served models on a vLLM channel. */
   async getVllmChannelStatus(id: number): Promise<Record<string, unknown>> {
-    const {base, firstKey} = await this.loadTypedChannelForOps(
+    const {base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.VLLM,
       'vLLM',
     );
     const headers: Record<string, string> = {Accept: 'application/json'};
-    if (firstKey) {
-      headers.Authorization = `Bearer ${firstKey}`;
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
 
     const healthResp = await this.fetchFn(`${base}/health`, {
@@ -2929,14 +2437,14 @@ export class ChannelService {
 
   /** `GET /api/channel/:id/sglang/status` — probes health, server info, and served models on an SGLang channel. */
   async getSglangChannelStatus(id: number): Promise<Record<string, unknown>> {
-    const {base, firstKey} = await this.loadTypedChannelForOps(
+    const {base, apiKey} = await this.loadTypedChannelForOps(
       id,
       ChannelType.SGLang,
       'SGLang',
     );
     const headers: Record<string, string> = {Accept: 'application/json'};
-    if (firstKey) {
-      headers.Authorization = `Bearer ${firstKey}`;
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
     }
 
     const healthResp = await this.fetchFn(`${base}/health`, {

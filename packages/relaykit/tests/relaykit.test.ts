@@ -19,11 +19,11 @@ import {
 } from '../src/index.js';
 
 describe('@openrouter/relaykit', () => {
-  it('exposes all 14 RelayFormat values and all 12 EndpointType values', () => {
-    expect(RELAY_FORMATS).toHaveLength(14);
-    expect(new Set(RELAY_FORMATS).size).toBe(14);
-    expect(ENDPOINT_TYPES).toHaveLength(12);
-    expect(new Set(ENDPOINT_TYPES).size).toBe(12);
+  it('exposes all 15 RelayFormat values and all 13 EndpointType values', () => {
+    expect(RELAY_FORMATS).toHaveLength(15);
+    expect(new Set(RELAY_FORMATS).size).toBe(15);
+    expect(ENDPOINT_TYPES).toHaveLength(13);
+    expect(new Set(ENDPOINT_TYPES).size).toBe(13);
   });
 
   it('distinguishes undefined from explicit 0, false, and empty string during serialization', () => {

@@ -16,7 +16,6 @@ import {
 import {useState, type FormEvent} from 'react';
 import useSWR from 'swr';
 
-import {CheckinCalendarCard} from '@/features/profile/CheckinCalendarCard';
 import {
   parseNormalizedUserSettings,
   type NotifyType,
@@ -211,19 +210,7 @@ export function ProfilePage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4 border-t border-line pt-3 sm:border-t-0 sm:pt-0">
-            <div>
-              <Text size="small" className="block text-ink-muted">
-                {t('Balance')}
-              </Text>
-              <Text weight="semibold">
-                {formatQuotaWithCurrency(
-                  activeUser.quota ?? 0,
-                  currency,
-                  language,
-                )}
-              </Text>
-            </div>
+          <div className="grid grid-cols-2 gap-4 border-t border-line pt-3 sm:border-t-0 sm:pt-0">
             <div>
               <Text size="small" className="block text-ink-muted">
                 {t('Used Quota')}
@@ -247,9 +234,6 @@ export function ProfilePage() {
           </div>
         </div>
       </Card>
-
-      {/* Daily Check-In Calendar Card */}
-      <CheckinCalendarCard onCheckedIn={reloadProfile} />
 
       {/* Basic Profile Form */}
       <Card padding="normal">
@@ -320,28 +304,6 @@ export function ProfilePage() {
                 <NativeSelect.Option value="bark">Bark</NativeSelect.Option>
                 <NativeSelect.Option value="gotify">Gotify</NativeSelect.Option>
               </NativeSelect>
-            </FormControl>
-
-            <FormControl id="profile-warning-threshold">
-              <FormControl.Label>
-                {t('Quota warning threshold')}
-              </FormControl.Label>
-              <TextInput
-                id="profile-warning-threshold"
-                type="number"
-                min={0}
-                value={String(settingsForm.quota_warning_threshold)}
-                onChange={(e) =>
-                  updateSettingsForm((prev) => ({
-                    ...prev,
-                    quota_warning_threshold: Math.max(
-                      0,
-                      Number(e.target.value) || 0,
-                    ),
-                  }))
-                }
-                block
-              />
             </FormControl>
           </div>
 
@@ -451,19 +413,6 @@ export function ProfilePage() {
           )}
 
           <div className="space-y-2 pt-1">
-            <label className="flex cursor-pointer items-center gap-2.5 text-sm">
-              <Checkbox
-                checked={Boolean(settingsForm.quota_warning_enabled)}
-                onChange={(e) =>
-                  updateSettingsForm((prev) => ({
-                    ...prev,
-                    quota_warning_enabled: e.target.checked,
-                  }))
-                }
-              />
-              <span>{t('Enable low-balance warning notifications')}</span>
-            </label>
-
             {activeUser.role >= 10 && (
               <label className="flex cursor-pointer items-center gap-2.5 text-sm">
                 <Checkbox

@@ -42,7 +42,6 @@ export interface PublicStatusVo {
   uptime_kuma_enabled: boolean;
   announcements_enabled: boolean;
   faq_enabled: boolean;
-  HeaderNavModules: string;
   SidebarModulesAdmin: string;
   oidc_enabled: boolean;
   oidc_client_id: string;
@@ -57,11 +56,8 @@ export interface PublicStatusVo {
   passkey_attachment: string;
   user_agreement_enabled: boolean;
   privacy_policy_enabled: boolean;
-  checkin_enabled: boolean;
   log_export_enabled: boolean;
   log_max_range_days: number;
-  quota_remind_enabled: boolean;
-  quota_remind_threshold: number;
   api_info?: Array<Record<string, unknown>>;
   announcements?: Array<Record<string, unknown>>;
   faq?: Array<Record<string, unknown>>;

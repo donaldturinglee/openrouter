@@ -1,10 +1,7 @@
 import * as crypto from 'node:crypto';
 
 import {
-  CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
-  OPENAI_CACHE_CREATION_12H_MULTIPLIER,
   quotaRoundChecked,
-  quotaRoundStrict,
   type QuotaClamp,
   type QuotaSysErrorLogger,
 } from '../domain/quota_math.js';
@@ -35,13 +32,6 @@ export interface TieredRequestContext {
   readonly headers?: Readonly<Record<string, string | string[] | undefined>>;
 }
 
-/** Recorded trace of a single `<request-probe cond> ? <numeric literal> : 1` rule (`other.request_rules`). */
-export interface RequestRuleTrace {
-  readonly condition: string;
-  readonly factor: number;
-  readonly matched: boolean;
-}
-
 /** Frozen request-start snapshot for `tiered_expr` billing (`ROADMAP.md:209`). */
 export interface TieredBillingSnapshot {
   readonly billingMode: 'tiered_expr';
@@ -49,7 +39,6 @@ export interface TieredBillingSnapshot {
   readonly exprString: string;
   readonly exprHash: string;
   readonly quotaPerUnit: number;
-  readonly preConsumeMultiplier: number;
   readonly estimatedPromptTokens: number;
   readonly estimatedTier: string;
   readonly estimatedBillingUnit: 'token' | 'request';
@@ -65,7 +54,6 @@ export interface TieredEvalResult {
   readonly billingUnit: 'token' | 'request';
   readonly fixedPrice?: number;
   readonly imageCount?: number;
-  readonly requestRules: RequestRuleTrace[];
 }
 
 /** Raw usage input passed to `resolveAutoExcludedTokenParams` (`ROADMAP.md:307`). */
@@ -100,16 +88,6 @@ const CHAT_TOKEN_VARS = new Set([
   'ai',
   'ao',
   'image_count',
-]);
-
-const REQUEST_PROBE_FUNCS = new Set([
-  'param',
-  'header',
-  'hour',
-  'minute',
-  'weekday',
-  'month',
-  'day',
 ]);
 
 const SUPPORTED_USER_FUNCS = new Set([
@@ -697,97 +675,13 @@ function astContainsCall(node: AstNode, targetName: string): boolean {
   }
 }
 
-/**
- * Checks whether `cond` is a pure `<request-probe cond>` (`ROADMAP.md:305`):
- * references at least one request probe (`param`/`header`/`hour`/`minute`/`weekday`/`month`/`day`)
- * and zero token/usage variables or `tier`/`fixed`/`u`.
- */
-function isRequestProbeCondition(node: AstNode): boolean {
-  let sawProbe = false;
-  let sawDisallowed = false;
-
-  const visit = (cur: AstNode): void => {
-    switch (cur.kind) {
-      case 'var':
-        sawDisallowed = true;
-        break;
-      case 'call':
-        if (REQUEST_PROBE_FUNCS.has(cur.name)) {
-          sawProbe = true;
-        } else if (
-          cur.name === 'tier' ||
-          cur.name === 'fixed' ||
-          cur.name === 'u'
-        ) {
-          sawDisallowed = true;
-        }
-        cur.args.forEach(visit);
-        break;
-      case 'unary':
-        visit(cur.arg);
-        break;
-      case 'binary':
-        visit(cur.left);
-        visit(cur.right);
-        break;
-      case 'ternary':
-        visit(cur.cond);
-        visit(cur.truthy);
-        visit(cur.falsy);
-        break;
-      default:
-        break;
-    }
-  };
-
-  visit(node);
-  return sawProbe && !sawDisallowed;
-}
-
-function extractRequestRuleTernary(
-  node: AstNode,
-): {cond: AstNode; factor: number} | null {
-  if (node.kind !== 'ternary') {
-    return null;
-  }
-  if (!isRequestProbeCondition(node.cond)) {
-    return null;
-  }
-  if (node.falsy.kind !== 'num' || node.falsy.value !== 1) {
-    return null;
-  }
-  let factor: number | null = null;
-  if (node.truthy.kind === 'num') {
-    factor = node.truthy.value;
-  } else if (
-    node.truthy.kind === 'unary' &&
-    node.truthy.op === '+' &&
-    node.truthy.arg.kind === 'num'
-  ) {
-    factor = node.truthy.arg.value;
-  }
-  if (factor === null || !Number.isFinite(factor) || factor < 0) {
-    return null;
-  }
-  return {cond: node.cond, factor};
-}
-
-function isAllowedFixedFactor(node: AstNode): boolean {
-  if (node.kind === 'var' && node.name === 'image_count') {
-    return true;
-  }
-  if (extractRequestRuleTernary(node) !== null) {
-    return true;
-  }
-  if (node.kind === 'binary' && node.op === '*') {
-    return isAllowedFixedFactor(node.left) && isAllowedFixedFactor(node.right);
-  }
-  return false;
+function isImageCount(node: AstNode): boolean {
+  return node.kind === 'var' && node.name === 'image_count';
 }
 
 /**
  * Validates `fixed(amount)` usage on the pre-optimization AST (`ROADMAP.md:304, 328`):
- * - Only `image_count` and request-rule ternaries (`<request-probe cond> ? <literal> : 1`) are allowed as factors around `fixed(...)`.
+ * - A per-image price can be combined with the delivered image count.
  * - Validated before any optimization/evaluation so dead branches (`0 == 1 ? fixed(1) * p : fixed(1)`) cannot bypass it.
  */
 function validateFixedUsagePreOptimization(rawAst: AstNode): void {
@@ -824,26 +718,16 @@ function validateFixedUsagePreOptimization(rawAst: AstNode): void {
         if (node.op === '*') {
           const leftHasFixed = astContainsCall(node.left, 'fixed');
           const rightHasFixed = astContainsCall(node.right, 'fixed');
-          if (
-            leftHasFixed &&
-            !rightHasFixed &&
-            isAllowedFixedFactor(node.right)
-          ) {
+          if (leftHasFixed && !rightHasFixed && isImageCount(node.right)) {
             checkFixedTree(node.left);
             return;
           }
-          if (
-            rightHasFixed &&
-            !leftHasFixed &&
-            isAllowedFixedFactor(node.left)
-          ) {
+          if (rightHasFixed && !leftHasFixed && isImageCount(node.left)) {
             checkFixedTree(node.right);
             return;
           }
         }
-        throw new Error(
-          'fixed() only allows image_count and request-rule ternaries (<probe> ? <literal> : 1) as surrounding factors',
-        );
+        throw new Error('fixed() can only be combined with image_count');
       default:
         throw new Error(
           'fixed() cannot be mixed with non-fixed expressions or arithmetic',
@@ -877,90 +761,9 @@ function exprTreeUsesChatVars(node: AstNode): boolean {
   }
 }
 
-interface DetectedRuleSpec {
-  readonly index: number;
-  readonly condition: string;
-  readonly factor: number;
-  readonly condAst: AstNode;
-  readonly traceName: '_trace' | '_trace_int';
-}
-
-/**
- * Rewrites every `<request-probe cond> ? <numeric literal> : 1` ternary into `_trace` / `_trace_int`
- * (`requestRulePatcher`, `ROADMAP.md:305`).
- */
-function patchRequestRules(
-  rawAst: AstNode,
-  strippedSource: string,
-): {patchedAst: AstNode; rules: DetectedRuleSpec[]} {
-  const rules: DetectedRuleSpec[] = [];
-
-  const rewrite = (node: AstNode): AstNode => {
-    const matchedRule = extractRequestRuleTernary(node);
-    if (matchedRule !== null) {
-      const patchedCond = rewrite(matchedRule.cond);
-      const conditionText = strippedSource
-        .slice(matchedRule.cond.start, matchedRule.cond.end)
-        .trim();
-      const idx = rules.length;
-      const traceName: '_trace' | '_trace_int' = Number.isInteger(
-        matchedRule.factor,
-      )
-        ? '_trace_int'
-        : '_trace';
-      rules.push({
-        index: idx,
-        condition: conditionText,
-        factor: matchedRule.factor,
-        condAst: patchedCond,
-        traceName,
-      });
-      return {
-        kind: 'call',
-        name: traceName,
-        args: [
-          patchedCond,
-          {
-            kind: 'num',
-            value: matchedRule.factor,
-            start: node.start,
-            end: node.end,
-          },
-          {kind: 'num', value: idx, start: node.start, end: node.end},
-        ],
-        start: node.start,
-        end: node.end,
-      };
-    }
-
-    switch (node.kind) {
-      case 'unary':
-        return {...node, arg: rewrite(node.arg)};
-      case 'binary':
-        return {...node, left: rewrite(node.left), right: rewrite(node.right)};
-      case 'ternary':
-        return {
-          ...node,
-          cond: rewrite(node.cond),
-          truthy: rewrite(node.truthy),
-          falsy: rewrite(node.falsy),
-        };
-      case 'call':
-        return {...node, args: node.args.map(rewrite)};
-      default:
-        return node;
-    }
-  };
-
-  const patchedAst = rewrite(rawAst);
-  return {patchedAst, rules};
-}
-
 interface CompiledExprEntry {
   readonly exprHash: string;
   readonly rawAst: AstNode;
-  readonly patchedAst: AstNode;
-  readonly rules: readonly DetectedRuleSpec[];
   readonly usedVars: ReadonlySet<string>;
   readonly usedUsageKeys: ReadonlySet<string>;
   readonly usesChatQuantities: boolean;
@@ -1046,13 +849,10 @@ function compileCached(exprStr: string): CompiledExprEntry {
   }
   const rawAst = new ExprParser(tokenizeExpr(stripped)).parseFull();
   validateFixedUsagePreOptimization(rawAst);
-  const {patchedAst, rules} = patchRequestRules(rawAst, stripped);
 
   const entry: CompiledExprEntry = {
     exprHash,
     rawAst,
-    patchedAst,
-    rules,
     usedVars: collectUsedIdentifiers(rawAst),
     usedUsageKeys: collectUsageKeys(rawAst),
     usesChatQuantities: exprTreeUsesChatVars(rawAst),
@@ -1067,6 +867,93 @@ function compileCached(exprStr: string): CompiledExprEntry {
   }
   COMPILED_CACHE.set(exprHash, entry);
   return entry;
+}
+
+export type TokenRates = Partial<
+  Record<'p' | 'c' | 'cr' | 'cc' | 'cc1h' | 'cc12h', number>
+>;
+
+/** Upper bound of the shorter range, including the last whole token in it. */
+function shortContextMax(condition: AstNode): number | undefined {
+  if (condition.kind !== 'binary') return;
+  const {left, right, op} = condition;
+  const reversed = left.kind === 'num';
+  const length = reversed ? right : left;
+  const value = reversed ? left : right;
+  if (length.kind !== 'var' || length.name !== 'len' || value.kind !== 'num')
+    return;
+  if (!['<', '<=', '>', '>='].includes(op)) return;
+  const inclusive = reversed
+    ? op === '>=' || op === '<'
+    : op === '<=' || op === '>';
+  const max = inclusive ? Math.floor(value.value) : Math.ceil(value.value) - 1;
+  return max >= 0 && Number.isSafeInteger(max + 1) ? max : undefined;
+}
+
+/**
+ * Project only linear, per-token prices with at most one length boundary.
+ * Time, request, and non-linear formulas do not have a single pair of rates.
+ * Use the billing evaluator for the actual coefficients, including explicit zeroes.
+ */
+export function describeTokenTiers(expression: string):
+  | {
+      rates: TokenRates;
+      long?: {above: number; rates: TokenRates};
+    }
+  | undefined {
+  const {rawAst, usedVars} = compileCached(expression);
+  let above: number | undefined;
+  const linear = (node: AstNode): boolean => {
+    switch (node.kind) {
+      case 'num':
+        return true;
+      case 'var':
+        return node.name !== 'len' && node.name !== 'image_count';
+      case 'call':
+        return (
+          node.name === 'tier' &&
+          node.args.length === 2 &&
+          linear(node.args[1]!)
+        );
+      case 'binary':
+        if (node.op === '+' || node.op === '-')
+          return linear(node.left) && linear(node.right);
+        if (node.op === '*' && node.left.kind === 'num')
+          return linear(node.right);
+        return (
+          (node.op === '*' || node.op === '/') &&
+          node.right.kind === 'num' &&
+          linear(node.left)
+        );
+      case 'ternary': {
+        const max = shortContextMax(node.cond);
+        if (max === undefined || (above !== undefined && above !== max))
+          return false;
+        above = max;
+        return linear(node.truthy) && linear(node.falsy);
+      }
+      default:
+        return false;
+    }
+  };
+  if (!linear(rawAst)) return;
+  const ratesAt = (len: number): TokenRates | undefined => {
+    const base = {p: 0, c: 0, len};
+    if (evaluateTieredExpr(expression, base).rawCost !== 0) return;
+    const rates: TokenRates = {};
+    for (const key of ['p', 'c', 'cr', 'cc', 'cc1h', 'cc12h'] as const) {
+      if (!usedVars.has(key)) continue;
+      const value = evaluateTieredExpr(expression, {...base, [key]: 1}).rawCost;
+      if (!Number.isFinite(value) || value < 0) return;
+      rates[key] = value;
+    }
+    return rates;
+  };
+  const rates = ratesAt(0);
+  if (!rates) return;
+  if (above === undefined) return {rates};
+  const long = ratesAt(above + 1);
+  if (long) return {rates, long: {above, rates: long}};
 }
 
 /** Splits a gjson dot path (`a.b.0.c`, `a\.b.c`, `messages.#`) into segments. */
@@ -1296,21 +1183,10 @@ export function exprUsesFixedPricing(exprStr: string): boolean {
   return compileCached(exprStr).usesFixedPricing;
 }
 
-/** Returns the static list of request rules detected by `requestRulePatcher`. */
-export function exprDetectedRequestRules(
-  exprStr: string,
-): Array<{condition: string; factor: number}> {
-  const compiled = compileCached(exprStr);
-  return compiled.rules.map((r) => ({
-    condition: r.condition,
-    factor: r.factor,
-  }));
-}
-
 /**
  * Performs AST auto-exclusion across OpenAI and Anthropic usage semantics (`ROADMAP.md:303, 307`):
  * - Never reduces `len` (`prompt_tokens` for OpenAI; `input + cr + cc + cc1h` for Claude).
- * - Splits out referenced subcategories or rolls back unpriced ones (`cc12h` at `2x`, `cc1h` at `1.6x`).
+ * - Splits out referenced subcategories or counts writes without a distinct duration price once at the standard price.
  * - Clamps `p >= 0` and `c >= 0`.
  * - For non-Claude usage when `exprStr` references `img_cr` and upstream reports cached image tokens,
  *   runs subset consistency check (`img_cr <= cr`, `img_cr <= img`, `cr + img - img_cr <= promptTokens`)
@@ -1365,9 +1241,7 @@ export function resolveAutoExcludedTokenParams(
     }
 
     if (used.has('cc')) {
-      effectiveCc =
-        ccBase +
-        (used.has('cc1h') ? 0 : rawCc1h * CLAUDE_CACHE_CREATION_1H_MULTIPLIER);
+      effectiveCc = ccBase + (used.has('cc1h') ? 0 : rawCc1h);
       effectiveCc1h = used.has('cc1h') ? rawCc1h : 0;
     } else if (used.has('cc1h')) {
       p += ccBase;
@@ -1418,10 +1292,8 @@ export function resolveAutoExcludedTokenParams(
       p -= rawCcTotal;
       effectiveCc =
         ccBase +
-        (used.has('cc1h') ? 0 : rawCc1h * CLAUDE_CACHE_CREATION_1H_MULTIPLIER) +
-        (used.has('cc12h')
-          ? 0
-          : rawCc12h * OPENAI_CACHE_CREATION_12H_MULTIPLIER);
+        (used.has('cc1h') ? 0 : rawCc1h) +
+        (used.has('cc12h') ? 0 : rawCc12h);
       effectiveCc1h = used.has('cc1h') ? rawCc1h : 0;
       effectiveCc12h = used.has('cc12h') ? rawCc12h : 0;
     } else {
@@ -1485,30 +1357,6 @@ export function convertExprCostToQuotaChecked(params: {
   };
 }
 
-/** Strict variant of `convertExprCostToQuotaChecked` for pre-consumption reservation. */
-export function convertExprCostToQuotaStrict(params: {
-  rawCost: number;
-  quotaPerUnit: number;
-  preConsumeMultiplier?: number;
-  billingUnit?: 'token' | 'request';
-  mode?: 'token' | 'task_usd';
-  onSysError?: QuotaSysErrorLogger;
-}): {quota: number} {
-  let rawQuota =
-    params.mode === 'task_usd'
-      ? params.rawCost * params.quotaPerUnit
-      : (params.rawCost / 1_000_000) * params.quotaPerUnit;
-  if (
-    params.mode !== 'task_usd' &&
-    params.billingUnit !== 'request' &&
-    params.preConsumeMultiplier !== undefined
-  ) {
-    rawQuota *= params.preConsumeMultiplier;
-  }
-  const quota = quotaRoundStrict(rawQuota, params.onSysError);
-  return {quota};
-}
-
 /** Evaluates a `tiered_expr` safely against `tokens` and optional `requestContext` with zero dynamic code generation. */
 export function evaluateTieredExpr(
   exprStr: string,
@@ -1522,7 +1370,6 @@ export function evaluateTieredExpr(
   let fixedPrice: number | undefined;
   let usedImageCount = false;
 
-  const matchedByRuleIdx = new Map<number, boolean>();
   const bodySource =
     requestContext?.body !== undefined
       ? requestContext.body
@@ -1599,14 +1446,6 @@ export function evaluateTieredExpr(
       }
       case 'call': {
         switch (node.name) {
-          case '_trace':
-          case '_trace_int': {
-            const condVal = Boolean(evalVal(node.args[0]!));
-            const factorVal = Number(evalVal(node.args[1]!));
-            const ruleIdx = Number(evalVal(node.args[2]!));
-            matchedByRuleIdx.set(ruleIdx, condVal);
-            return condVal ? factorVal : 1;
-          }
           case 'tier': {
             if (node.args.length !== 2) {
               throw new Error('tier(name, value) expects 2 arguments');
@@ -1666,31 +1505,12 @@ export function evaluateTieredExpr(
     }
   };
 
-  const rawCost = Number(evalVal(compiled.patchedAst));
-
-  // Ensure every detected rule is reported in `requestRules`, matched or not (`ROADMAP.md:305`).
-  const requestRules: RequestRuleTrace[] = compiled.rules.map((rule) => {
-    let matched = matchedByRuleIdx.get(rule.index);
-    if (matched === undefined) {
-      try {
-        matched = Boolean(evalVal(rule.condAst));
-      } catch {
-        matched = false;
-      }
-    }
-    return {
-      condition: rule.condition,
-      factor: rule.factor,
-      matched,
-    };
-  });
-
+  const rawCost = Number(evalVal(compiled.rawAst));
   return {
     rawCost,
     matchedTier,
     billingUnit,
     fixedPrice,
     imageCount: usedImageCount ? (tokens.image_count ?? 1) : undefined,
-    requestRules,
   };
 }

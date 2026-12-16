@@ -38,12 +38,14 @@ import {
 } from '../../../framework/security/passwords.js';
 import {createMessage} from '../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
-import {LogOther, LogType} from '../../relay_service/domain/log.js';
-import {insertLogRow} from '../../relay_service/repository/log_repository.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
-import {parseUserSetting, users, type UserSettingJson} from '../domain/user.js';
 import {
-  MAX_WALLET_QUOTA,
+  accounts,
+  parseUserSetting,
+  users,
+  type UserSettingJson,
+} from '../domain/user.js';
+import {
   checkUserExistsOrDeleted,
   ensureEmailAvailableInTx,
   findUniqueUserByEmail,
@@ -52,6 +54,7 @@ import {
   findUserByIdUnscoped,
   hardDeleteUserAndAuthArtifactsInTx,
   insertUser,
+  replaceBuiltinRole,
   listUsersPage,
   normalizeEmail,
   searchUsersPage,
@@ -102,7 +105,6 @@ function validateHttpUrl(raw: string, requireHttpScheme: boolean): boolean {
  */
 export class UserService {
   private readonly db: DatabaseClient;
-  private readonly logDb: DatabaseClient;
   private readonly optionCenter: OptionCenter;
   private readonly authCache: AuthCacheManager;
   private readonly authSession: AuthSessionService;
@@ -129,7 +131,6 @@ export class UserService {
 
   constructor(deps: {
     db: DatabaseClient;
-    logDb?: DatabaseClient;
     optionCenter: OptionCenter;
     authCache: AuthCacheManager;
     authSession: AuthSessionService;
@@ -142,7 +143,6 @@ export class UserService {
     onInvalidateUserTokens?: (userId: number) => Promise<void>;
   }) {
     this.db = deps.db;
-    this.logDb = deps.logDb ?? deps.db;
     this.optionCenter = deps.optionCenter;
     this.authCache = deps.authCache;
     this.authSession = deps.authSession;
@@ -238,9 +238,9 @@ export class UserService {
         lookup.user.id,
       );
       await tx
-        .update(users)
+        .update(accounts)
         .set({password: passwordHash})
-        .where(eq(users.id, lookup.user.id));
+        .where(eq(accounts.userId, lookup.user.id));
     });
 
     await this.authCache.publishUserAuthCache(lookup.user.id, false);
@@ -609,15 +609,19 @@ export class UserService {
           );
 
         await tx
-          .update(users)
-          .set({
-            password: newPasswordHash,
-            ...(nextUsername ? {username: nextUsername} : {}),
-            ...(nextDisplayName !== undefined
-              ? {displayName: nextDisplayName}
-              : {}),
-          })
-          .where(eq(users.id, actor.userId));
+          .update(accounts)
+          .set({password: newPasswordHash})
+          .where(eq(accounts.userId, actor.userId));
+        if (nextUsername || nextDisplayName !== undefined)
+          await tx
+            .update(users)
+            .set({
+              ...(nextUsername ? {username: nextUsername} : {}),
+              ...(nextDisplayName !== undefined
+                ? {displayName: nextDisplayName}
+                : {}),
+            })
+            .where(eq(users.id, actor.userId));
 
         userEmail = current.email;
         const parsedSetting = parseUserSetting(current.setting);
@@ -735,12 +739,6 @@ export class UserService {
     ) {
       throw new ResponseError({message: createMessage('Invalid warning type')});
     }
-    if (dto.quota_warning_threshold < 0) {
-      throw new ResponseError({
-        message: createMessage('Reminder threshold cannot be negative'),
-      });
-    }
-
     if (notifyType === 'webhook') {
       const url = dto.webhook_url?.trim() ?? '';
       if (!url) {
@@ -816,10 +814,6 @@ export class UserService {
     const next: UserSettingJson = {
       ...prev,
       notify_type: notifyType,
-      quota_warning_threshold: dto.quota_warning_threshold,
-      accept_unset_model_ratio_model: Boolean(
-        dto.accept_unset_model_ratio_model,
-      ),
       record_ip_log: Boolean(dto.record_ip_log),
       notification_email:
         notifyType === 'email' ? (dto.notification_email?.trim() ?? '') : '',
@@ -834,9 +828,6 @@ export class UserService {
       gotify_priority: notifyType === 'gotify' ? gotifyPriority : 5,
     };
 
-    if (dto.quota_warning_enabled !== undefined) {
-      next.quota_warning_enabled = dto.quota_warning_enabled;
-    }
     if (actor.role >= USER_ROLE.ADMIN) {
       if (dto.upstream_model_update_notify_enabled !== undefined) {
         next.upstream_model_update_notify_enabled =
@@ -1126,9 +1117,13 @@ export class UserService {
           displayName:
             dto.display_name !== undefined ? displayName : origin.displayName,
           remark: dto.remark !== undefined ? remark : origin.remark,
-          ...(newPasswordHash ? {password: newPasswordHash} : {}),
         })
         .where(eq(users.id, targetId));
+      if (newPasswordHash)
+        await tx
+          .update(accounts)
+          .set({password: newPasswordHash})
+          .where(eq(accounts.userId, targetId));
     });
 
     await this.authCache.publishUserAuthCache(targetId, false);
@@ -1137,23 +1132,11 @@ export class UserService {
     }
   }
 
-  /** `POST /api/user/manage` — enable, disable, promote, demote, soft-delete, or adjust quota. */
+  /** `POST /api/user/manage` — enable, disable, promote, demote, or soft-delete. */
   async adminManageUser(
     myRole: number,
     dto: AdminManageUserRequestDto,
-    operator?: {userId: number; username: string; ip?: string},
   ): Promise<{role: number; status: number} | null> {
-    if (dto.action === 'add_quota') {
-      await this.adminAdjustUserQuota({
-        myRole,
-        targetId: dto.id,
-        modeRaw: dto.mode,
-        valueRaw: dto.value,
-        operator,
-      });
-      return null;
-    }
-
     const target = await findUserByIdUnscoped(this.db, dto.id);
     if (!target) {
       throw new ResponseError({message: createMessage('User does not exist')});
@@ -1237,10 +1220,13 @@ export class UserService {
 
     await this.db.transaction(async (tx) => {
       await this.authCache.incrementUserAuthVersionWithFenceInTx(tx, target.id);
-      await tx
-        .update(users)
-        .set({role: nextRole, status: nextStatus})
-        .where(eq(users.id, target.id));
+      if (nextRole !== target.role)
+        await replaceBuiltinRole(tx, target.id, nextRole);
+      if (nextStatus !== target.status)
+        await tx
+          .update(accounts)
+          .set({status: nextStatus})
+          .where(eq(accounts.userId, target.id));
     });
 
     await this.authCache.publishUserAuthCache(target.id, false);
@@ -1250,164 +1236,6 @@ export class UserService {
     }
 
     return {role: nextRole, status: nextStatus};
-  }
-
-  /**
-   * Manual admin quota adjustment (`add` / `subtract` / `override`, `ROADMAP.md:321`):
-   * - `override` is bounded to `[-MAX_WALLET_QUOTA, +MAX_WALLET_QUOTA]`.
-   * - Root may adjust peers and itself (`canManageTargetRole`).
-   * - Syncs ONLY the committed delta to `authCache`.
-   * - Writes BOTH a quota adjustment log entry (`LogType.QuotaAdjustment`) and an audit/manage log entry (`LogType.Manage`).
-   */
-  async adminAdjustUserQuota(params: {
-    myRole: number;
-    targetId: number;
-    modeRaw: 'add' | 'subtract' | 'override' | undefined;
-    valueRaw: number | undefined;
-    remark?: string;
-    operator?: {userId: number; username: string; ip?: string};
-  }): Promise<{
-    previous_quota: number;
-    quota: number;
-    delta: number;
-  }> {
-    const mode = params.modeRaw ?? 'add';
-    if (params.valueRaw === undefined || !Number.isFinite(params.valueRaw)) {
-      throw new ResponseError({message: createMessage('Invalid parameters')});
-    }
-    const amount = Math.trunc(params.valueRaw);
-    if ((mode === 'add' || mode === 'subtract') && amount <= 0) {
-      throw new ResponseError({
-        message: createMessage('Quota change amount cannot be zero'),
-      });
-    }
-    if (Math.abs(amount) > MAX_WALLET_QUOTA) {
-      throw new ResponseError({message: createMessage('Invalid parameters')});
-    }
-
-    let previousQuota = 0;
-    let finalQuota = 0;
-    let delta = 0;
-    let targetUsername = '';
-
-    await this.db.transaction(async (tx) => {
-      const target = await findUserByIdForUpdate(tx, params.targetId);
-      if (!target) {
-        throw new ResponseError({
-          message: createMessage('User does not exist'),
-        });
-      }
-      if (!canManageTargetRole(params.myRole, target.role)) {
-        throw new ResponseError({
-          message: createMessage(
-            'No permission to update users of same or higher permission level',
-          ),
-        });
-      }
-
-      let nextQuota: number;
-      if (mode === 'add') {
-        nextQuota = target.quota + amount;
-      } else if (mode === 'subtract') {
-        nextQuota = target.quota - amount;
-      } else {
-        nextQuota = amount;
-      }
-
-      if (
-        !Number.isSafeInteger(nextQuota) ||
-        nextQuota < -MAX_WALLET_QUOTA ||
-        nextQuota > MAX_WALLET_QUOTA
-      ) {
-        throw new ResponseError({message: createMessage('Invalid parameters')});
-      }
-
-      previousQuota = target.quota;
-      finalQuota = nextQuota;
-      delta = nextQuota - target.quota;
-      targetUsername = target.username;
-
-      await tx
-        .update(users)
-        .set({quota: nextQuota})
-        .where(eq(users.id, params.targetId));
-    });
-
-    await this.authCache.applyUserQuotaDelta(params.targetId, delta);
-
-    const nowSec = this.nowSeconds();
-    const operatorName = params.operator?.username || 'admin';
-    const operatorId = params.operator?.userId ?? 0;
-    const remark = (params.remark ?? '').trim();
-
-    // 1. Quota adjustment log entry (`LogType.QuotaAdjustment`)
-    const adjustmentOther = new LogOther();
-    adjustmentOther.setPublic('adjustment_mode', mode);
-    adjustmentOther.setPublic('previous_quota', previousQuota);
-    adjustmentOther.setPublic('new_quota', finalQuota);
-    if (remark) {
-      adjustmentOther.setPublic('remark', remark);
-    }
-    adjustmentOther.setAudit('operator_id', operatorId);
-    adjustmentOther.setAudit('operator_username', operatorName);
-    const adjustmentContent = adjustmentOther.setContent([
-      {
-        key: 'Administrator {{operator}} adjusted wallet quota ({{mode}})',
-        params: {operator: operatorName, mode},
-      },
-    ]);
-    await insertLogRow(this.logDb, {
-      userId: params.targetId,
-      createdAt: nowSec,
-      type: LogType.QuotaAdjustment,
-      content: adjustmentContent,
-      username: targetUsername,
-      quota: delta,
-      ip: params.operator?.ip ?? '',
-      other: adjustmentOther.jsonString(),
-    });
-
-    // 2. Audit/manage log entry (`LogType.Manage`)
-    const auditOther = new LogOther();
-    auditOther.setAudit('event', 'manual_quota_adjustment');
-    auditOther.setAudit('operator_id', operatorId);
-    auditOther.setAudit('operator_username', operatorName);
-    auditOther.setAudit('target_user_id', params.targetId);
-    auditOther.setAudit('target_username', targetUsername);
-    auditOther.setAudit('mode', mode);
-    auditOther.setAudit('previous_quota', previousQuota);
-    auditOther.setAudit('new_quota', finalQuota);
-    auditOther.setAudit('delta', delta);
-    if (remark) {
-      auditOther.setAudit('remark', remark);
-    }
-    const auditContent = auditOther.setContent([
-      {
-        key: 'Audit: {{operator}} adjusted quota of {{target}} from {{before}} to {{after}}',
-        params: {
-          operator: operatorName,
-          target: targetUsername,
-          before: previousQuota,
-          after: finalQuota,
-        },
-      },
-    ]);
-    await insertLogRow(this.logDb, {
-      userId: params.targetId,
-      createdAt: nowSec,
-      type: LogType.Manage,
-      content: auditContent,
-      username: targetUsername,
-      quota: delta,
-      ip: params.operator?.ip ?? '',
-      other: auditOther.jsonString(),
-    });
-
-    return {
-      previous_quota: previousQuota,
-      quota: finalQuota,
-      delta,
-    };
   }
 
   /**

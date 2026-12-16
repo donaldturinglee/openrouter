@@ -351,7 +351,7 @@ export function SignInPage() {
                     aria-busy={isPending}
                     disabled={pendingExternalId !== null}
                     onClick={() => void handleExternalOption(option)}
-                    className="inline-flex min-h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border-0 bg-[var(--gc-signin-fill-secondary)] px-4 py-[9px] text-[15px] leading-[22px] font-[435] text-balance text-[var(--gc-signin-text-primary)] transition-[background-color,box-shadow,opacity] duration-75 outline-none select-none focus-visible:shadow-[var(--gc-signin-focus-shadow)] hover:enabled:bg-[var(--gc-signin-fill-secondary-hover)] active:enabled:bg-[var(--gc-signin-fill-secondary-pressed)] disabled:cursor-default aria-[busy=true]:opacity-75 [&:disabled:not([aria-busy=true])]:opacity-50"
+                    className="gc-auth-btn-secondary"
                   >
                     {renderProviderIcon(option)}
                     <span>
@@ -450,7 +450,7 @@ export function SignInPage() {
                 type="submit"
                 data-testid="signin-continue"
                 aria-describedby={legalLineId}
-                className="inline-flex min-h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border-0 bg-[var(--gc-signin-fill-primary)] px-4 py-[9px] text-[15px] leading-[22px] font-[435] text-balance text-[var(--gc-signin-on-primary)] transition-[background-color,box-shadow] duration-75 outline-none select-none hover:bg-[var(--gc-signin-fill-primary-hover)] focus-visible:shadow-[var(--gc-signin-focus-shadow)] active:bg-[var(--gc-signin-fill-primary-pressed)]"
+                className="gc-auth-btn-primary"
               >
                 {t('Continue with email')}
               </button>
@@ -558,7 +558,7 @@ export function SignInPage() {
               data-testid="signin-submit"
               disabled={isSubmitting || uncheckedTurnstile}
               aria-busy={isSubmitting}
-              className="inline-flex min-h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border-0 bg-[var(--gc-signin-fill-primary)] px-4 py-[9px] text-[15px] leading-[22px] font-[435] text-balance text-[var(--gc-signin-on-primary)] transition-[background-color,box-shadow,opacity] duration-75 outline-none select-none focus-visible:shadow-[var(--gc-signin-focus-shadow)] hover:enabled:bg-[var(--gc-signin-fill-primary-hover)] active:enabled:bg-[var(--gc-signin-fill-primary-pressed)] disabled:cursor-default aria-[busy=true]:opacity-75 [&:disabled:not([aria-busy=true])]:bg-[var(--gc-signin-fill-disabled)] [&:disabled:not([aria-busy=true])]:text-[var(--gc-signin-text-disabled)]"
+              className="gc-auth-btn-primary"
             >
               {isSubmitting ? t('Signing in...') : t('Sign in')}
             </button>

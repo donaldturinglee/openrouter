@@ -13,7 +13,7 @@ import {
   toast,
 } from '@gamecrafters/base-ui/react';
 import {useMemo, useState, type FormEvent} from 'react';
-import useSWR from 'swr';
+import useSWR, {useSWRConfig} from 'swr';
 
 import {AdvancedPricingWorkbench} from '@/features/system-settings/AdvancedPricingWorkbench';
 import {SecurityAuthSettingsCard} from '@/features/system-settings/SecurityAuthSettingsCard';
@@ -39,7 +39,6 @@ interface ModelPricingEntryDto {
   version: string;
   configured: Record<string, unknown>;
   effective?: Record<string, unknown>;
-  cache_write_mode?: string;
 }
 
 interface ModelPricingSnapshotDto {
@@ -50,14 +49,6 @@ interface ModelPricingSnapshotDto {
 
 interface ModelPricingPreviewDto {
   effective?: Record<string, unknown>;
-  cache_write_mode?: string;
-  billing_details?: Record<string, unknown>;
-}
-
-interface ModelPricingConvertDto {
-  expression?: string;
-  unsupported_reason?: string;
-  differences?: string[];
 }
 
 async function fetchVisibleOptions(): Promise<Record<string, string>> {
@@ -110,8 +101,8 @@ function parseToolPricesMap(raw: string | undefined): Record<string, number> {
 
 /**
  * Root-accessible System Settings workbench (`/system-settings`) managing
- * base quota & pre-consume rules, optimistic-locked model pricing (`ExpectedVersion`),
- * legacy ratio reset, and custom/built-in tool call price overrides.
+ * usage units, optimistic-locked model pricing (`ExpectedVersion`),
+ * and custom/built-in tool call price overrides.
  */
 export function SystemSettingsPage() {
   const {
@@ -156,50 +147,37 @@ function resolveInitialDisplayType(
   return 'USD';
 }
 
-function readConfiguredFields(entry: ModelPricingEntryDto | undefined): {
-  billingMode: 'ratio' | 'tiered_expr';
-  modelRatio: string;
-  modelPrice: string;
-  completionRatio: string;
-  cacheRatio: string;
-  createCacheRatio: string;
-  billingExpr: string;
-} {
-  if (!entry) {
-    return {
-      billingMode: 'ratio',
-      modelRatio: '',
-      modelPrice: '',
-      completionRatio: '',
-      cacheRatio: '',
-      createCacheRatio: '',
-      billingExpr: '',
-    };
+type BillingMode = 'unit_price' | 'fixed_price' | 'tiered_expr';
+const tokenPrices = [
+  'InputPrice',
+  'OutputPrice',
+  'CachedInputPrice',
+  'CacheWritePrice',
+  'CacheWrite1hPrice',
+  'CacheWrite12hPrice',
+  'ImageInputPrice',
+  'AudioInputPrice',
+  'AudioOutputPrice',
+] as const;
+type PriceKey = (typeof tokenPrices)[number] | 'ModelPrice';
+
+function readConfiguredFields(entry?: ModelPricingEntryDto) {
+  const cfg = entry?.effective ?? entry?.configured ?? {};
+  const billingMode: BillingMode =
+    cfg['billing_setting.billing_mode'] === 'tiered_expr'
+      ? 'tiered_expr'
+      : typeof cfg.ModelPrice === 'number'
+        ? 'fixed_price'
+        : 'unit_price';
+  const prices: Partial<Record<PriceKey, string>> = {};
+  for (const key of [...tokenPrices, 'ModelPrice'] as const) {
+    if (typeof cfg[key] === 'number') prices[key] = String(cfg[key]);
   }
-  const cfg = entry.configured;
+  const expr = cfg['billing_setting.billing_expr'];
   return {
-    billingMode:
-      cfg['billing_setting.billing_mode'] === 'tiered_expr'
-        ? 'tiered_expr'
-        : 'ratio',
-    modelRatio:
-      typeof cfg.ModelRatio === 'number' ? String(cfg.ModelRatio) : '',
-    modelPrice:
-      typeof cfg.ModelPrice === 'number' ? String(cfg.ModelPrice) : '',
-    completionRatio:
-      typeof cfg.CompletionRatio === 'number'
-        ? String(cfg.CompletionRatio)
-        : '',
-    cacheRatio:
-      typeof cfg.CacheRatio === 'number' ? String(cfg.CacheRatio) : '',
-    createCacheRatio:
-      typeof cfg.CreateCacheRatio === 'number'
-        ? String(cfg.CreateCacheRatio)
-        : '',
-    billingExpr:
-      typeof cfg['billing_setting.billing_expr'] === 'string'
-        ? cfg['billing_setting.billing_expr']
-        : '',
+    billingMode,
+    prices,
+    billingExpr: typeof expr === 'string' ? expr : '',
   };
 }
 
@@ -230,6 +208,7 @@ function SystemSettingsWorkbench(props: {
   mutateSnapshot: () => Promise<ModelPricingSnapshotDto | undefined>;
 }) {
   const {optionMap, pricingSnapshot, mutateOptions, mutateSnapshot} = props;
+  const {mutate} = useSWRConfig();
   const {t} = useTranslation();
   const applyStatusPayload = useSystemConfigStore(
     (state) => state.applyStatusPayload,
@@ -243,7 +222,7 @@ function SystemSettingsWorkbench(props: {
     return map;
   }, [pricingSnapshot.entries]);
 
-  // 1. Base quota & violation settings state
+  // 1. Usage display settings
   const [quotaPerUnit, setQuotaPerUnit] = useState(
     () => optionMap.QuotaPerUnit ?? '500000',
   );
@@ -255,26 +234,6 @@ function SystemSettingsWorkbench(props: {
   const [usdExchangeRate, setUsdExchangeRate] = useState(
     () => optionMap.USDExchangeRate ?? '7.3',
   );
-  const [exposeRatioEnabled, setExposeRatioEnabled] = useState(
-    () => optionMap.ExposeRatioEnabled === 'true',
-  );
-  const [enableFreeModelPreConsume, setEnableFreeModelPreConsume] = useState(
-    () =>
-      (optionMap['quota_setting.enable_free_model_pre_consume'] ?? 'true') ===
-      'true',
-  );
-  const [trustQuotaUsd, setTrustQuotaUsd] = useState(
-    () => optionMap['quota_setting.trust_quota_usd'] ?? '10',
-  );
-  const [preConsumeMultiplier, setPreConsumeMultiplier] = useState(
-    () => optionMap['quota_setting.pre_consume_multiplier'] ?? '1',
-  );
-  const [violationEnabled, setViolationEnabled] = useState(
-    () => (optionMap['grok.violation_deduction_enabled'] ?? 'true') === 'true',
-  );
-  const [violationAmount, setViolationAmount] = useState(
-    () => optionMap['grok.violation_deduction_amount'] ?? '0.05',
-  );
   const [savingBase, setSavingBase] = useState(false);
 
   // 2. Model pricing editor state
@@ -283,31 +242,30 @@ function SystemSettingsWorkbench(props: {
     entryByModelName.get(initialModel),
   );
   const [selectedModelName, setSelectedModelName] = useState(initialModel);
-  const [billingMode, setBillingMode] = useState<'ratio' | 'tiered_expr'>(
+  const [billingMode, setBillingMode] = useState<BillingMode>(
     initialFields.billingMode,
   );
-  const [modelRatioInput, setModelRatioInput] = useState(
-    initialFields.modelRatio,
-  );
-  const [modelPriceInput, setModelPriceInput] = useState(
-    initialFields.modelPrice,
-  );
-  const [completionRatioInput, setCompletionRatioInput] = useState(
-    initialFields.completionRatio,
-  );
-  const [cacheRatioInput, setCacheRatioInput] = useState(
-    initialFields.cacheRatio,
-  );
-  const [createCacheRatioInput, setCreateCacheRatioInput] = useState(
-    initialFields.createCacheRatio,
-  );
+  const [prices, setPrices] = useState(initialFields.prices);
+  const labels: Record<PriceKey, string> = {
+    InputPrice: t('Input'),
+    OutputPrice: t('Output'),
+    CachedInputPrice: t('Cached input'),
+    CacheWritePrice: t('Cache write'),
+    CacheWrite1hPrice: t('1h cache write'),
+    CacheWrite12hPrice: t('12h cache write'),
+    ImageInputPrice: t('Image input'),
+    AudioInputPrice: t('Audio input'),
+    AudioOutputPrice: t('Audio output'),
+    ModelPrice: t('Price per request (USD)'),
+  };
+  const priceFields: readonly PriceKey[] =
+    billingMode === 'fixed_price' ? ['ModelPrice'] : tokenPrices;
   const [billingExprInput, setBillingExprInput] = useState(
     initialFields.billingExpr,
   );
   const [previewSummary, setPreviewSummary] = useState<string>('');
   const [conflictMessage, setConflictMessage] = useState<string>('');
   const [savingModelPricing, setSavingModelPricing] = useState(false);
-  const [resettingRatios, setResettingRatios] = useState(false);
 
   const expectedVersion =
     entryByModelName.get(selectedModelName.trim())?.version ??
@@ -320,11 +278,7 @@ function SystemSettingsWorkbench(props: {
     const found = snap.entries.find((e) => e.model_name === modelName.trim());
     const next = readConfiguredFields(found);
     setBillingMode(next.billingMode);
-    setModelRatioInput(next.modelRatio);
-    setModelPriceInput(next.modelPrice);
-    setCompletionRatioInput(next.completionRatio);
-    setCacheRatioInput(next.cacheRatio);
-    setCreateCacheRatioInput(next.createCacheRatio);
+    setPrices(next.prices);
     setBillingExprInput(next.billingExpr);
   };
 
@@ -343,7 +297,7 @@ function SystemSettingsWorkbench(props: {
   const [newToolPrice, setNewToolPrice] = useState('');
   const [savingTools, setSavingTools] = useState(false);
 
-  // 4. Phase 5 Model & Protocol Settings (`global`, `claude`, `gemini`, `grok`)
+  // 4. Phase 5 Model & Protocol Settings (`global`, `claude`, `gemini`)
   const initialUpgradePolicy = useMemo(() => {
     try {
       const parsed = JSON.parse(
@@ -547,14 +501,6 @@ function SystemSettingsWorkbench(props: {
             key: 'gemini.remove_function_response_id_enabled',
             value: String(geminiRemoveRespId),
           },
-          {
-            key: 'grok.violation_deduction_enabled',
-            value: String(violationEnabled),
-          },
-          {
-            key: 'grok.violation_deduction_amount',
-            value: violationAmount.trim(),
-          },
         ],
       });
       requireServerSuccess(res.data);
@@ -568,26 +514,22 @@ function SystemSettingsWorkbench(props: {
   };
 
   const buildCurrentModelPricingDraft = (): Record<string, unknown> => {
-    const draft: Record<string, unknown> = {
-      'billing_setting.billing_mode': billingMode,
-    };
-    if (modelRatioInput.trim() !== '') {
-      draft.ModelRatio = Number(modelRatioInput);
-    }
-    if (modelPriceInput.trim() !== '') {
-      draft.ModelPrice = Number(modelPriceInput);
-    }
-    if (completionRatioInput.trim() !== '') {
-      draft.CompletionRatio = Number(completionRatioInput);
-    }
-    if (cacheRatioInput.trim() !== '') {
-      draft.CacheRatio = Number(cacheRatioInput);
-    }
-    if (createCacheRatioInput.trim() !== '') {
-      draft.CreateCacheRatio = Number(createCacheRatioInput);
-    }
-    if (billingExprInput.trim() !== '') {
+    const draft: Record<string, unknown> = {};
+    const configured = entryByModelName.get(
+      selectedModelName.trim(),
+    )?.configured;
+    const taskExpr = configured?.['billing_setting.task_billing_expr'];
+    if (taskExpr) draft['billing_setting.task_billing_expr'] = taskExpr;
+    if (billingMode === 'tiered_expr') {
+      draft['billing_setting.billing_mode'] = billingMode;
       draft['billing_setting.billing_expr'] = billingExprInput.trim();
+    } else {
+      if (billingMode === 'unit_price')
+        draft['billing_setting.billing_mode'] = billingMode;
+      for (const key of priceFields) {
+        const value = prices[key]?.trim();
+        if (value) draft[key] = Number(value);
+      }
     }
     return draft;
   };
@@ -601,21 +543,6 @@ function SystemSettingsWorkbench(props: {
           {key: 'QuotaPerUnit', value: quotaPerUnit},
           {key: 'general_setting.quota_display_type', value: quotaDisplayType},
           {key: 'USDExchangeRate', value: usdExchangeRate},
-          {key: 'ExposeRatioEnabled', value: exposeRatioEnabled},
-          {
-            key: 'quota_setting.enable_free_model_pre_consume',
-            value: enableFreeModelPreConsume,
-          },
-          {key: 'quota_setting.trust_quota_usd', value: trustQuotaUsd},
-          {
-            key: 'quota_setting.pre_consume_multiplier',
-            value: preConsumeMultiplier,
-          },
-          {
-            key: 'grok.violation_deduction_enabled',
-            value: violationEnabled,
-          },
-          {key: 'grok.violation_deduction_amount', value: violationAmount},
         ],
       });
       requireServerSuccess(res.data);
@@ -650,34 +577,6 @@ function SystemSettingsWorkbench(props: {
     }
   };
 
-  const handleConvertPricing = async (): Promise<void> => {
-    try {
-      const res = await api.post<ApiEnvelope<ModelPricingConvertDto>>(
-        '/api/option/model_pricing/convert',
-        {
-          model_name: selectedModelName.trim(),
-          pricing: buildCurrentModelPricingDraft(),
-        },
-        {skipErrorHandler: true},
-      );
-      const converted = requireServerSuccess(res.data).data;
-      if (converted?.unsupported_reason) {
-        toast.error(converted.unsupported_reason);
-        return;
-      }
-      if (converted?.expression) {
-        setBillingMode('tiered_expr');
-        setBillingExprInput(converted.expression);
-        if (converted.differences && converted.differences.length > 0) {
-          setPreviewSummary(converted.differences.join(' '));
-        }
-        toast.success(t('Converted to billing expression'));
-      }
-    } catch (err) {
-      handleServerError(err);
-    }
-  };
-
   const handleSaveModelPricing = async (e: FormEvent): Promise<void> => {
     e.preventDefault();
     const trimmedModel = selectedModelName.trim();
@@ -702,7 +601,17 @@ function SystemSettingsWorkbench(props: {
         {skipErrorHandler: true},
       );
       requireServerSuccess(res.data);
-      await mutateSnapshot();
+      // Clear every cached model page so back navigation cannot reuse a pre-save response.
+      await Promise.all([
+        mutateSnapshot(),
+        mutate(
+          (key) =>
+            key === '/api/pricing' ||
+            (Array.isArray(key) && key[0] === 'admin-models-meta'),
+          undefined,
+        ),
+      ]);
+      setPreviewSummary('');
       toast.success(t('Model pricing saved'));
     } catch (err) {
       if (getServerErrorStatus(err) === 409) {
@@ -723,22 +632,6 @@ function SystemSettingsWorkbench(props: {
     const refreshed = await mutateSnapshot();
     if (refreshed) {
       syncModelFieldsFromSnapshot(selectedModelName, refreshed);
-    }
-  };
-
-  const handleResetModelRatios = async (): Promise<void> => {
-    setResettingRatios(true);
-    try {
-      const res = await api.post<ApiEnvelope<null>>(
-        '/api/option/rest_model_ratio',
-      );
-      requireServerSuccess(res.data);
-      await Promise.all([mutateOptions(), mutateSnapshot()]);
-      toast.success(t('Model ratios reset'));
-    } catch (err) {
-      handleServerError(err);
-    } finally {
-      setResettingRatios(false);
     }
   };
 
@@ -797,22 +690,20 @@ function SystemSettingsWorkbench(props: {
           {t('System Settings')}
         </Heading>
         <Text className="text-ink-muted">
-          {t(
-            'Configure quota units, pre-consumption limits, model prices, and tool surcharges.',
-          )}
+          {t('Configure usage units, model prices, and tool costs.')}
         </Text>
       </div>
 
       <SystemSettingsCategoryDirectory />
 
-      {/* 1. Base Quota, Pre-Consume & Violation Fee */}
+      {/* 1. Usage display */}
       <Card className="p-5">
         <form
           onSubmit={(e) => void handleSaveBaseSettings(e)}
           className="space-y-4"
         >
           <Heading as="h2" size="medium">
-            {t('Quota, Display & Pre-Consumption Safety')}
+            {t('Usage and currency display')}
           </Heading>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -853,68 +744,6 @@ function SystemSettingsWorkbench(props: {
                 onChange={(e) => setUsdExchangeRate(e.target.value)}
               />
             </FormControl>
-
-            <FormControl>
-              <FormControl.Label>
-                {t('Trust Quota Threshold (USD)')}
-              </FormControl.Label>
-              <TextInput
-                aria-label="TrustQuotaUSD"
-                value={trustQuotaUsd}
-                onChange={(e) => setTrustQuotaUsd(e.target.value)}
-              />
-            </FormControl>
-
-            <FormControl>
-              <FormControl.Label>
-                {t('Pre-Consume Multiplier')}
-              </FormControl.Label>
-              <TextInput
-                aria-label="PreConsumeMultiplier"
-                value={preConsumeMultiplier}
-                onChange={(e) => setPreConsumeMultiplier(e.target.value)}
-              />
-            </FormControl>
-
-            <FormControl>
-              <FormControl.Label>
-                {t('Grok Violation Fee (USD)')}
-              </FormControl.Label>
-              <TextInput
-                aria-label="ViolationDeductionAmount"
-                value={violationAmount}
-                onChange={(e) => setViolationAmount(e.target.value)}
-              />
-            </FormControl>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div className="flex items-center justify-between rounded border border-line p-3">
-              <Text size="small">{t('Expose Ratio API')}</Text>
-              <ToggleSwitch
-                aria-label="ExposeRatioEnabled"
-                checked={exposeRatioEnabled}
-                onCheckedChange={setExposeRatioEnabled}
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded border border-line p-3">
-              <Text size="small">{t('Pre-Consume Free Models')}</Text>
-              <ToggleSwitch
-                aria-label="EnableFreeModelPreConsume"
-                checked={enableFreeModelPreConsume}
-                onCheckedChange={setEnableFreeModelPreConsume}
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded border border-line p-3">
-              <Text size="small">{t('Grok Violation Fee Enabled')}</Text>
-              <ToggleSwitch
-                aria-label="ViolationDeductionEnabled"
-                checked={violationEnabled}
-                onCheckedChange={setViolationEnabled}
-              />
-            </div>
           </div>
 
           <div className="flex justify-end">
@@ -930,10 +759,11 @@ function SystemSettingsWorkbench(props: {
         </form>
       </Card>
 
-      {/* 2. Optimistic-Locked Model Pricing Editor */}
+      {/* Model pricing editor */}
       <Card className="p-5">
         <form
           onSubmit={(e) => void handleSaveModelPricing(e)}
+          onChange={() => setPreviewSummary('')}
           className="space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -948,16 +778,6 @@ function SystemSettingsWorkbench(props: {
                 </code>
               </Text>
             </div>
-            <Button
-              type="button"
-              variant="danger"
-              size="small"
-              disabled={resettingRatios}
-              onClick={() => void handleResetModelRatios()}
-              data-testid="reset-model-ratios-btn"
-            >
-              {t('Reset Model Ratios')}
-            </Button>
           </div>
 
           {conflictMessage && (
@@ -994,9 +814,9 @@ function SystemSettingsWorkbench(props: {
                     : '__custom__'
                 }
                 onChange={(e) => {
-                  if (e.target.value !== '__custom__') {
-                    handleSelectModelName(e.target.value);
-                  }
+                  handleSelectModelName(
+                    e.target.value === '__custom__' ? '' : e.target.value,
+                  );
                 }}
               >
                 <option value="__custom__">{t('Custom / New Model')}</option>
@@ -1012,6 +832,7 @@ function SystemSettingsWorkbench(props: {
               <FormControl.Label>{t('Model Name')}</FormControl.Label>
               <TextInput
                 aria-label="PricingModelName"
+                block
                 value={selectedModelName}
                 onChange={(e) => handleSelectModelName(e.target.value)}
               />
@@ -1022,67 +843,38 @@ function SystemSettingsWorkbench(props: {
               <NativeSelect
                 aria-label="PricingBillingMode"
                 value={billingMode}
-                onChange={(e) =>
-                  setBillingMode(e.target.value as 'ratio' | 'tiered_expr')
-                }
+                onChange={(e) => setBillingMode(e.target.value as BillingMode)}
               >
-                <option value="ratio">{t('Legacy Ratio / Per-Call')}</option>
+                <option value="unit_price">{t('Per 1M tokens')} (USD)</option>
+                <option value="fixed_price">{t('Per Request')}</option>
                 <option value="tiered_expr">{t('Tiered Expression')}</option>
               </NativeSelect>
             </FormControl>
           </div>
 
-          {billingMode === 'ratio' ? (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-              <FormControl>
-                <FormControl.Label>{t('ModelRatio')}</FormControl.Label>
-                <TextInput
-                  aria-label="PricingModelRatio"
-                  value={modelRatioInput}
-                  onChange={(e) => setModelRatioInput(e.target.value)}
-                  placeholder={t('e.g. {{value}}', {value: '1.25'})}
-                />
-              </FormControl>
-
-              <FormControl>
-                <FormControl.Label>{t('ModelPrice (USD)')}</FormControl.Label>
-                <TextInput
-                  aria-label="PricingModelPrice"
-                  value={modelPriceInput}
-                  onChange={(e) => setModelPriceInput(e.target.value)}
-                  placeholder={t('Optional per-call')}
-                />
-              </FormControl>
-
-              <FormControl>
-                <FormControl.Label>{t('CompletionRatio')}</FormControl.Label>
-                <TextInput
-                  aria-label="PricingCompletionRatio"
-                  value={completionRatioInput}
-                  onChange={(e) => setCompletionRatioInput(e.target.value)}
-                  placeholder={t('e.g. {{value}}', {value: '4'})}
-                />
-              </FormControl>
-
-              <FormControl>
-                <FormControl.Label>{t('CacheRatio')}</FormControl.Label>
-                <TextInput
-                  aria-label="PricingCacheRatio"
-                  value={cacheRatioInput}
-                  onChange={(e) => setCacheRatioInput(e.target.value)}
-                  placeholder={t('e.g. {{value}}', {value: '0.5'})}
-                />
-              </FormControl>
-
-              <FormControl>
-                <FormControl.Label>{t('CreateCacheRatio')}</FormControl.Label>
-                <TextInput
-                  aria-label="PricingCreateCacheRatio"
-                  value={createCacheRatioInput}
-                  onChange={(e) => setCreateCacheRatioInput(e.target.value)}
-                  placeholder={t('e.g. {{value}}', {value: '1.25'})}
-                />
-              </FormControl>
+          {billingMode !== 'tiered_expr' ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {priceFields.map((key) => (
+                <FormControl key={key}>
+                  <FormControl.Label>{labels[key]}</FormControl.Label>
+                  <TextInput
+                    type="number"
+                    min={0}
+                    step="any"
+                    block
+                    required={
+                      key === 'InputPrice' ||
+                      key === 'OutputPrice' ||
+                      key === 'ModelPrice'
+                    }
+                    aria-label={`Pricing${key}`}
+                    value={prices[key] ?? ''}
+                    onChange={(e) =>
+                      setPrices({...prices, [key]: e.target.value})
+                    }
+                  />
+                </FormControl>
+              ))}
             </div>
           ) : (
             <FormControl>
@@ -1099,7 +891,7 @@ function SystemSettingsWorkbench(props: {
 
           {previewSummary && (
             <div
-              className="rounded bg-canvas p-3 font-mono text-xs text-ink"
+              className="rounded bg-canvas p-3 font-mono text-xs break-all text-ink"
               data-testid="model-pricing-preview-box"
             >
               {previewSummary}
@@ -1115,16 +907,6 @@ function SystemSettingsWorkbench(props: {
             >
               {t('Preview')}
             </Button>
-            {billingMode === 'ratio' && (
-              <Button
-                type="button"
-                variant="default"
-                onClick={() => void handleConvertPricing()}
-                data-testid="convert-model-pricing-btn"
-              >
-                {t('Convert to Expression')}
-              </Button>
-            )}
             <Button
               type="submit"
               variant="primary"
@@ -1136,6 +918,12 @@ function SystemSettingsWorkbench(props: {
           </div>
         </form>
       </Card>
+      {billingMode === 'tiered_expr' && (
+        <AdvancedPricingWorkbench
+          key={selectedModelName}
+          currentExpr={billingExprInput}
+        />
+      )}
 
       {/* 3. Tool Call Price Overrides */}
       <Card className="space-y-4 p-5">
@@ -1204,7 +992,7 @@ function SystemSettingsWorkbench(props: {
                   <Button
                     type="button"
                     size="small"
-                    variant="invisible"
+                    variant="danger"
                     onClick={() => void handleDeleteToolPrice(ruleKey)}
                     aria-label={`${t('Remove')} ${ruleKey}`}
                   >
@@ -1216,7 +1004,7 @@ function SystemSettingsWorkbench(props: {
         </div>
       </Card>
 
-      {/* 4. Phase 5 Model & Protocol Settings (`model_setting.global`, `claude`, `gemini`, `grok`) */}
+      {/* 4. Phase 5 Model & Protocol Settings (`model_setting.global`, `claude`, `gemini`) */}
       <Card className="space-y-4 p-5">
         <Heading as="h2" size="medium">
           {t('Model & Protocol Settings')}
@@ -1479,20 +1267,6 @@ function SystemSettingsWorkbench(props: {
           </div>
         </form>
       </Card>
-
-      <AdvancedPricingWorkbench
-        selectedModelName={selectedModelName}
-        currentExpr={billingExprInput}
-        onApplyComposedExpression={(composed) => {
-          setBillingMode('tiered_expr');
-          setBillingExprInput(composed);
-        }}
-        onMutateSnapshot={mutateSnapshot}
-        entryVersionByModel={
-          new Map(pricingSnapshot.entries.map((e) => [e.model_name, e.version]))
-        }
-        emptyVersion={pricingSnapshot.empty_version}
-      />
 
       <SecurityAuthSettingsCard
         optionMap={optionMap}

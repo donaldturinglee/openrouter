@@ -33,7 +33,7 @@ const FAST_ARGON2 = {
   parallelism: 1,
 };
 
-describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss high-concurrency quota_data/perf_metrics, permanent separate-LogDB audit_logs, role-isolated Sankey, and HeaderNavModules', () => {
+describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss high-concurrency quota_data/perf_metrics, permanent separate-LogDB audit_logs, role-isolated Sankey, and model catalog access', () => {
   it('verifies the full Phase 10 observability, analytics, and task scheduler acceptance matrix', async () => {
     const primaryPglite = new PGlite();
     const separateLogPglite = new PGlite();
@@ -307,6 +307,7 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
 
       const perfSummaryRes = await request(created.app)
         .get('/api/perf-metrics/summary?model_name=gpt-4o')
+        .set('Authorization', adminBearer)
         .expect(200);
       expect(perfSummaryRes.body.data.items[0].total_requests).toBe(
         CONCURRENCY,
@@ -314,6 +315,13 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
       expect(
         perfSummaryRes.body.data.sparklines['gpt-4o'].tps.length,
       ).toBeGreaterThan(0);
+
+      const personalMetrics = () =>
+        request(created.app)
+          .get('/api/perf-metrics/summary')
+          .set('Authorization', aliceBearer)
+          .expect(200);
+      expect((await personalMetrics()).body.data).toEqual({items: []});
 
       // Role-Isolated Sankey verification (no `node` layer)!
       created.quotaAnalytics.recordQuotaSample({
@@ -325,6 +333,17 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
         channelId: 1,
         quota: 500,
         tokenUsed: 100,
+      });
+
+      expect((await personalMetrics()).body.data).toEqual({
+        items: [
+          {
+            model_name: 'gpt-4o',
+            avg_ttft_ms: expect.any(Number),
+            avg_tps: expect.any(Number),
+            availability_pct: expect.any(Number),
+          },
+        ],
       });
 
       const userSankey = await request(created.app)
@@ -394,48 +413,39 @@ describe('Phase 10 integration: deduplicated system_tasks scheduler, zero-loss h
       ).toBe(true);
 
       // =====================================================================
-      // 4. `HeaderNavModules` Gating
-      // =====================================================================
+      // 4. Only administrators may read the model catalog and details.
+      for (const path of [
+        '/api/pricing',
+        '/api/perf-metrics',
+        '/api/models',
+        '/api/models/',
+        '/api/models/search',
+        '/api/vendors/',
+      ]) {
+        await request(created.app).get(path).expect(401);
+        await request(created.app)
+          .get(path)
+          .set('Authorization', aliceBearer)
+          .expect(403);
+        for (const bearer of [adminBearer, rootBearer]) {
+          await request(created.app)
+            .get(path)
+            .set('Authorization', bearer)
+            .expect(200);
+        }
+      }
       await request(created.app)
-        .post('/api/option/')
-        .set('Authorization', rootBearer)
-        .send({
-          options: [
-            {
-              key: 'HeaderNavModules',
-              value: JSON.stringify({
-                pricing: {enabled: false},
-                rankings: {enabled: true, requireAuth: true},
-              }),
-            },
-          ],
-        })
-        .expect(200);
-
-      await request(created.app).get('/api/pricing').expect(403);
-      await request(created.app)
-        .get('/api/pricing')
-        .set('Authorization', aliceBearer)
-        .expect(403);
-      await request(created.app)
-        .get('/api/pricing')
-        .set('Authorization', rootBearer)
-        .expect(200);
-
-      await request(created.app).get('/api/perf-metrics').expect(401);
-      await request(created.app)
-        .get('/api/perf-metrics')
+        .get('/api/user/models')
         .set('Authorization', aliceBearer)
         .expect(200);
-
-      await request(created.app).get('/api/rankings').expect(401);
-      const rankRes = await request(created.app)
-        .get('/api/rankings')
-        .set('Authorization', aliceBearer)
-        .expect(200);
-      expect(rankRes.body.data.items.length).toBeGreaterThan(0);
+      await request(created.app).get('/api/perf-metrics/summary').expect(401);
 
       // Retired routes must remain unavailable even to administrators.
+      expect(matchPatRouteRule('GET', '/rankings')).toBeNull();
+      await request(created.app)
+        .get('/api/rankings')
+        .set('Authorization', rootBearer)
+        .expect(404);
       expect(matchPatRouteRule('GET', '/deployments/settings')).toBeNull();
       expect(
         matchPatRouteRule('POST', '/deployments/example/start'),

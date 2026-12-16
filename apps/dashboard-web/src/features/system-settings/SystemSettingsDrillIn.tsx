@@ -34,6 +34,25 @@ import {api} from '@/utilities/http';
 // 3. Drill-In Hub Banner (Embedded in `/system-settings`) & Dedicated `/system-settings/:category/:section` Page
 // ============================================================================
 
+const SETTINGS_DIRECTORY = [
+  ...SETTINGS_CATEGORIES.map(({id, title}) => ({
+    id,
+    title,
+    sections: SYSTEM_SETTINGS_SECTIONS.filter((s) => s.category === id).map(
+      ({section, title}) => ({
+        section,
+        title,
+        to: `/system-settings/${id}/${section}`,
+      }),
+    ),
+  })),
+  {
+    id: 'monitoring',
+    title: 'System Monitoring',
+    sections: [{section: 'logs', title: 'Logs', to: '/usage-logs'}],
+  },
+];
+
 export function SystemSettingsCategoryDirectory() {
   const {t} = useTranslation();
 
@@ -49,51 +68,49 @@ export function SystemSettingsCategoryDirectory() {
             {t('System Settings Directory')}
           </Heading>
           <Text size="small" className="text-ink-muted">
-            {t('Select any section to edit with dirty-field diff submission')}
+            {t('Choose a section to configure the system or view logs.')}
           </Text>
         </div>
         <Badge variant="accent">
           {t('{{categories}} categories · {{sections}} sections', {
-            categories: SETTINGS_CATEGORIES.length,
-            sections: SYSTEM_SETTINGS_SECTIONS.length,
+            categories: SETTINGS_DIRECTORY.length,
+            sections: SETTINGS_DIRECTORY.reduce(
+              (total, category) => total + category.sections.length,
+              0,
+            ),
           })}
         </Badge>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
-        {SETTINGS_CATEGORIES.map((cat) => {
-          const catSections = SYSTEM_SETTINGS_SECTIONS.filter(
-            (s) => s.category === cat.id,
-          );
-          return (
-            <div
-              key={cat.id}
-              data-testid={`settings-category-${cat.id}`}
-              className="rounded border border-line bg-canvas p-3"
-            >
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-semibold text-ink uppercase">
-                  {t(cat.title)}
-                </span>
-                <span className="text-xs text-ink-muted">
-                  {catSections.length}
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {catSections.map((sec) => (
-                  <Link
-                    key={`${sec.category}/${sec.section}`}
-                    to={`/system-settings/${sec.category}/${sec.section}`}
-                    data-testid={`settings-link-${sec.category}-${sec.section}`}
-                    className="rounded border border-line px-2 py-0.5 text-xs text-ink hover:border-accent hover:text-accent"
-                  >
-                    {t(sec.title)}
-                  </Link>
-                ))}
-              </div>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+        {SETTINGS_DIRECTORY.map((cat) => (
+          <div
+            key={cat.id}
+            data-testid={`settings-category-${cat.id}`}
+            className="rounded border border-line bg-canvas p-3"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-ink uppercase">
+                {t(cat.title)}
+              </span>
+              <span className="text-xs text-ink-muted">
+                {cat.sections.length}
+              </span>
             </div>
-          );
-        })}
+            <div className="flex flex-wrap gap-1.5">
+              {cat.sections.map((sec) => (
+                <Link
+                  key={sec.section}
+                  to={sec.to}
+                  data-testid={`settings-link-${cat.id}-${sec.section}`}
+                  className="rounded border border-line px-2 py-0.5 text-xs text-ink hover:border-accent hover:text-accent"
+                >
+                  {t(sec.title)}
+                </Link>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
     </Card>
   );

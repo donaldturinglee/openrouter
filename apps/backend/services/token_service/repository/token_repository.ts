@@ -223,12 +223,9 @@ export async function updateTokenByIdAndUser(
       | 'name'
       | 'status'
       | 'expiredTime'
-      | 'remainQuota'
-      | 'unlimitedQuota'
       | 'modelLimitsEnabled'
       | 'modelLimits'
       | 'allowIps'
-      | 'allowUserQuotaQuery'
       | 'accessedTime'
     >
   >,

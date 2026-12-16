@@ -1,6 +1,5 @@
 import {
   Alert,
-  Button,
   FormControl,
   Text,
   TextInput,
@@ -102,16 +101,16 @@ export function ForgotPasswordPage() {
 
         <TurnstileWidget onTokenChange={setTurnstileToken} />
 
-        <Button
+        <button
           type="submit"
-          variant="primary"
-          block
+          className="gc-auth-btn-primary"
+          aria-busy={isSubmitting}
           disabled={isSubmitting || cooldownSeconds > 0}
         >
           {cooldownSeconds > 0
             ? `${t('Send reset link')} (${cooldownSeconds}s)`
             : t('Send reset link')}
-        </Button>
+        </button>
       </form>
     </AuthShell>
   );

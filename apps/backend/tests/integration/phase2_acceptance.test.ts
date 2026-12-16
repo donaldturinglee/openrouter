@@ -140,7 +140,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
           upstream_model: selected?.upstreamModelName,
           is_model_mapped: selected?.isModelMapped,
           api_key: selected?.apiKey,
-          multi_key_index: selected?.multiKeyIndex,
         });
       },
     );
@@ -229,18 +228,38 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .set('Authorization', `Bearer ${aliceJwt}`)
       .expect(403);
 
-    // 2. Create channels across priorities, weights, multi-key polling, and chained/cyclic model_mapping
-    // Channel 1: priority 10, weight 0 (multi-key polling with 3 keys)
+    // Old clients must not silently create a single channel from an unsupported mode.
+    const adminPost = (path: string) =>
+      request(app)
+        .post(path)
+        .set('Authorization', 'Bearer ' + rootJwt);
+    for (const payload of [
+      {mode: 'multi_to_single', channel: {key: 'single-key'}},
+      {mode: 'batch', channel: {key: 'single-key'}},
+      {mode: 'batch', key: 'one\ntwo'},
+      {channel: [{key: 'one'}, {key: 'two'}]},
+      {channel: {key: 'one\r\ntwo'}},
+      {channel: {key: '["a","b"]'}},
+      {channel: {key: ['a', 'b']}},
+    ]) {
+      await adminPost('/api/channel/').send(payload).expect(400);
+    }
+    await adminPost('/api/channel/fetch_models')
+      .send({key: 'one\ntwo'})
+      .expect(400);
+    await adminPost('/api/channel/multi_key/manage').send({}).expect(404);
+    expect((await pglite.query('SELECT id FROM channels')).rows).toEqual([]);
+
+    // 2. Create channels across priorities, weights, and chained/cyclic model mappings.
+    // Channel 1: priority 10, weight 0
     await request(app)
       .post('/api/channel/')
       .set('Authorization', `Bearer ${rootJwt}`)
       .send({
-        mode: 'multi_to_single',
-        multi_key_mode: 'polling',
         channel: {
           type: 1,
-          name: 'def-p10-multikey',
-          key: 'rk-key0\nrk-key1\nrk-key2',
+          name: 'def-p10-primary',
+          key: 'rk-key0',
           models: 'gpt-4o,chain-alias',
           priority: 10,
           weight: 0,
@@ -251,6 +270,17 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
         },
       })
       .expect(200);
+
+    expect((await pglite.query('SELECT name FROM channels')).rows).toEqual([
+      {name: 'def-p10-primary'},
+    ]);
+    expect(
+      (
+        await pglite.query(
+          'SELECT model FROM abilities WHERE enabled ORDER BY model',
+        )
+      ).rows,
+    ).toEqual([{model: 'chain-alias'}, {model: 'gpt-4o'}]);
 
     // Channel 2 & 3 & 4: priority 5, mixed-zero weights [0, 1, 2]
     for (const [name, weight] of [
@@ -319,6 +349,31 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     expect(userModels.body.success).toBe(true);
     expect(userModels.body.data).toContain('gpt-4o');
 
+    // Suggestions combine same-provider defaults and custom models, without exposing keys.
+    const catalog = async (type?: number) => {
+      const res = await request(app)
+        .get('/api/channel/models')
+        .query(type === undefined ? {} : {type})
+        .set('Authorization', 'Bearer ' + rootJwt)
+        .expect(200);
+      return (res.body.data as Array<{id: string}>).map((item) => item.id);
+    };
+    const openai = await catalog(1);
+    expect(openai).toEqual(
+      expect.arrayContaining(['gpt-6-luna', 'chain-alias']),
+    );
+    expect(openai).not.toContain('glm-4-plus');
+    const zhipu = await catalog(26);
+    expect(zhipu).toContain('glm-4-plus');
+    expect(zhipu).not.toContain('chain-alias');
+    expect(await catalog()).toEqual(
+      expect.arrayContaining(['chain-alias', 'glm-4-plus']),
+    );
+    await request(app)
+      .get('/api/channel/models?type=999')
+      .set('Authorization', 'Bearer ' + rootJwt)
+      .expect(400);
+
     const channelListRes = await request(app)
       .get('/api/channel/?page_size=50')
       .set('Authorization', `Bearer ${rootJwt}`)
@@ -330,8 +385,9 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     }>;
     // Channel list MUST omit `key`!
     expect(channelItems.every((c) => c.key === '')).toBe(true);
+    expect(channelItems.every((c) => !('channel_info' in c))).toBe(true);
     const chByName = new Map(channelItems.map((c) => [c.name, c.id]));
-    const ch1Id = chByName.get('def-p10-multikey')!;
+    const ch1Id = chByName.get('def-p10-primary')!;
     const ch2ZeroId = chByName.get('def-p5-w0')!;
     const ch3W1Id = chByName.get('def-p5-w1')!;
     const ch4W2Id = chByName.get('def-p5-w2')!;
@@ -397,16 +453,13 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     expect(retryParam.getRetry()).toBe(1);
     expect(sel1).not.toHaveProperty('selectedGroup');
 
-    // 5. Create tokens for root & alice; verify masking, reveal, multi-key polling survival across reloads,
+    // 5. Create tokens for root & alice; verify masking, reveal, cache reloads,
     //    chained & cyclic model_mapping, and `sk-<key>-<channelId>` permission isolation!
     await request(app)
       .post('/api/token/')
       .set('Authorization', `Bearer ${rootJwt}`)
       .send({
         name: 'root-token',
-        unlimited_quota: false,
-        remain_quota: 1_000_000,
-        allow_user_quota_query: true,
       })
       .expect(200);
 
@@ -431,17 +484,14 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     const rootSk = rootReveal.body.data.key as string;
     expect(rootSk.startsWith('sk-')).toBe(true);
 
-    // Create Alice's limited token (`allow_user_quota_query = false`, model allowlist = `gpt-4o`)
+    // Create Alice's token (model allowlist = `gpt-4o`)
     await request(app)
       .post('/api/token/')
       .set('Authorization', `Bearer ${aliceJwt}`)
       .send({
         name: 'alice-restricted-token',
-        unlimited_quota: false,
-        remain_quota: 250_000,
         model_limits_enabled: true,
         model_limits: 'gpt-4o,chain-alias,cycle-a',
-        allow_user_quota_query: false,
       })
       .expect(200);
 
@@ -485,7 +535,7 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       'model must be provided once',
     );
 
-    // Multi-key polling rotation + cursor preservation across `initChannelCache()` reloads + chained `model_mapping`!
+    // The channel and its chained mapping survive a cache reload.
     const call1 = await request(app)
       .post('/v1/chat/completions')
       .set('Authorization', `Bearer ${aliceSk}`)
@@ -495,7 +545,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     expect(call1.body.upstream_model).toBe('gpt-4o-2024-11-20');
     expect(call1.body.api_key).toBe('rk-key0');
 
-    // Reload channel cache -> polling cursor (`1`) MUST survive!
     await channelCache.initChannelCache();
 
     const call2 = await request(app)
@@ -503,32 +552,24 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .set('Authorization', `Bearer ${aliceSk}`)
       .send({model: 'chain-alias'})
       .expect(200);
-    expect(call2.body.api_key).toBe('rk-key1');
+    expect(call2.body.api_key).toBe('rk-key0');
 
-    // Failing 2 of 3 keys keeps channel enabled; failing the 3rd key auto-disables the whole channel!
-    await channelCache.updateChannelOrKeyStatus({
-      channelId: ch1Id,
-      usingKey: 'rk-key0',
-      status: CHANNEL_STATUS_AUTO_DISABLED,
-      reason: '401 invalid key',
-    });
-    await channelCache.updateChannelOrKeyStatus({
-      channelId: ch1Id,
-      usingKey: 'rk-key1',
-      status: CHANNEL_STATUS_AUTO_DISABLED,
-      reason: '401 invalid key',
-    });
-    expect((await channelCache.cacheGetChannel(ch1Id))?.row.status).toBe(
-      CHANNEL_STATUS_ENABLED,
+    await adminPost('/api/channel/' + ch1Id)
+      .send({key: 'one\ntwo'})
+      .expect(400);
+    expect((await channelCache.cacheGetChannel(ch1Id))?.row.key).toBe(
+      'rk-key0',
     );
-    await channelCache.updateChannelOrKeyStatus({
+    await channelCache.updateChannelStatus({
       channelId: ch1Id,
-      usingKey: 'rk-key2',
       status: CHANNEL_STATUS_AUTO_DISABLED,
       reason: '401 invalid key',
     });
     expect((await channelCache.cacheGetChannel(ch1Id))?.row.status).toBe(
       CHANNEL_STATUS_AUTO_DISABLED,
+    );
+    expect((await channelCache.cacheGetChannel(ch3W1Id))?.row.status).toBe(
+      CHANNEL_STATUS_ENABLED,
     );
 
     // Cyclic `model_mapping` (`cycle-a -> cycle-b -> cycle-a`) is caught and rejected cleanly!
@@ -550,12 +591,10 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     expect(modelsPrecedenceRes.body.nextPageToken).toBeNull();
 
     // 7. `/dashboard/billing/{subscription,usage}` & `/v1/dashboard/billing/{subscription,usage}` & `/api/usage/token/`
-    const subRes1 = await request(app)
+    await request(app)
       .get('/dashboard/billing/subscription')
       .set('Authorization', `Bearer ${rootSk}`)
-      .expect(200);
-    expect(subRes1.body.object).toBe('billing_subscription');
-    expect(subRes1.body.hard_limit_usd).toBeCloseTo(2.0); // 1_000_000 / 500_000 = $2.00
+      .expect(404);
 
     const usageRes1 = await request(app)
       .get('/v1/dashboard/billing/usage')
@@ -564,15 +603,15 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     expect(usageRes1.body.object).toBe('list');
     expect(usageRes1.body.total_usage).toBe(0);
 
-    // `/api/usage/token/` honors `allow_user_quota_query`:
-    // - rootToken (`true`) includes `user_quota`
-    // - aliceToken (`false`) omits `user_quota`!
     const rootUsageToken = await request(app)
       .get('/api/usage/token/')
       .set('Authorization', `Bearer ${rootSk}`)
       .expect(200);
     expect(rootUsageToken.body.code).toBe(true);
-    expect(rootUsageToken.body.data.user_quota).toBeDefined();
+    expect(rootUsageToken.body.data.user_quota).toBeUndefined();
+    expect(rootUsageToken.body.data).not.toHaveProperty('total_available');
+    expect(rootUsageToken.body.data).not.toHaveProperty('total_granted');
+    expect(rootUsageToken.body.data.total_used).toBe(0);
 
     const aliceUsageToken = await request(app)
       .get('/api/usage/token/')
@@ -588,8 +627,6 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
       .send({
         name: 'alice-expired-token',
         expired_time: Math.floor(clockMs / 1000) - 100,
-        remain_quota: 250_000,
-        unlimited_quota: false,
       })
       .expect(200);
 
@@ -705,6 +742,18 @@ describe('Phase 2 end-to-end backend acceptance criteria', () => {
     ).find((m) => m.model_name === 'gpt-4o');
     expect(gpt4oMeta?.vendor_id).toBe(v2Id);
     expect(gpt4oMeta?.square_state).toBe('visible');
+    expect(gpt4oMeta).toMatchObject({
+      token_pricing: {
+        kind: 'tokens',
+        cache_write_mode: 'none',
+        rates: {input: 2.5, output: 10, cached_input: 1.25},
+      },
+    });
+    const searched = await request(app)
+      .get('/api/models/search?keyword=gpt-4o')
+      .set('Authorization', `Bearer ${rootJwt}`)
+      .expect(200);
+    expect(searched.body.data.items).toContainEqual(gpt4oMeta);
 
     // Prefill group partial unique index `uk_prefill_name WHERE deleted_at IS NULL` allows reusing soft-deleted name!
     const pg1 = await request(app)

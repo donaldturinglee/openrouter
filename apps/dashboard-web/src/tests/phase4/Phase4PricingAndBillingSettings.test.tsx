@@ -9,12 +9,24 @@ import {useSystemConfigStore} from '@/stores/system';
 import {clearAuthentication} from '@/utilities/authSession';
 import {api} from '@/utilities/http';
 
-describe('Phase 4 frontend: /pricing Model Square and /system-settings billing workbench', () => {
+describe('Phase 4 frontend: admin model catalog and /system-settings billing workbench', () => {
   const originalAdapter = api.defaults.adapter;
 
   beforeEach(() => {
     window.localStorage.clear();
     clearAuthentication(false, 'idle');
+    useAuthStore.getState().setSessionBundle({
+      user: {
+        id: 1,
+        username: 'rootadmin',
+        role: 100,
+        status: 1,
+      },
+      accessToken: 'root-jwt-phase4',
+      accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
+      session: {sid: 'sid-root-p4'},
+    });
+
     useSystemConfigStore.getState().applyStatusPayload({
       display_in_currency: true,
       quota_display_type: 'USD',
@@ -26,9 +38,10 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
   afterEach(() => {
     api.defaults.adapter = originalAdapter;
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it('renders /pricing publicly, filters by search/vendor/endpoint, updates prices on currency switch, and copies model names', async () => {
+  it('renders available models for administrators, filters by search/vendor/endpoint, updates prices on currency switch, and copies model names', async () => {
     api.defaults.adapter = async (config: InternalAxiosRequestConfig) => {
       const url = config.url ?? '';
       if (url === '/api/pricing') {
@@ -46,10 +59,10 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                 tags: 'Chat,Vision',
                 vendor_id: -1012,
                 quota_type: 0,
-                model_ratio: 1.25, // $2.50 / 1M input
+                input_price: 2.5,
                 model_price: 0,
                 owner_by: 'OpenAI',
-                completion_ratio: 4, // $10.00 / 1M output
+                output_price: 10,
                 supported_endpoint_types: ['openai', 'openai-response'],
               },
               {
@@ -58,10 +71,8 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                 tags: 'Image',
                 vendor_id: -1012,
                 quota_type: 1,
-                model_ratio: 1,
                 model_price: 0.04, // $0.04 per call
                 owner_by: 'OpenAI',
-                completion_ratio: 1,
                 supported_endpoint_types: ['image-generation'],
               },
               {
@@ -70,10 +81,10 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                 tags: 'Chat,Reasoning',
                 vendor_id: -1002,
                 quota_type: 0,
-                model_ratio: 1.5,
+                input_price: 3,
                 model_price: 0,
                 owner_by: 'Anthropic',
-                completion_ratio: 5,
+                output_price: 15,
                 supported_endpoint_types: ['anthropic', 'openai'],
                 billing_mode: 'tiered_expr',
                 billing_expr: 'tier("base", p * 3 + c * 15)',
@@ -105,7 +116,7 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
     };
 
     const router = createMemoryRouter(buildRoutes(), {
-      initialEntries: ['/pricing'],
+      initialEntries: ['/models?view=available'],
     });
     render(<RouterProvider router={router} />);
 
@@ -166,26 +177,27 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
       screen.getByTestId('pricing-card-claude-sonnet-4-5'),
     ).toBeInTheDocument();
 
-    // Copy model name
-    fireEvent.click(screen.getByLabelText('Copy claude-sonnet-4-5'));
-    await waitFor(() => {
-      expect(screen.getByText('Copied')).toBeInTheDocument();
-    });
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Clipboard unavailable'))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', {clipboard: {writeText}});
+    const copy = screen.getByLabelText('Copy claude-sonnet-4-5');
+    fireEvent.click(copy);
+    expect(
+      await screen.findByDisplayValue('claude-sonnet-4-5'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Copied')).not.toBeInTheDocument();
+
+    fireEvent.click(copy);
+    expect(await screen.findByText('Copied')).toBeInTheDocument();
+    expect(writeText).toHaveBeenLastCalledWith('claude-sonnet-4-5');
+    expect(
+      screen.queryByDisplayValue('claude-sonnet-4-5'),
+    ).not.toBeInTheDocument();
   });
 
-  it('manages base billing settings, ExpectedVersion model pricing with 409 conflict recovery, tool surcharges, and ratio reset in /system-settings', async () => {
-    useAuthStore.getState().setSessionBundle({
-      user: {
-        id: 1,
-        username: 'rootadmin',
-        role: 100,
-        status: 1,
-      },
-      accessToken: 'root-jwt-phase4',
-      accessExpiresAt: Math.floor(Date.now() / 1000) + 3600,
-      session: {sid: 'sid-root-p4'},
-    });
-
+  it('edits token prices, recovers from a version conflict and saves tool prices', async () => {
     const postedRequests: Array<{url: string; body: unknown}> = [];
     let currentServerVersion = 'v1_' + 'a'.repeat(61);
     let forceNextSaveConflict = true;
@@ -205,9 +217,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
             data: [
               {key: 'QuotaPerUnit', value: '500000'},
               {key: 'general_setting.quota_display_type', value: 'USD'},
-              {key: 'ExposeRatioEnabled', value: 'false'},
-              {key: 'grok.violation_deduction_enabled', value: 'true'},
-              {key: 'grok.violation_deduction_amount', value: '0.05'},
               {key: 'tool_price_setting.prices', value: '{}'},
             ],
           },
@@ -228,9 +237,9 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
                   model_name: 'gpt-4o',
                   version: currentServerVersion,
                   configured: {
-                    'billing_setting.billing_mode': 'ratio',
-                    ModelRatio: 1.25,
-                    CompletionRatio: 4,
+                    'billing_setting.billing_mode': 'unit_price',
+                    InputPrice: 2.5,
+                    OutputPrice: 10,
                   },
                 },
               ],
@@ -247,19 +256,6 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
             ? (JSON.parse(config.data) as unknown)
             : config.data;
         postedRequests.push({url, body: parsedBody});
-
-        if (url === '/api/option/model_pricing/convert') {
-          return {
-            status: 200,
-            statusText: 'OK',
-            headers: {},
-            config,
-            data: {
-              success: true,
-              data: {expression: 'tier("base", p * 2.5 + c * 10)'},
-            },
-          };
-        }
 
         if (url === '/api/option/model_pricing') {
           if (forceNextSaveConflict) {
@@ -318,14 +314,15 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
       expect(postedRequests.some((r) => r.url === '/api/option/')).toBe(true);
     });
 
-    // 2. Convert `gpt-4o` to expression, hit 409 conflict on first save, reload, then save cleanly with updated `expected_version`!
-    fireEvent.click(screen.getByTestId('convert-model-pricing-btn'));
-    await waitFor(() => {
-      expect(
-        (screen.getByLabelText('PricingBillingExpr') as HTMLTextAreaElement)
-          .value,
-      ).toBe('tier("base", p * 2.5 + c * 10)');
+    fireEvent.change(screen.getByLabelText('PricingBillingMode'), {
+      target: {value: 'tiered_expr'},
     });
+    fireEvent.change(screen.getByLabelText('PricingBillingExpr'), {
+      target: {value: 'tier("base", p * 2.5 + c * 10)'},
+    });
+    expect(
+      screen.getByTestId('live-billing-simulator-card'),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('save-model-pricing-btn'));
     const conflictBanner = await screen.findByTestId(
@@ -345,7 +342,7 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
     });
 
     // Save again -> succeeds (`200`) with `expected_version === v2_...`!
-    fireEvent.change(screen.getByLabelText('PricingModelRatio'), {
+    fireEvent.change(screen.getByLabelText('PricingInputPrice'), {
       target: {value: '2.0'},
     });
     fireEvent.click(screen.getByTestId('save-model-pricing-btn'));
@@ -354,9 +351,11 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
         .filter((r) => r.url === '/api/option/model_pricing')
         .at(-1)?.body as {changes: Array<{expected_version: string}>};
       expect(lastSave.changes[0]?.expected_version).toContain('v2_');
+      expect(lastSave.changes[0]).toMatchObject({
+        pricing: {InputPrice: 2, OutputPrice: 10},
+      });
     });
 
-    // 3. Add custom tool price rule & reset model ratios
     fireEvent.change(screen.getByLabelText('ToolPriceKey'), {
       target: {value: 'custom_sql_tool'},
     });
@@ -367,12 +366,5 @@ describe('Phase 4 frontend: /pricing Model Square and /system-settings billing w
     expect(
       await screen.findByTestId('tool-price-row-custom_sql_tool'),
     ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('reset-model-ratios-btn'));
-    await waitFor(() => {
-      expect(
-        postedRequests.some((r) => r.url === '/api/option/rest_model_ratio'),
-      ).toBe(true);
-    });
   });
 });

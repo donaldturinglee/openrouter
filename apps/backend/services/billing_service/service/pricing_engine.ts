@@ -3,34 +3,19 @@ import {
   NewApiError,
   RELAY_FORMAT_OPENAI_REALTIME,
   type RelayFormat,
-  type TokenCountMeta,
 } from '@openrouter/relaykit';
 
 import {
   BUILTIN_BILLING_EXPR,
-  DEFAULT_AUDIO_COMPLETION_RATIO,
-  DEFAULT_AUDIO_RATIO,
-  DEFAULT_CACHE_RATIO,
-  DEFAULT_COMPLETION_RATIO,
-  DEFAULT_CREATE_CACHE_RATIO,
-  DEFAULT_IMAGE_RATIO,
-  DEFAULT_MODEL_PRICE,
-  DEFAULT_MODEL_RATIO,
+  TOKEN_PRICE_KEYS,
+  type TokenPrices,
   baseModelName,
   formatMatchingModelName,
-  resolveCompletionRatioInfo,
-} from '../../system_service/service/default_ratios.js';
+} from '../../system_service/service/default_pricing.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
-import type {UserSettingJson} from '../../user_service/domain/user.js';
 import {PriceData} from '../domain/price_data.js';
 import {
-  CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
   DEFAULT_QUOTA_PER_UNIT,
-  OPENAI_CACHE_CREATION_12H_MULTIPLIER,
-  QuotaClamp,
-  UNSET_MODEL_FALLBACK_RATIO,
-  quotaFromFloatStrict,
-  quotaRoundStrict,
   type QuotaSysErrorLogger,
 } from '../domain/quota_math.js';
 import {resolveImageRequestCount} from './request_validation.js';
@@ -41,10 +26,6 @@ import {
   type TieredBillingSnapshot,
   type TieredRequestContext,
 } from './tiered_expr_runtime.js';
-
-const DEFAULT_CACHE_READ_FALLBACK = 1.0;
-const DEFAULT_CREATE_CACHE_FALLBACK = 1.25;
-const DEFAULT_IMAGE_RATIO_FALLBACK = 1.0;
 
 const VALID_EFFORTS = new Set([
   'none',
@@ -64,46 +45,32 @@ const DEEPSEEK_V4_SUFFIXES = [
   '-max',
 ] as const;
 
-function parseNumericMap(raw: string): Record<string, number> {
-  if (!raw || raw.trim() === '') {
-    return {};
+// Parsing the same price maps for every model in a directory would be quadratic.
+const optionMaps = new WeakMap<
+  OptionCenter,
+  Map<string, {raw: string; map: Record<string, unknown>}>
+>();
+function lookup(options: OptionCenter, key: string, model: string): unknown {
+  let maps = optionMaps.get(options);
+  if (!maps) {
+    maps = new Map();
+    optionMaps.set(options, maps);
   }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const out: Record<string, number> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'number' && Number.isFinite(v)) {
-          out[k] = v;
-        }
-      }
-      return out;
+  const raw = options.get(key);
+  let item = maps.get(key);
+  if (item?.raw !== raw) {
+    let map: Record<string, unknown> = {};
+    try {
+      const obj: unknown = JSON.parse(raw);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj))
+        map = obj as Record<string, unknown>;
+    } catch {
+      // A missing configuration is handled as an unpriced model below.
     }
-  } catch {
-    // Ignore malformed map
+    item = {raw, map};
+    maps.set(key, item);
   }
-  return {};
-}
-
-function parseStringMap(raw: string): Record<string, string> {
-  if (!raw || raw.trim() === '') {
-    return {};
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'string') {
-          out[k] = v;
-        }
-      }
-      return out;
-    }
-  } catch {
-    // Ignore malformed map
-  }
-  return {};
+  return Object.hasOwn(item.map, model) ? item.map[model] : undefined;
 }
 
 function parseStringArray(raw: string): string[] {
@@ -125,20 +92,6 @@ function parseStringArray(raw: string): string[] {
 export function getQuotaPerUnit(optionCenter: OptionCenter): number {
   const val = optionCenter.getFloat('QuotaPerUnit', DEFAULT_QUOTA_PER_UNIT);
   return Number.isFinite(val) && val > 0 ? val : DEFAULT_QUOTA_PER_UNIT;
-}
-
-/** Validates and returns `quota_setting.pre_consume_multiplier` (`> 0` and finite, default `1`). */
-export function getInputPreConsumeMultiplier(
-  optionCenter: OptionCenter,
-): number {
-  const raw = optionCenter.get('quota_setting.pre_consume_multiplier').trim();
-  const multiplier = raw === '' ? 1 : Number(raw);
-  if (!Number.isFinite(multiplier) || multiplier <= 0) {
-    throw new Error(
-      'pre-consume multiplier must be a finite number greater than zero',
-    );
-  }
-  return multiplier;
 }
 
 /** Parses `@key:value` modifiers attached to a model identifier (`model@effort:high@thinking:on`). */
@@ -305,163 +258,55 @@ export function canonicalBillingModelNames(
   return Array.from(new Set(out.filter((n) => n !== '' && n !== base)));
 }
 
-/** Resolved 5-level pricing mode outcome for a model. */
-export type ResolvedPricingPrecedence =
-  | {
-      readonly level: 1;
-      readonly mode: 'tiered_expr';
-      readonly expr: string;
-      readonly source: 'explicit_tiered_expr';
-    }
-  | {
-      readonly level: 2;
-      readonly mode: 'fixed_price';
-      readonly modelPrice: number;
-      readonly matchName: string;
-    }
-  | {
-      readonly level: 3;
-      readonly mode: 'usage_ratio';
-      readonly modelRatio: number;
-      readonly matchName: string;
-    }
-  | {
-      readonly level: 4;
-      readonly mode: 'tiered_expr';
-      readonly expr: string;
-      readonly source: 'builtin_tiered_expr';
-    }
-  | {
-      readonly level: 5;
-      readonly mode: 'unset_fallback_ratio';
-      readonly modelRatio: number;
-      readonly matchName: string;
-    }
-  | {
-      readonly level: 0;
-      readonly mode: 'unconfigured';
-      readonly matchName: string;
-    };
+export type ModelPricing =
+  | {mode: 'tiered_expr'; expr: string}
+  | {mode: 'fixed_price'; modelPrice: number}
+  | {mode: 'unit_price'; prices: TokenPrices}
+  | {mode: 'unconfigured'};
 
-/**
- * Evaluates the exact 5-level pricing precedence (`ROADMAP.md:221`):
- * (1) explicit `billing_mode === 'tiered_expr'` ->
- * (2) `ModelPrice` fixed per-call price ->
- * (3) configured `ModelRatio` usage ratio ->
- * (4) `BUILTIN_BILLING_EXPR` (only when no legacy price or ratio is configured) ->
- * (5) unset fallback ratio `37.5` (only when `AcceptUnsetRatioModel`; else unconfigured -> 400).
- */
-export function resolveFiveLevelPricingPrecedence(
-  modelName: string,
-  optionCenter: OptionCenter,
-  acceptUnsetRatioModel = false,
-): ResolvedPricingPrecedence {
-  const formatted = formatMatchingModelName(modelName);
-  const persistedModes = parseStringMap(
-    optionCenter.get('billing_setting.billing_mode'),
-  );
-  const persistedExprs = parseStringMap(
-    optionCenter.get('billing_setting.billing_expr'),
-  );
-
-  const explicitMode =
-    persistedModes[modelName] ?? persistedModes[formatted] ?? '';
-
-  // Level 1: Explicit `billing_mode === "tiered_expr"` outranks both `ModelPrice` and `ModelRatio`.
-  if (explicitMode === 'tiered_expr') {
-    const expr =
-      persistedExprs[modelName] ??
-      persistedExprs[formatted] ??
-      BUILTIN_BILLING_EXPR[modelName] ??
-      BUILTIN_BILLING_EXPR[formatted] ??
-      '';
-    return {
-      level: 1,
-      mode: 'tiered_expr',
-      expr,
-      source: 'explicit_tiered_expr',
-    };
-  }
-
-  const priceMap = parseNumericMap(optionCenter.get('ModelPrice'));
-  const ratioMap = parseNumericMap(optionCenter.get('ModelRatio'));
-
-  // Level 2: `ModelPrice` fixed per-call price (`FormatMatchingModelName` applied).
-  const fixedPrice = Object.prototype.hasOwnProperty.call(priceMap, formatted)
-    ? priceMap[formatted]
-    : Object.prototype.hasOwnProperty.call(priceMap, modelName)
-      ? priceMap[modelName]
-      : undefined;
-  if (fixedPrice !== undefined && fixedPrice >= 0) {
-    return {
-      level: 2,
-      mode: 'fixed_price',
-      modelPrice: fixedPrice,
-      matchName: formatted,
-    };
-  }
-
-  // Level 3: Configured `ModelRatio` usage ratio (`FormatMatchingModelName` applied).
-  const configuredRatio = Object.prototype.hasOwnProperty.call(
-    ratioMap,
-    formatted,
-  )
-    ? ratioMap[formatted]
-    : Object.prototype.hasOwnProperty.call(ratioMap, modelName)
-      ? ratioMap[modelName]
-      : undefined;
-  if (configuredRatio !== undefined && configuredRatio >= 0) {
-    return {
-      level: 3,
-      mode: 'usage_ratio',
-      modelRatio: configuredRatio,
-      matchName: formatted,
-    };
-  }
-
-  // Level 4: Built-in `builtinBillingExpr` (when not explicitly forced to `"ratio"` and no legacy price/ratio exists).
-  if (explicitMode !== 'ratio') {
-    const builtinExpr =
-      BUILTIN_BILLING_EXPR[modelName] ?? BUILTIN_BILLING_EXPR[formatted];
-    if (builtinExpr) {
-      const effectiveExpr =
-        persistedExprs[modelName] ?? persistedExprs[formatted] ?? builtinExpr;
-      return {
-        level: 4,
-        mode: 'tiered_expr',
-        expr: effectiveExpr,
-        source: 'builtin_tiered_expr',
-      };
-    }
-  }
-
-  // Level 5: Unset fallback ratio `37.5` (only when `AcceptUnsetRatioModel`).
-  if (acceptUnsetRatioModel) {
-    return {
-      level: 5,
-      mode: 'unset_fallback_ratio',
-      modelRatio: UNSET_MODEL_FALLBACK_RATIO,
-      matchName: formatted,
-    };
-  }
-
-  return {
-    level: 0,
-    mode: 'unconfigured',
-    matchName: formatted,
-  };
+/** Explicit expressions take precedence, followed by per-call and token prices, then built-in expressions. */
+export function resolveModelPricing(
+  model: string,
+  options: OptionCenter,
+): ModelPricing {
+  return resolvePricingValues(model, (key, name) => lookup(options, key, name));
 }
 
-/**
- * Reports whether `name` has an explicit `ModelPrice`, configured `ModelRatio`, or `tiered_expr` entry.
- * Unset `37.5` self-use fallback never counts as configured (`price.go:HasPriceOrRatioEntry`).
- */
-export function hasPriceOrRatioEntry(
-  name: string,
-  optionCenter: OptionCenter,
-): boolean {
-  const resolved = resolveFiveLevelPricingPrecedence(name, optionCenter, false);
-  return resolved.level >= 1 && resolved.level <= 4;
+export function resolvePricingValues(
+  model: string,
+  get: (key: string, name: string) => unknown,
+): ModelPricing {
+  const formatted = formatMatchingModelName(model);
+  const read = (key: string) =>
+    get(key, model) ?? (model !== formatted ? get(key, formatted) : undefined);
+  const mode = read('billing_setting.billing_mode');
+  const builtin = Object.hasOwn(BUILTIN_BILLING_EXPR, formatted)
+    ? BUILTIN_BILLING_EXPR[formatted]
+    : undefined;
+  const expr = read('billing_setting.billing_expr') ?? builtin;
+  if (mode === 'tiered_expr')
+    return {mode: 'tiered_expr', expr: typeof expr === 'string' ? expr : ''};
+  const fixed = read('ModelPrice');
+  if (typeof fixed === 'number' && fixed >= 0)
+    return {mode: 'fixed_price', modelPrice: fixed};
+  if (typeof read('InputPrice') === 'number') {
+    const prices: TokenPrices = {};
+    for (const key of TOKEN_PRICE_KEYS) {
+      const value =
+        key.startsWith('Cache') || key === 'ImageInputPrice'
+          ? get(key, model)
+          : read(key);
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0)
+        prices[key] = value;
+    }
+    if (prices.InputPrice !== undefined) {
+      prices.OutputPrice ??= prices.InputPrice;
+      return {mode: 'unit_price', prices};
+    }
+  }
+  if (mode !== 'unit_price' && builtin && typeof expr === 'string')
+    return {mode: 'tiered_expr', expr};
+  return {mode: 'unconfigured'};
 }
 
 /**
@@ -501,129 +346,11 @@ export function resolveBillingModelName(
       continue;
     }
     seen.add(candidate);
-    if (hasPriceOrRatioEntry(candidate, optionCenter)) {
+    if (resolveModelPricing(candidate, optionCenter).mode !== 'unconfigured') {
       return candidate;
     }
   }
   return base;
-}
-
-/**
- * Lookups that MUST NOT apply `FormatMatchingModelName` (`ROADMAP.md:222`, `cache_ratio.go`, `model_ratio.go:660`):
- * `CacheRatio`, `CreateCacheRatio`, and `ImageRatio`.
- */
-export function resolveExactSecondaryRatios(
-  billingModelName: string,
-  optionCenter: OptionCenter,
-): {
-  cacheRatio: number;
-  hasCacheRatio: boolean;
-  cacheCreationRatio: number;
-  hasCreateCacheRatio: boolean;
-  imageRatio: number;
-  hasImageRatio: boolean;
-} {
-  const cacheMap = parseNumericMap(optionCenter.get('CacheRatio'));
-  const createCacheMap = parseNumericMap(optionCenter.get('CreateCacheRatio'));
-  const imageMap = parseNumericMap(optionCenter.get('ImageRatio'));
-
-  const hasCacheRatio = Object.prototype.hasOwnProperty.call(
-    cacheMap,
-    billingModelName,
-  );
-  const hasCreateCacheRatio = Object.prototype.hasOwnProperty.call(
-    createCacheMap,
-    billingModelName,
-  );
-  const hasImageRatio = Object.prototype.hasOwnProperty.call(
-    imageMap,
-    billingModelName,
-  );
-
-  return {
-    cacheRatio: hasCacheRatio
-      ? cacheMap[billingModelName]!
-      : DEFAULT_CACHE_READ_FALLBACK,
-    hasCacheRatio,
-    cacheCreationRatio: hasCreateCacheRatio
-      ? createCacheMap[billingModelName]!
-      : DEFAULT_CREATE_CACHE_FALLBACK,
-    hasCreateCacheRatio,
-    imageRatio: hasImageRatio
-      ? imageMap[billingModelName]!
-      : DEFAULT_IMAGE_RATIO_FALLBACK,
-    hasImageRatio,
-  };
-}
-
-/** Resolves `CompletionRatio`, `AudioRatio`, and `AudioCompletionRatio` (`FormatMatchingModelName` applied). */
-export function resolveFormattedSecondaryRatios(
-  billingModelName: string,
-  optionCenter: OptionCenter,
-): {
-  completionRatio: number;
-  completionLocked: boolean;
-  audioRatio: number;
-  containsAudioRatio: boolean;
-  audioCompletionRatio: number;
-  containsAudioCompletionRatio: boolean;
-} {
-  const formatted = formatMatchingModelName(billingModelName);
-  const completionMap = parseNumericMap(optionCenter.get('CompletionRatio'));
-  const audioMap = parseNumericMap(optionCenter.get('AudioRatio'));
-  const audioCompMap = parseNumericMap(
-    optionCenter.get('AudioCompletionRatio'),
-  );
-
-  const configuredComp = Object.prototype.hasOwnProperty.call(
-    completionMap,
-    formatted,
-  )
-    ? completionMap[formatted]
-    : Object.prototype.hasOwnProperty.call(completionMap, billingModelName)
-      ? completionMap[billingModelName]
-      : undefined;
-  const compInfo = resolveCompletionRatioInfo(billingModelName, configuredComp);
-
-  const containsAudioRatio =
-    Object.prototype.hasOwnProperty.call(audioMap, formatted) ||
-    Object.prototype.hasOwnProperty.call(audioMap, billingModelName);
-  const audioRatio = containsAudioRatio
-    ? (audioMap[formatted] ?? audioMap[billingModelName] ?? 1)
-    : 1;
-
-  const containsAudioCompletionRatio =
-    Object.prototype.hasOwnProperty.call(audioCompMap, formatted) ||
-    Object.prototype.hasOwnProperty.call(audioCompMap, billingModelName);
-  const audioCompletionRatio = containsAudioCompletionRatio
-    ? (audioCompMap[formatted] ?? audioCompMap[billingModelName] ?? 1)
-    : 1;
-
-  return {
-    completionRatio: compInfo.ratio,
-    completionLocked: compInfo.locked,
-    audioRatio,
-    containsAudioRatio,
-    audioCompletionRatio,
-    containsAudioCompletionRatio,
-  };
-}
-
-/** Returns independent copies of all 8 built-in default pricing maps (`GetDefaultPricingMaps`). */
-export function getDefaultPricingMaps(): Record<
-  string,
-  Record<string, number>
-> {
-  return {
-    ModelPrice: {...DEFAULT_MODEL_PRICE},
-    ModelRatio: {...DEFAULT_MODEL_RATIO},
-    CompletionRatio: {...DEFAULT_COMPLETION_RATIO},
-    CacheRatio: {...DEFAULT_CACHE_RATIO},
-    CreateCacheRatio: {...DEFAULT_CREATE_CACHE_RATIO},
-    ImageRatio: {...DEFAULT_IMAGE_RATIO},
-    AudioRatio: {...DEFAULT_AUDIO_RATIO},
-    AudioCompletionRatio: {...DEFAULT_AUDIO_COMPLETION_RATIO},
-  };
 }
 
 /** Input to `prepareModelPricing` (`ModelPriceHelper`). */
@@ -631,8 +358,6 @@ export interface PrepareModelPricingInput {
   readonly originModelName: string;
   readonly promptTokens: number;
   readonly relayFormat: RelayFormat;
-  readonly userSetting?: UserSettingJson;
-  readonly tokenCountMeta?: TokenCountMeta;
   readonly isImageRequest?: boolean;
   readonly imageRequestN?: number;
   readonly requestContext?: TieredRequestContext;
@@ -663,8 +388,7 @@ function toModelPriceError(err: unknown): NewApiError {
 }
 
 /**
- * Computes pre-consumption `PriceData` and `TieredBillingSnapshot` (`new-api/relay/helper/price.go:ModelPriceHelper`).
- * Enforces `*Strict` conversion so pre-consume overflows fail fast with HTTP 400 `model_price_error`.
+ * Computes usage `PriceData` and `TieredBillingSnapshot` (`new-api/relay/helper/price.go:ModelPriceHelper`).
  */
 export function prepareModelPricing(
   input: PrepareModelPricingInput,
@@ -675,42 +399,21 @@ export function prepareModelPricing(
     optionCenter,
   );
   const billingModelName = resolvedBillingModel || input.originModelName;
-  const acceptUnset = Boolean(
-    input.userSetting?.accept_unset_model_ratio_model,
-  );
-  const precedence = resolveFiveLevelPricingPrecedence(
-    billingModelName,
-    optionCenter,
-    acceptUnset,
-  );
+  const precedence = resolveModelPricing(billingModelName, optionCenter);
 
   if (precedence.mode === 'unconfigured') {
-    throw new NewApiError(
-      `Model price not configured: ${precedence.matchName}`,
-      {
-        statusCode: 400,
-        errorType: 'new_api_error',
-        errorCode: ERROR_CODE_MODEL_PRICE_ERROR,
-        skipRetry: true,
-        localError: true,
-      },
-    );
+    throw new NewApiError(`Model price not configured: ${billingModelName}`, {
+      statusCode: 400,
+      errorType: 'new_api_error',
+      errorCode: ERROR_CODE_MODEL_PRICE_ERROR,
+      skipRetry: true,
+      localError: true,
+    });
   }
 
-  let preConsumeMultiplier: number;
-  try {
-    preConsumeMultiplier = getInputPreConsumeMultiplier(optionCenter);
-  } catch (err) {
-    throw toModelPriceError(err);
-  }
-
-  const enableFreeModelPreConsume = optionCenter.getBool(
-    'quota_setting.enable_free_model_pre_consume',
-    true,
-  );
   const quotaPerUnit = getQuotaPerUnit(optionCenter);
 
-  // Levels 1 & 4: `tiered_expr`
+  // Freeze the selected expression and ledger units for settlement.
   if (precedence.mode === 'tiered_expr') {
     const exprStr = precedence.expr.trim();
     if (!exprStr) {
@@ -745,20 +448,12 @@ export function prepareModelPricing(
         input.requestContext,
       );
 
-      let rawQuota = (evalOut.rawCost / 1_000_000) * quotaPerUnit;
-      if (evalOut.billingUnit !== 'request') {
-        rawQuota *= preConsumeMultiplier;
-      }
-
-      const preConsumedQuota = quotaRoundStrict(rawQuota, input.onSysError);
-
       const snapshot: TieredBillingSnapshot = {
         billingMode: 'tiered_expr',
         modelName: billingModelName,
         exprString: exprStr,
         exprHash: computeExprHash(exprStr),
         quotaPerUnit,
-        preConsumeMultiplier,
         estimatedPromptTokens: input.promptTokens,
         estimatedTier: evalOut.matchedTier,
         estimatedBillingUnit: evalOut.billingUnit,
@@ -767,10 +462,7 @@ export function prepareModelPricing(
         requestContext: input.requestContext,
       };
 
-      const priceData = new PriceData({
-        freeModel: false,
-        quotaToPreConsume: preConsumedQuota,
-      });
+      const priceData = new PriceData();
 
       return {
         billingModelName,
@@ -778,115 +470,13 @@ export function prepareModelPricing(
         tieredSnapshot: snapshot,
       };
     } catch (err) {
-      if (err instanceof QuotaClamp) {
-        throw toModelPriceError(err);
-      }
       throw toModelPriceError(err);
     }
   }
 
-  // Level 2 (`fixed_price`) or Levels 3 & 5 (`usage_ratio` / `unset_fallback_ratio`)
-  const usePrice = precedence.mode === 'fixed_price';
-  let modelPrice = usePrice ? precedence.modelPrice : -1;
-  const modelRatio = usePrice ? 1 : precedence.modelRatio;
-
-  const exactSec = resolveExactSecondaryRatios(billingModelName, optionCenter);
-  const formattedSec = resolveFormattedSecondaryRatios(
+  return {
     billingModelName,
-    optionCenter,
-  );
-
-  let preConsumedQuota = 0;
-  let baseImageQuota = 0;
-
-  try {
-    if (!usePrice) {
-      const preConsumedTokens = input.promptTokens * preConsumeMultiplier;
-      preConsumedQuota = quotaFromFloatStrict(
-        preConsumedTokens * modelRatio,
-        input.onSysError,
-      );
-      if (input.isImageRequest) {
-        baseImageQuota = preConsumedTokens * modelRatio;
-      }
-    } else {
-      if (
-        input.tokenCountMeta?.imagePriceRatio &&
-        input.tokenCountMeta.imagePriceRatio !== 0
-      ) {
-        modelPrice = modelPrice * input.tokenCountMeta.imagePriceRatio;
-      }
-      if (input.isImageRequest) {
-        baseImageQuota = modelPrice * quotaPerUnit;
-      }
-    }
-
-    let freeModel = false;
-    if (!enableFreeModelPreConsume) {
-      if (usePrice && modelPrice === 0) {
-        preConsumedQuota = 0;
-        freeModel = true;
-      } else if (!usePrice && modelRatio === 0) {
-        preConsumedQuota = 0;
-        freeModel = true;
-      }
-    }
-
-    const priceData = new PriceData({
-      freeModel,
-      modelPrice,
-      modelRatio,
-      completionRatio: formattedSec.completionRatio,
-      usePrice,
-      cacheRatio: exactSec.cacheRatio,
-      imageRatio: exactSec.imageRatio,
-      audioRatio: formattedSec.audioRatio,
-      audioCompletionRatio: formattedSec.audioCompletionRatio,
-      cacheCreationRatio: exactSec.cacheCreationRatio,
-      cacheCreation5mRatio: exactSec.cacheCreationRatio,
-      cacheCreation1hRatio:
-        exactSec.cacheCreationRatio * CLAUDE_CACHE_CREATION_1H_MULTIPLIER,
-      cacheCreation12hRatio:
-        exactSec.cacheCreationRatio * OPENAI_CACHE_CREATION_12H_MULTIPLIER,
-      quotaToPreConsume: preConsumedQuota,
-    });
-
-    if (usePrice && input.tokenCountMeta?.billingRatios) {
-      for (const [name, r] of Object.entries(
-        input.tokenCountMeta.billingRatios,
-      )) {
-        priceData.addOtherRatio(name, r);
-      }
-    }
-
-    if (input.isImageRequest) {
-      const count = resolveImageRequestCount(input.imageRequestN ?? 1);
-      if (usePrice) {
-        priceData.addOtherRatio('n', count);
-      } else {
-        priceData.quotaToPreConsume = quotaFromFloatStrict(
-          priceData.applyOtherRatiosToFloat(baseImageQuota),
-          input.onSysError,
-        );
-      }
-    }
-
-    if (usePrice && !freeModel) {
-      const rawPreConsume = priceData.applyOtherRatiosToFloat(
-        modelPrice * quotaPerUnit,
-      );
-      priceData.quotaToPreConsume = quotaFromFloatStrict(
-        rawPreConsume,
-        input.onSysError,
-      );
-    }
-
-    return {
-      billingModelName,
-      priceData,
-      tieredSnapshot: null,
-    };
-  } catch (err) {
-    throw toModelPriceError(err);
-  }
+    priceData: new PriceData(precedence),
+    tieredSnapshot: null,
+  };
 }

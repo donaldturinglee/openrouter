@@ -1,3 +1,4 @@
+import {isPlainRecord} from '@openrouter/relaykit';
 import {Router, type RequestHandler} from 'express';
 
 import {USER_ROLE} from '../../../../api/enums/user_role.js';
@@ -15,15 +16,16 @@ import {getRequestContext} from '../../../../framework/web/request_context.js';
 import type {AuditLogService} from '../../../user_service/service/audit_log_service.js';
 import {
   channelHasSensitiveChanges,
+  stripReadOnlyChannelFields,
   type AuthzAndPatService,
 } from '../../../user_service/service/authz_pat_service.js';
 import {
   SECURITY_VERIFICATION_SCOPES,
   type MfaPasskeyVerifyService,
 } from '../../../user_service/service/mfa_passkey_verify_service.js';
+import {isSupportedChannelType} from '../../domain/channel.js';
 import type {ChannelCacheManager} from '../../service/channel_cache_service.js';
 import type {
-  AddChannelRequestDto,
   ChannelInputDto,
   ChannelPriorityMoveDto,
   ChannelService,
@@ -95,7 +97,7 @@ export function createChannelRouter(deps: {
     }
   };
 
-  // Router-level Casbin RBAC & PAT intersection guard for all `/api/channel*` endpoints (`ROADMAP.md:355`)
+  // Router-level RBAC & PAT intersection guard for all `/api/channel*` endpoints (`ROADMAP.md:355`)
   router.use('/channel', adminAuth, async (req, _res, next) => {
     try {
       if (!deps.authzPatService) {
@@ -147,9 +149,7 @@ export function createChannelRouter(deps: {
 
       if (
         method === 'POST' &&
-        (/^\/copy\/\d+$/.test(subPath) ||
-          subPath === '/multi_key/manage' ||
-          subPath === '/fetch_models')
+        (/^\/copy\/\d+$/.test(subPath) || subPath === '/fetch_models')
       ) {
         await assertChannelPerm(req, 'sensitive_write');
         next();
@@ -200,9 +200,17 @@ export function createChannelRouter(deps: {
     }
   });
 
-  router.get('/channel/models', adminAuth, async (_req, res, next) => {
+  router.get('/channel/models', adminAuth, async (req, res, next) => {
     try {
-      const data = await deps.channelService.listAllCatalogModels();
+      const type =
+        req.query.type === undefined ? undefined : Number(req.query.type);
+      if (type !== undefined && !isSupportedChannelType(type)) {
+        throw new ResponseError({
+          statusCode: 400,
+          message: createMessage('Invalid parameters'),
+        });
+      }
+      const data = await deps.channelService.listAllCatalogModels(type);
       sendApiSuccess(res, data);
     } catch (error) {
       next(error);
@@ -448,22 +456,6 @@ export function createChannelRouter(deps: {
       next(error);
     }
   });
-
-  router.post(
-    '/channel/multi_key/manage',
-    adminAuth,
-    async (req, res, next) => {
-      try {
-        const body = (req.body ?? {}) as Parameters<
-          ChannelService['manageMultiKeys']
-        >[0];
-        const data = await deps.channelService.manageMultiKeys(body);
-        sendApiSuccess(res, data);
-      } catch (error) {
-        next(error);
-      }
-    },
-  );
 
   router.post(
     '/channel/upstream_updates/detect',
@@ -822,30 +814,24 @@ export function createChannelRouter(deps: {
 
   router.post(['/channel', '/channel/'], adminAuth, async (req, res, next) => {
     try {
-      const rawBody =
-        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-          ? (req.body as Record<string, unknown>)
-          : {};
-      const innerChannel =
-        rawBody.channel &&
-        typeof rawBody.channel === 'object' &&
-        !Array.isArray(rawBody.channel)
-          ? (rawBody.channel as Record<string, unknown>)
-          : rawBody;
-      const classified = channelHasSensitiveChanges(innerChannel);
-      // Channel creation always sets credentials/type (`channel:sensitive_write`)
       await assertChannelPerm(req, 'sensitive_write');
-
-      const dto: AddChannelRequestDto =
-        rawBody.channel &&
-        typeof rawBody.channel === 'object' &&
-        !Array.isArray(rawBody.channel)
-          ? {
-              ...(rawBody as unknown as AddChannelRequestDto),
-              channel: classified.strippedPayload as unknown as ChannelInputDto,
-            }
-          : (classified.strippedPayload as unknown as AddChannelRequestDto);
-      await deps.channelService.addChannel(dto);
+      const body: unknown = req.body;
+      const channel =
+        isPlainRecord(body) && body.channel !== undefined ? body.channel : body;
+      // Accept older single-channel requests without interpreting a removed mode as a new channel.
+      if (
+        !isPlainRecord(body) ||
+        !isPlainRecord(channel) ||
+        [body.mode, channel.mode].some(
+          (mode) => mode !== undefined && mode !== 'single',
+        )
+      ) {
+        throw new ResponseError({
+          statusCode: 400,
+          message: createMessage('Add one channel at a time.'),
+        });
+      }
+      await deps.channelService.addChannel(stripReadOnlyChannelFields(channel));
       sendApiSuccess(res);
     } catch (error) {
       next(error);

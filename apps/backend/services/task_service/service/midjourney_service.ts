@@ -4,8 +4,8 @@ import {and, asc, desc, eq, inArray, sql} from 'drizzle-orm';
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {RelayAuthState} from '../../../framework/security/token_auth_middleware.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
-import type {QuotaAccountingStore} from '../../billing_service/repository/quota_reserve_repository.js';
-import {quotaRoundStrict} from '../../billing_service/domain/quota_math.js';
+import type {UsageStore} from '../../billing_service/repository/usage_repository.js';
+import {quotaRoundChecked} from '../../billing_service/domain/quota_math.js';
 import {getQuotaPerUnit} from '../../billing_service/service/pricing_engine.js';
 import {
   CHANNEL_STATUS_ENABLED,
@@ -14,7 +14,6 @@ import {
   type ChannelRow,
 } from '../../channel_service/domain/channel.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
-import {users} from '../../user_service/domain/user.js';
 import {midjourneys, type MidjourneyRow} from '../domain/midjourney.js';
 import type {RequestPluginPipelineService} from './request_plugin_pipeline.js';
 
@@ -54,7 +53,7 @@ export class MidjourneyService {
       db: DatabaseClient;
       optionCenter: OptionCenter;
       requestPipeline: RequestPluginPipelineService;
-      quotaStore: QuotaAccountingStore;
+      usageStore: UsageStore;
       fetchFn?: typeof fetch;
       nowSeconds?: () => number;
     },
@@ -221,115 +220,84 @@ export class MidjourneyService {
       mode,
     );
 
-    // 3. Reserve Midjourney quota
+    // 3. Calculate Midjourney usage
     const baseUsd = MJ_ACTION_BASE_USD[upperAction] ?? 0.05;
     const modeMult = mode === 'turbo' ? 2 : mode === 'relax' ? 0.5 : 1;
     const quotaPerUnit = getQuotaPerUnit(this.deps.optionCenter);
-    const quota = quotaRoundStrict(baseUsd * modeMult * quotaPerUnit);
+    const quota = quotaRoundChecked(baseUsd * modeMult * quotaPerUnit).quota;
 
     const userId = params.relayAuth.user.id;
     const tok = params.relayAuth.token;
-    if (quota > 0) {
-      const tokOk = await this.deps.quotaStore.tryReserveTokenQuota(
-        tok.id,
-        tok.key,
-        quota,
-        tok.unlimitedQuota,
-      );
-      if (!tokOk) {
-        throw new ResponseError({
-          statusCode: 402,
-          message: 'Insufficient token quota for Midjourney drawing',
-        });
-      }
-      const uOk = await this.deps.quotaStore.tryReserveUserQuota(userId, quota);
-      if (!uOk) {
-        await this.deps.quotaStore.increaseTokenQuota(tok.id, tok.key, quota);
-        throw new ResponseError({
-          statusCode: 402,
-          message: 'Insufficient user quota for Midjourney drawing',
-        });
-      }
-    }
-
-    try {
-      const baseUrl = (channel.baseUrl || 'https://mj.upstream.local').replace(
-        /\/+$/,
-        '',
-      );
-      const resp = await this.fetchImpl(`${baseUrl}${params.upstreamSubPath}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'mj-api-secret': channel.key,
-          authorization: `Bearer ${channel.key}`,
-        },
-        body: JSON.stringify(payload),
-        redirect: 'manual',
+    const baseUrl = (channel.baseUrl || 'https://mj.upstream.local').replace(
+      /\/+$/,
+      '',
+    );
+    const resp = await this.fetchImpl(`${baseUrl}${params.upstreamSubPath}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'mj-api-secret': channel.key,
+        authorization: `Bearer ${channel.key}`,
+      },
+      body: JSON.stringify(payload),
+      redirect: 'manual',
+    });
+    if (!resp.ok) {
+      throw new ResponseError({
+        statusCode: 502,
+        message: `Upstream Midjourney HTTP ${resp.status}`,
       });
-      if (!resp.ok) {
-        throw new ResponseError({
-          statusCode: 502,
-          message: `Upstream Midjourney HTTP ${resp.status}`,
-        });
-      }
-      const upJson = (await resp.json().catch(() => ({}))) as {
-        code?: number;
-        description?: string;
-        result?: string;
-        properties?: Record<string, unknown>;
-      };
-      const mjId =
-        upJson.result ||
-        `${Date.now()}${Math.floor(Math.random() * 900 + 100)}`;
-      const nowMs = this.nowSeconds() * 1000;
-
-      await this.deps.db.insert(midjourneys).values({
-        code: Number(upJson.code ?? 1),
-        userId,
-        tokenId: tok.id,
-        action: upperAction,
-        mjId: String(mjId),
-        prompt: effectivePrompt,
-        promptEn: effectivePrompt,
-        description: String(upJson.description ?? 'Submitted successfully'),
-        state: String(payload.state ?? ''),
-        submitTime: nowMs,
-        startTime: nowMs,
-        finishTime: 0,
-        imageUrl: '',
-        videoUrl: '',
-        status: 'SUBMITTED',
-        progress: '0%',
-        failReason: '',
-        channelId: channel.id,
-        quota,
-        buttons: '[]',
-        properties: JSON.stringify(upJson.properties ?? {}),
-        mode,
-      });
-
-      await this.deps.quotaStore.updateUserUsedQuotaAndRequestCount(
-        userId,
-        quota,
-      );
-      await this.deps.quotaStore.updateChannelUsedQuota(channel.id, quota);
-
-      const responseOut = {
-        code: Number(upJson.code ?? 1),
-        description: String(upJson.description ?? 'Submit success'),
-        result: String(mjId),
-        ...(upJson.properties ? {properties: upJson.properties} : {}),
-      };
-
-      return responseOut;
-    } catch (err) {
-      if (quota > 0) {
-        await this.deps.quotaStore.increaseUserQuota(userId, quota, true);
-        await this.deps.quotaStore.increaseTokenQuota(tok.id, tok.key, quota);
-      }
-      throw err;
     }
+    const upJson = (await resp.json().catch(() => ({}))) as {
+      code?: number;
+      description?: string;
+      result?: string;
+      properties?: Record<string, unknown>;
+    };
+    const mjId =
+      upJson.result || `${Date.now()}${Math.floor(Math.random() * 900 + 100)}`;
+    const nowMs = this.nowSeconds() * 1000;
+
+    await this.deps.db.insert(midjourneys).values({
+      code: Number(upJson.code ?? 1),
+      userId,
+      tokenId: tok.id,
+      action: upperAction,
+      mjId: String(mjId),
+      prompt: effectivePrompt,
+      promptEn: effectivePrompt,
+      description: String(upJson.description ?? 'Submitted successfully'),
+      state: String(payload.state ?? ''),
+      submitTime: nowMs,
+      startTime: nowMs,
+      finishTime: 0,
+      imageUrl: '',
+      videoUrl: '',
+      status: 'SUBMITTED',
+      progress: '0%',
+      failReason: '',
+      channelId: channel.id,
+      quota,
+      buttons: '[]',
+      properties: JSON.stringify(upJson.properties ?? {}),
+      mode,
+    });
+
+    await this.deps.usageStore.record({
+      userId,
+      tokenId: tok.id,
+      channelId: channel.id,
+      quota,
+    });
+
+    const responseOut = {
+      code: Number(upJson.code ?? 1),
+      description: String(upJson.description ?? 'Submit success'),
+      result: String(mjId),
+      ...(upJson.properties ? {properties: upJson.properties} : {}),
+    };
+
+    return responseOut;
   }
 
   formatMjTaskDto(row: MidjourneyRow): Record<string, unknown> {
@@ -449,6 +417,7 @@ export class MidjourneyService {
         videoUrl: payload.videoUrl ?? row.videoUrl,
         failReason: payload.failReason ?? row.failReason,
         ...(payload.buttons ? {buttons: JSON.stringify(payload.buttons)} : {}),
+        ...(nextStatus === 'FAILURE' ? {quota: 0} : {}),
         ...(nextStatus === 'SUCCESS' || nextStatus === 'FAILURE'
           ? {finishTime: nowMs}
           : {}),
@@ -459,26 +428,15 @@ export class MidjourneyService {
       .returning();
 
     if (cas.length === 1 && nextStatus === 'FAILURE' && row.quota > 0) {
-      await this.deps.quotaStore.increaseUserQuota(row.userId, row.quota, true);
-      if (row.tokenId > 0) {
-        await this.deps.quotaStore.increaseTokenQuota(
-          row.tokenId,
-          '',
-          row.quota,
-        );
-      }
-      await this.deps.db
-        .update(users)
-        .set({usedQuota: sql`GREATEST(0, ${users.usedQuota} - ${row.quota})`})
-        .where(eq(users.id, row.userId));
-      await this.deps.quotaStore.updateChannelUsedQuota(
-        row.channelId,
-        -row.quota,
+      await this.deps.usageStore.record(
+        {
+          userId: row.userId,
+          tokenId: row.tokenId,
+          channelId: row.channelId,
+          quota: -row.quota,
+        },
+        false,
       );
-      await this.deps.db
-        .update(midjourneys)
-        .set({quota: 0})
-        .where(eq(midjourneys.id, row.id));
     }
     return cas.length === 1;
   }

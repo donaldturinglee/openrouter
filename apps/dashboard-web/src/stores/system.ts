@@ -39,8 +39,6 @@ export interface SystemConfigState {
   turnstileSiteKey: string;
   userAgreementEnabled: boolean;
   privacyPolicyEnabled: boolean;
-  quotaRemindEnabled: boolean;
-  quotaRemindThreshold: number;
   currency: CurrencySettings;
   applyStatusPayload: (payload: Record<string, unknown>) => void;
 }
@@ -85,8 +83,6 @@ export const useSystemConfigStore = create<SystemConfigState>()(
       turnstileSiteKey: import.meta.env.VITE_TURNSTILE_SITE_KEY || '',
       userAgreementEnabled: false,
       privacyPolicyEnabled: false,
-      quotaRemindEnabled: false,
-      quotaRemindThreshold: 1000,
       currency: DEFAULT_CURRENCY,
       applyStatusPayload: (payload) =>
         set((prev) => {
@@ -184,14 +180,6 @@ export const useSystemConfigStore = create<SystemConfigState>()(
               typeof payload.privacy_policy_enabled === 'boolean'
                 ? payload.privacy_policy_enabled
                 : prev.privacyPolicyEnabled,
-            quotaRemindEnabled:
-              typeof payload.quota_remind_enabled === 'boolean'
-                ? payload.quota_remind_enabled
-                : prev.quotaRemindEnabled,
-            quotaRemindThreshold:
-              typeof payload.quota_remind_threshold === 'number'
-                ? payload.quota_remind_threshold
-                : prev.quotaRemindThreshold,
             currency: {
               displayInCurrency:
                 typeof payload.display_in_currency === 'boolean'

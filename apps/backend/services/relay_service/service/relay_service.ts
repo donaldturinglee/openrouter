@@ -12,6 +12,7 @@ import {
   RELAY_FORMAT_EMBEDDING,
   RELAY_FORMAT_GEMINI,
   RELAY_FORMAT_OPENAI,
+  RELAY_FORMAT_OPENAI_DECISIONS,
   RELAY_FORMAT_OPENAI_RESPONSES,
   RELAY_FORMAT_RERANK,
   TOKEN_TYPE_TOKENIZER,
@@ -20,6 +21,8 @@ import {
   createGeminiChatRequest,
   createOpenAIResponsesRequest,
   extractClaudeTokenCountMeta,
+  extractDecisionTokenCountMeta,
+  parseDecisionRequest,
   extractEmbeddingTokenCountMeta,
   extractGeminiTokenCountMeta,
   extractOpenAIResponsesTokenCountMeta,
@@ -54,12 +57,7 @@ import {
   updateRequestContext,
 } from '../../../framework/web/request_context.js';
 import type {AppConfig} from '../../../infrastructure/configuration/application.js';
-import type {QuotaAccountingStore} from '../../billing_service/repository/quota_reserve_repository.js';
-import {
-  preConsumeBilling,
-  settleBilling,
-  type BillingSessionDeps,
-} from '../../billing_service/service/billing_session.js';
+import type {UsageStore} from '../../billing_service/repository/usage_repository.js';
 import {
   NotifyType,
   type UserNotificationService,
@@ -67,19 +65,15 @@ import {
 import {
   calculateImageSettlementQuota,
   extractOutboundImageCount,
-  recheckOutboundImageBilling,
 } from '../../billing_service/service/image_billing_service.js';
 import {prepareModelPricing} from '../../billing_service/service/pricing_engine.js';
-import {validateRequestBillingMultipliers} from '../../billing_service/service/request_validation.js';
+import {validateRequestQuantities} from '../../billing_service/service/request_validation.js';
 import {calculateTextQuotaSummary} from '../../billing_service/service/text_quota_service.js';
 import {
   TOOL_PRICE_OPTION_KEY,
   buildToolPriceIndex,
 } from '../../billing_service/service/tool_pricing.js';
-import {
-  chargeViolationFeeIfNeeded,
-  normalizeViolationFeeError,
-} from '../../billing_service/service/violation_fee_service.js';
+import {normalizeViolationFeeError} from '../../billing_service/service/violation_fee_service.js';
 import {
   CHANNEL_STATUS_AUTO_DISABLED,
   CHANNEL_STATUS_ENABLED,
@@ -157,7 +151,7 @@ export interface RelayServiceDeps {
   readonly tokenCache: TokenCacheManager;
   readonly authCache: AuthCacheManager;
   readonly logService: LogService;
-  readonly quotaStore: QuotaAccountingStore;
+  readonly usageStore: UsageStore;
   readonly notificationService?: UserNotificationService;
   readonly requestPluginHooks?: RequestPluginHooks;
   readonly affinityResolver?: ChannelAffinityResolver;
@@ -585,6 +579,8 @@ async function parseAndValidateProtocolPayload(params: {
     detectedFormat = RELAY_FORMAT_OPENAI_RESPONSES;
   } else if (effectiveMode === RelayMode.Gemini) {
     detectedFormat = RELAY_FORMAT_GEMINI;
+  } else if (effectiveMode === RelayMode.Decisions) {
+    detectedFormat = RELAY_FORMAT_OPENAI_DECISIONS;
   } else if (effectiveMode === RelayMode.Embeddings) {
     detectedFormat = RELAY_FORMAT_EMBEDDING;
   } else if (effectiveMode === RelayMode.Rerank) {
@@ -619,7 +615,7 @@ async function parseAndValidateProtocolPayload(params: {
   }
 
   const rawRecord = rawJson as Record<string, unknown>;
-  validateRequestBillingMultipliers(rawRecord, {isImageRequest: false});
+  validateRequestQuantities(rawRecord, {isImageRequest: false});
 
   // 1. Anthropic Messages (`POST /v1/messages`)
   if (isAnthropicEndpoint) {
@@ -901,6 +897,31 @@ async function parseAndValidateProtocolPayload(params: {
           isResponsesTarget: false,
         });
       },
+    };
+  }
+
+  if (effectiveMode === RelayMode.Decisions) {
+    const request = parseDecisionRequest(rawRecord);
+    return {
+      relayFormat: RELAY_FORMAT_OPENAI_DECISIONS,
+      relayMode: effectiveMode,
+      isStream: false,
+      shouldIncludeUsage: true,
+      reasoningEffort: '',
+      imageRequestCount: 0,
+      tokenCountMeta: extractDecisionTokenCountMeta(request),
+      buildAttemptBody: (curReq, adaptor, info, _raw, ctx) =>
+        runStandardPostConvertPipeline({
+          req: curReq,
+          info,
+          adaptor,
+          jsonText: JSON.stringify({
+            ...request,
+            model: info.getUpstreamModelName(),
+          }),
+          ctx,
+          isResponsesTarget: false,
+        }),
     };
   }
 
@@ -1206,15 +1227,6 @@ export class RelayService {
     return adaptor;
   }
 
-  private getBillingSessionDeps(): BillingSessionDeps {
-    return {
-      store: this.deps.quotaStore,
-      optionCenter: this.deps.optionCenter,
-      notificationService: this.deps.notificationService,
-      onLog: this.deps.onLog,
-    };
-  }
-
   private async settleRelayConsumption(
     info: RelayInfo,
     channelId: number,
@@ -1254,18 +1266,12 @@ export class RelayService {
       info.noteQuotaClamp(summary.firstClamp);
     }
 
-    await this.deps.quotaStore.updateUserUsedQuotaAndRequestCount(
-      info.userId,
-      summary.quota,
-    );
-    if (summary.quota > 0) {
-      await this.deps.quotaStore.updateChannelUsedQuota(
-        channelId,
-        summary.quota,
-      );
-    }
-
-    await settleBilling(info, summary.quota, this.getBillingSessionDeps());
+    await this.deps.usageStore.record({
+      userId: info.userId,
+      tokenId: info.tokenId,
+      channelId,
+      quota: summary.quota,
+    });
 
     const useTimeSeconds = Math.floor((Date.now() - info.startTimeMs) / 1000);
 
@@ -1277,10 +1283,7 @@ export class RelayService {
       quota: summary.quota,
       useTimeSeconds,
       upstreamRequestId,
-      modelRatio: summary.modelRatio,
-      completionRatio: summary.completionRatio,
       cacheTokens: summary.cacheTokens,
-      cacheRatio: summary.cacheRatio,
       modelPrice: summary.modelPrice,
       quotaSummary: summary,
     });
@@ -1299,7 +1302,6 @@ export class RelayService {
 
   private async maybeAutoEnableChannel(
     channelId: number,
-    usingKey: string,
     observedStatusBeforeRequest: number,
   ): Promise<void> {
     const autoEnableOn = this.deps.optionCenter.getBool(
@@ -1319,9 +1321,8 @@ export class RelayService {
     }
 
     if (shouldEnableChannel(null, statusToCheck, autoEnableOn)) {
-      await this.deps.channelCache.updateChannelOrKeyStatus({
+      await this.deps.channelCache.updateChannelStatus({
         channelId,
-        usingKey,
         status: CHANNEL_STATUS_ENABLED,
         reason: '',
       });
@@ -1369,9 +1370,8 @@ export class RelayService {
         ?.notifyChannelDisabled(selected.channelId)
         .catch(() => undefined);
       void this.deps.channelCache
-        .updateChannelOrKeyStatus({
+        .updateChannelStatus({
           channelId: selected.channelId,
-          usingKey: selected.isMultiKey ? selected.apiKey : '',
           status: CHANNEL_STATUS_AUTO_DISABLED,
           reason: maskedReason,
         })
@@ -1485,10 +1485,7 @@ export class RelayService {
       recordIpLog,
       clientIp: ctx.clientIp,
       tokenId: isPlayground ? 0 : relayAuth.token.id,
-      tokenKey: isPlayground ? '' : relayAuth.token.key,
       tokenName: isPlayground ? 'playground' : relayAuth.token.name,
-      tokenUnlimited: isPlayground ? false : relayAuth.token.unlimitedQuota,
-      isPlayground,
       relayMode: parsedProtocol.relayMode,
       relayFormat: parsedProtocol.relayFormat,
       rawOriginalUrl,
@@ -1503,10 +1500,7 @@ export class RelayService {
       parsedProtocol.relayMode === RelayMode.ImagesGenerations ||
       parsedProtocol.relayMode === RelayMode.ImagesEdits;
     info.imageRequestCount = parsedProtocol.imageRequestCount;
-    info.userEmail = relayAuth.user.email;
     info.userSetting = relayAuth.user.parsedSetting;
-    info.userQuota = relayAuth.user.quota;
-    info.tokenRemainQuota = isPlayground ? 0 : relayAuth.token.remainQuota;
     info.activeToolPriceIndex = buildToolPriceIndex(
       this.deps.optionCenter.get(TOOL_PRICE_OPTION_KEY),
     );
@@ -1537,7 +1531,7 @@ export class RelayService {
       return;
     }
 
-    // Two-phase billing preparation & atomic pre-consumption (`prepareRequestBilling`)
+    // Prepare model pricing for usage reporting.
     const isMultipartInput = (req.header('content-type') ?? '')
       .toLowerCase()
       .includes('multipart/form-data');
@@ -1553,8 +1547,6 @@ export class RelayService {
         originModelName: info.originModelName,
         promptTokens: info.estimatePromptTokens,
         relayFormat: info.relayFormat,
-        userSetting: info.userSetting,
-        tokenCountMeta: parsedProtocol.tokenCountMeta,
         isImageRequest: info.isImageRequest,
         imageRequestN: info.imageRequestCount,
         requestContext,
@@ -1564,14 +1556,6 @@ export class RelayService {
       info.billingModelName = prepared.billingModelName;
       info.priceData = prepared.priceData;
       info.tieredSnapshot = prepared.tieredSnapshot;
-
-      if (!info.priceData.freeModel) {
-        await preConsumeBilling(
-          info.priceData.quotaToPreConsume,
-          info,
-          this.getBillingSessionDeps(),
-        );
-      }
     } catch (err) {
       const apiErr =
         err instanceof NewApiError
@@ -1646,8 +1630,7 @@ export class RelayService {
         }
 
         try {
-          currentSelected = await setupContextForSelectedChannel({
-            channelCache: this.deps.channelCache,
+          currentSelected = setupContextForSelectedChannel({
             channel: reselection.channel,
             originModelName: info.originModelName,
             retryParam,
@@ -1791,12 +1774,7 @@ export class RelayService {
               info.outboundContentTypeOverride ?? req.header('Content-Type'),
             adaptor,
           });
-          await recheckOutboundImageBilling({
-            info,
-            outboundImageCount: outImgCount,
-            optionCenter: this.deps.optionCenter,
-            onSysError: (line) => this.deps.onLog?.(`[SYS_ERR] ${line}`),
-          });
+          info.imageRequestCount = outImgCount;
         }
 
         if (
@@ -1887,12 +1865,9 @@ export class RelayService {
             attemptUsage,
             getRequestContext(req).upstreamRequestId,
           );
-        } else if (info.billing) {
-          await settleBilling(info, 0, this.getBillingSessionDeps());
         }
         await this.maybeAutoEnableChannel(
           currentSelected.channelId,
-          currentSelected.isMultiKey ? currentSelected.apiKey : '',
           observedStatusBefore,
         );
         const latencyMs = Math.max(1, Date.now() - info.startTimeMs);
@@ -1980,21 +1955,6 @@ export class RelayService {
       latencyMs: Math.max(1, Date.now() - info.startTimeMs),
     });
 
-    // Refund pre-consumed reservation idempotently, then charge Grok violation fee if triggered (`refundFailedRequestBilling`)
-    if (info.billing) {
-      await info.billing.refund();
-    }
-    await chargeViolationFeeIfNeeded({
-      info,
-      channelId: currentSelected.channelId,
-      apiErr: finalErr,
-      upstreamRequestId: getRequestContext(req).upstreamRequestId,
-      optionCenter: this.deps.optionCenter,
-      store: this.deps.quotaStore,
-      logService: this.deps.logService,
-      notificationService: this.deps.notificationService,
-      onLog: this.deps.onLog,
-    });
     const maskedMessage = finalErr.maskSensitiveError([
       currentSelected.apiKey,
       currentSelected.baseUrl,

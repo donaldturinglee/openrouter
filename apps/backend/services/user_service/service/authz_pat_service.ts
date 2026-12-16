@@ -1,5 +1,5 @@
 import * as crypto from 'node:crypto';
-import {and, asc, desc, eq, sql} from 'drizzle-orm';
+import {and, asc, desc, eq, sql, isNull} from 'drizzle-orm';
 import type {NextFunction, Request, RequestHandler, Response} from 'express';
 
 import {USER_ROLE} from '../../../api/enums/user_role.js';
@@ -23,13 +23,15 @@ import {
 } from '../../../framework/web/request_context.js';
 import {type ChannelRow} from '../../channel_service/domain/channel.js';
 import {
-  authzRoles,
-  casbinRule,
+  roles,
+  userRoles,
+  permissions,
+  rolePermissions,
   userAccessTokens,
-  type CasbinRuleRow,
   type UserAccessTokenRow,
 } from '../domain/access_token_rbac.js';
-import {users} from '../domain/user.js';
+import {accounts, users} from '../domain/user.js';
+import {userLevel} from '../repository/user_repository.js';
 import type {ResolvedPatOwnerForAudit} from './audit_log_service.js';
 
 /** Prefix for all scoped Personal Access Tokens (`ROADMAP.md:353`). */
@@ -101,13 +103,13 @@ export interface PatCatalogResourceDef {
 }
 
 /**
- * Exact **11 static PAT resources in 3 groups** (`ROADMAP.md:354`):
- * - `self` (5): `profile`, `account_security`, `token`, `usage_log`, `wallet`
+ * Exact **10 static PAT resources in 3 groups** (`ROADMAP.md:354`):
+ * - `self` (4): `profile`, `account_security`, `token`, `usage_log`
  * - `admin` (3): `user`, `model_meta`, `admin_log`
  * - `system` (3): `system_option`, `oauth_provider`, `plugin_admin`
  */
 export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
-  // Group 1: `self` (5 resources)
+  // Group 1: `self` (4 resources)
   {
     resource: 'profile',
     group: 'self',
@@ -137,14 +139,6 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
     group: 'self',
     label: 'Personal Usage & Audit Logs',
     actions: ['read'],
-    minRole: USER_ROLE.COMMON,
-    source: 'static',
-  },
-  {
-    resource: 'wallet',
-    group: 'self',
-    label: 'Daily Check-In',
-    actions: ['read', 'write'],
     minRole: USER_ROLE.COMMON,
     source: 'static',
   },
@@ -179,7 +173,7 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
   {
     resource: 'system_option',
     group: 'system',
-    label: 'System Options & Upstream Ratio Sync',
+    label: 'System Options',
     actions: ['read', 'write'],
     minRole: USER_ROLE.ROOT,
     source: 'static',
@@ -195,7 +189,7 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
   {
     resource: 'plugin_admin',
     group: 'system',
-    label: 'Built-in Request Processing',
+    label: 'Rules',
     actions: ['read', 'write'],
     minRole: USER_ROLE.ROOT,
     source: 'static',
@@ -203,7 +197,7 @@ export const STATIC_PAT_RESOURCES: readonly PatCatalogResourceDef[] = [
 ] as const;
 
 /**
- * Dynamic `authz.Catalog()` Casbin RBAC resources (`ROADMAP.md:354-355`):
+ * Dynamic `authz.Catalog()` RBAC resources (`ROADMAP.md:354-355`):
  * Default `admin` baseline grants **ONLY** `channel:{read,operate,write}` (NOT `channel:sensitive_write`,
  * `channel:secret_view` or `audit:read`!).
  * `channel:secret_view` is root-only (`actionMinRoles: {secret_view: 100}`).
@@ -229,13 +223,6 @@ export const AUTHZ_RBAC_CATALOG: readonly PatCatalogResourceDef[] = [
     source: 'authz',
   },
 ] as const;
-
-/** Default `admin` (`role = 10`) Casbin baseline: ONLY `channel:{read,operate,write}` (`ROADMAP.md:355`). */
-export const DEFAULT_ADMIN_RBAC_BASELINE = new Set<string>([
-  'channel:read',
-  'channel:operate',
-  'channel:write',
-]);
 
 // ============================================================================
 // 4-Bucket `channelHasSensitiveChanges` Classification (`ROADMAP.md:355`)
@@ -277,7 +264,7 @@ export const CHANNEL_SENSITIVE_FIELDS = [
   'header_override',
 ] as const;
 
-/** Bucket 4: Exact **13 non-sensitive fields** permitted under `channel:write` (`ROADMAP.md:355`). */
+/** Bucket 4: Exact **11 non-sensitive fields** permitted under `channel:write` (`ROADMAP.md:355`). */
 export const CHANNEL_NON_SENSITIVE_FIELDS = [
   'name',
   'models',
@@ -290,8 +277,6 @@ export const CHANNEL_NON_SENSITIVE_FIELDS = [
   'tag',
   'remark',
   'other_info',
-  'channel_info',
-  'multi_key_mode',
 ] as const;
 
 const CAMEL_TO_SNAKE_CHANNEL_FIELDS: Readonly<Record<string, string>> = {
@@ -304,8 +289,6 @@ const CAMEL_TO_SNAKE_CHANNEL_FIELDS: Readonly<Record<string, string>> = {
   autoBan: 'auto_ban',
   testModel: 'test_model',
   otherInfo: 'other_info',
-  channelInfo: 'channel_info',
-  multiKeyMode: 'multi_key_mode',
 };
 
 const READONLY_SET = new Set<string>(CHANNEL_READONLY_FIELDS);
@@ -388,7 +371,7 @@ function existingSensitiveValue(
  * - `status` -> operational (`channel:operate`).
  * - 10 sensitive fields -> `hasSensitiveChanges = true` (`channel:sensitive_write`).
  *   (On updates, passing an empty `key: ""` or unchanged sensitive value does NOT count as a change.)
- * - 13 non-sensitive fields -> `hasNonSensitiveChanges = true` (`channel:write`).
+ * - 11 non-sensitive fields -> `hasNonSensitiveChanges = true` (`channel:write`).
  * - **Fail-closed**: ANY unknown field not in `(readOnly ∪ operational ∪ nonSensitive ∪ sensitive)`
  *   immediately sets `hasSensitiveChanges = true` (`channel:sensitive_write`)!
  */
@@ -490,8 +473,31 @@ export function channelHasSensitiveChanges(
 export type PatRouteRule =
   | {readonly kind: 'any'}
   | {readonly kind: 'session'}
-  | {readonly kind: 'scope'; readonly scope: string; readonly altScope?: string}
+  | {
+      readonly kind: 'scope';
+      readonly scope: string;
+      readonly passwordScope?: string;
+    }
   | {readonly kind: 'authz_handled'};
+
+// POST /user/self accepts both profile updates and password changes.
+function requiredScopes(
+  rule: Extract<PatRouteRule, {kind: 'scope'}>,
+  body: unknown,
+): string[] {
+  if (
+    !rule.passwordScope ||
+    !body ||
+    typeof body !== 'object' ||
+    !('password' in body) ||
+    typeof body.password !== 'string' ||
+    !body.password
+  )
+    return [rule.scope];
+  if ('username' in body || 'display_name' in body)
+    return [rule.passwordScope, rule.scope];
+  return [rule.passwordScope];
+}
 
 interface CompiledPatRouteEntry {
   readonly methods: ReadonlySet<string> | null; // null = any HTTP method
@@ -543,7 +549,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
 
   // --- 2. `any` routes (any valid authenticated scoped PAT) ---
   routeRule(['GET', 'POST'], '/verify*', {kind: 'any'}),
-  routeRule(['GET'], '/pricing', {kind: 'any'}),
   routeRule(['GET'], '/status', {kind: 'any'}),
   routeRule(['GET'], '/notice', {kind: 'any'}),
   routeRule(['GET'], '/about', {kind: 'any'}),
@@ -561,7 +566,7 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['POST'], '/user/self', {
     kind: 'scope',
     scope: 'profile:write',
-    altScope: 'account_security:write',
+    passwordScope: 'account_security:write',
   }),
 
   // `account_security`
@@ -623,10 +628,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   }),
   routeRule(['GET'], '/mj/self*', {kind: 'scope', scope: 'usage_log:read'}),
 
-  // `wallet`
-  routeRule(['GET'], '/user/checkin', {kind: 'scope', scope: 'wallet:read'}),
-  routeRule(['POST'], '/user/checkin', {kind: 'scope', scope: 'wallet:write'}),
-
   // --- 5. `scope` routes (`admin` group) ---
   routeRule(['GET'], '/user/2fa/stats', {kind: 'scope', scope: 'user:read'}),
   routeRule(['GET'], '/user/:id/oauth/bindings', {
@@ -658,7 +659,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
     scope: 'oauth_provider:write',
   }),
   routeRule(['POST'], '/user/manage', {kind: 'scope', scope: 'user:write'}),
-  routeRule(['POST'], '/user/:id/quota', {kind: 'scope', scope: 'user:write'}),
   routeRule(['POST', 'DELETE'], '/user/:id', {
     kind: 'scope',
     scope: 'user:write',
@@ -666,6 +666,7 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   routeRule(['POST'], '/user', {kind: 'scope', scope: 'user:write'}),
 
   // `model_meta`
+  routeRule(['GET'], '/pricing', {kind: 'scope', scope: 'model_meta:read'}),
   routeRule(['GET'], '/models*', {kind: 'scope', scope: 'model_meta:read'}),
   routeRule(['POST', 'DELETE'], '/models*', {
     kind: 'scope',
@@ -707,14 +708,6 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
     kind: 'scope',
     scope: 'system_option:write',
   }),
-  routeRule(['GET'], '/ratio_sync/*', {
-    kind: 'scope',
-    scope: 'system_option:read',
-  }),
-  routeRule(['POST'], '/ratio_sync/*', {
-    kind: 'scope',
-    scope: 'system_option:write',
-  }),
   routeRule(['GET'], '/custom-oauth-provider*', {
     kind: 'scope',
     scope: 'oauth_provider:read',
@@ -725,9 +718,15 @@ const COMPILED_PAT_ROUTE_RULES: readonly CompiledPatRouteEntry[] = [
   }),
 
   // --- 7. Phase 10 Analytics, Perf Metrics, Cluster HA, and System Tasks ---
-  routeRule(['GET'], '/rankings', {kind: 'any'}),
   routeRule(['GET'], '/uptime/status', {kind: 'any'}),
-  routeRule(['GET'], '/perf-metrics*', {kind: 'any'}),
+  routeRule(['GET'], '/perf-metrics', {
+    kind: 'scope',
+    scope: 'model_meta:read',
+  }),
+  routeRule(['GET'], '/perf-metrics/summary', {
+    kind: 'scope',
+    scope: 'usage_log:read',
+  }),
   routeRule(['GET'], '/data/self*', {kind: 'scope', scope: 'usage_log:read'}),
   routeRule(['GET'], '/data*', {kind: 'scope', scope: 'admin_log:read'}),
   routeRule(['GET'], '/log/channel_affinity_usage_cache', {
@@ -834,13 +833,10 @@ function toPatVo(row: UserAccessTokenRow): PatListItemVo {
 }
 
 /**
- * Combined Flat 4-tuple Casbin RBAC + Scoped `nap_` Personal Access Token Service (`ROADMAP.md:353-355`).
+ * Role-based permission checks + Scoped `nap_` Personal Access Token Service (`ROADMAP.md:353-355`).
  */
 export class AuthzAndPatService {
   private readonly nowSeconds: () => number;
-  private cachedRules: CasbinRuleRow[] | null = null;
-  private rulesLoadedAtMs = 0;
-
   constructor(
     private readonly deps: {
       db: DatabaseClient;
@@ -850,72 +846,72 @@ export class AuthzAndPatService {
     this.nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   }
 
-  invalidateRbacCache(): void {
-    this.cachedRules = null;
-    this.rulesLoadedAtMs = 0;
-  }
-
-  async ensureDefaultRolesSeeded(): Promise<void> {
-    const nowSec = this.nowSeconds();
-    const defaults = [
-      {
-        code: 'root',
-        name: 'Super Administrator',
-        description: 'Full system superuser',
-        builtin: true,
-      },
-      {
-        code: 'admin',
-        name: 'Administrator',
-        description:
-          'Baseline channel read/operate/write with per-user Casbin allow/deny overrides',
-        builtin: true,
-      },
-      {
-        code: 'common',
-        name: 'Common User',
-        description: 'Standard self-service console account',
-        builtin: true,
-      },
-    ];
-    for (const r of defaults) {
-      await this.deps.db
-        .insert(authzRoles)
-        .values({
-          ...r,
-          createdAt: nowSec,
-          updatedAt: nowSec,
-        })
-        .onConflictDoNothing();
-    }
-  }
-
-  private async loadCasbinRules(): Promise<CasbinRuleRow[]> {
-    const nowMs = Date.now();
-    if (this.cachedRules && nowMs - this.rulesLoadedAtMs < 30_000) {
-      return this.cachedRules;
-    }
+  /** One query for the whole matrix. A deny on any assigned role wins. */
+  private async loadAccess(userId: number) {
     const rows = await this.deps.db
-      .select()
-      .from(casbinRule)
-      .where(eq(casbinRule.ptype, 'p'))
-      .orderBy(asc(casbinRule.id));
-    this.cachedRules = rows;
-    this.rulesLoadedAtMs = nowMs;
-    return rows;
+      .select({
+        level: roles.level,
+        owner: roles.ownerUserId,
+        resource: permissions.resource,
+        action: permissions.action,
+        effect: rolePermissions.effect,
+      })
+      .from(users)
+      .leftJoin(userRoles, eq(userRoles.userId, users.id))
+      .leftJoin(roles, eq(roles.id, userRoles.roleId))
+      .leftJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+      .leftJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .orderBy(asc(permissions.id));
+    if (!rows.length) return undefined;
+    const overrides: UserRbacOverrideEntry[] = [];
+    const grants = new Set<string>();
+    const allowed = new Set<string>();
+    const denied = new Set<string>();
+    let role: number = USER_ROLE.GUEST;
+    for (const row of rows) {
+      if (row.owner !== null && row.owner !== userId) continue;
+      if (row.owner === null)
+        role = Math.max(role, row.level ?? USER_ROLE.GUEST);
+      const {resource, action, effect} = row;
+      if (!resource || !action || !effect) continue;
+      if (row.owner === userId) overrides.push({resource, action, effect});
+      (effect === 'deny' ? denied : grants).add(`${resource}:${action}`);
+    }
+    for (const def of this.getAllCatalogDefinitions()) {
+      for (const action of def.actions) {
+        const key = `${def.resource}:${action}`;
+        if (
+          role >= (def.actionMinRoles?.[action] ?? def.minRole) &&
+          grants.has(key) &&
+          !denied.has(key)
+        )
+          allowed.add(key);
+      }
+    }
+    return {role, overrides, allowed};
   }
 
   /** Returns `authz.Catalog()` for `GET /api/authz/catalog` (`ROADMAP.md:355`). */
-  getAuthzCatalog(): Array<{
-    resource: string;
-    label: string;
-    actions: Array<{
-      action: string;
-      scope: string;
-      default_admin_granted: boolean;
-      root_only: boolean;
-    }>;
-  }> {
+  async getAuthzCatalog(): Promise<
+    Array<{
+      resource: string;
+      label: string;
+      actions: Array<{
+        action: string;
+        scope: string;
+        default_admin_granted: boolean;
+        root_only: boolean;
+      }>;
+    }>
+  > {
+    const rows = await this.deps.db
+      .select({resource: permissions.resource, action: permissions.action})
+      .from(roles)
+      .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id))
+      .innerJoin(permissions, eq(permissions.id, rolePermissions.permissionId))
+      .where(and(eq(roles.code, 'admin'), eq(rolePermissions.effect, 'allow')));
+    const grants = new Set(rows.map((r) => `${r.resource}:${r.action}`));
     return AUTHZ_RBAC_CATALOG.map((def) => ({
       resource: def.resource,
       label: def.label,
@@ -928,14 +924,14 @@ export class AuthzAndPatService {
           return {
             action: act,
             scope,
-            default_admin_granted: DEFAULT_ADMIN_RBAC_BASELINE.has(scope),
+            default_admin_granted: grants.has(scope),
             root_only: false,
           };
         }),
     }));
   }
 
-  /** Returns ALL merged resources (11 static + dynamic `authz.Catalog()`). */
+  /** Returns ALL merged resources (10 static + dynamic `authz.Catalog()`). */
   getAllCatalogDefinitions(): PatCatalogResourceDef[] {
     return [...STATIC_PAT_RESOURCES, ...AUTHZ_RBAC_CATALOG];
   }
@@ -952,70 +948,13 @@ export class AuthzAndPatService {
     return out;
   }
 
-  /**
-   * Evaluates whether `user` (`userId`, `role`) holds `(resource, action)` under:
-   * 1. `root` (`role >= 100`) short-circuiting as superuser (`ROADMAP.md:355`).
-   * 2. Static resource `minRole` / `actionMinRoles` baseline.
-   * 3. `authz.Catalog()` Casbin RBAC baseline (`admin` baseline ONLY grants `channel:{read,operate,write}`).
-   * 4. Incremental per-role (`role:admin`) & per-user (`user:<id>`) 4-tuple Casbin overrides where **`deny` ALWAYS wins**!
-   */
   async userHasPermission(
     user: {userId: number; role: number},
     resource: string,
     action: string,
   ): Promise<boolean> {
-    if (user.role >= USER_ROLE.ROOT) {
-      return true;
-    }
-
-    const allDefs = this.getAllCatalogDefinitions();
-    const def = allDefs.find(
-      (d) => d.resource === resource && d.actions.includes(action),
-    );
-    if (!def) {
-      return false;
-    }
-
-    const requiredMinRole = def.actionMinRoles?.[action] ?? def.minRole;
-    if (user.role < requiredMinRole) {
-      return false;
-    }
-
-    const scope = `${resource}:${action}`;
-    const rules = await this.loadCasbinRules();
-    const userSubject = `user:${user.userId}`;
-    const roleSubject =
-      user.role >= USER_ROLE.ADMIN ? 'role:admin' : 'role:common';
-
-    let hasExplicitAllow = false;
-    for (const rule of rules) {
-      if (
-        (rule.v0 === userSubject || rule.v0 === roleSubject) &&
-        rule.v1 === resource &&
-        rule.v2 === action
-      ) {
-        if (rule.v3 === 'deny') {
-          // `deny` ALWAYS wins (`ROADMAP.md:355`)!
-          return false;
-        }
-        if (rule.v3 === 'allow') {
-          hasExplicitAllow = true;
-        }
-      }
-    }
-
-    if (hasExplicitAllow) {
-      return true;
-    }
-
-    if (def.source === 'authz') {
-      return (
-        user.role >= USER_ROLE.ADMIN && DEFAULT_ADMIN_RBAC_BASELINE.has(scope)
-      );
-    }
-
-    // Static resource with `user.role >= requiredMinRole` and no `deny` rule
-    return true;
+    const access = await this.loadAccess(user.userId);
+    return access?.allowed.has(`${resource}:${action}`) ?? false;
   }
 
   /**
@@ -1045,7 +984,7 @@ export class AuthzAndPatService {
   /**
    * Express middleware `requirePermission(resource, action)` (`ROADMAP.md:355`):
    * Authenticates the caller via `resolveActor`, then enforces `actorHasPermission(actor, resource, action)`
-   * (live intersection of PAT scopes and Casbin RBAC!).
+   * (live intersection of PAT scopes and RBAC!).
    */
   createRequirePermissionMiddleware(
     resolveActor: RequestActorResolver,
@@ -1115,53 +1054,32 @@ export class AuthzAndPatService {
     };
   }
 
-  /** Gets per-user Casbin RBAC overrides + effective permissions for an admin user (`/users` `PermissionMatrix`). */
+  /** Gets per-user RBAC overrides + effective permissions for an admin user (`/users` `PermissionMatrix`). */
   async getUserRbacPermissions(targetUserId: number): Promise<{
     user_id: number;
     role: number;
     overrides: UserRbacOverrideEntry[];
     effective_permissions: Record<string, boolean>;
   }> {
-    const [target] = await this.deps.db
-      .select({id: users.id, role: users.role})
-      .from(users)
-      .where(eq(users.id, targetUserId))
-      .limit(1);
-    if (!target) {
+    const target = await this.loadAccess(targetUserId);
+    if (!target)
       throw new ResponseError({statusCode: 404, message: 'User not found'});
-    }
-
-    const rules = await this.loadCasbinRules();
-    const subject = `user:${targetUserId}`;
-    const overrides: UserRbacOverrideEntry[] = rules
-      .filter((r) => r.v0 === subject)
-      .map((r) => ({
-        resource: r.v1,
-        action: r.v2,
-        effect: r.v3 === 'deny' ? 'deny' : 'allow',
-      }));
-
     const effective: Record<string, boolean> = {};
     for (const def of AUTHZ_RBAC_CATALOG) {
-      for (const act of def.actions) {
-        const scope = `${def.resource}:${act}`;
-        effective[scope] = await this.userHasPermission(
-          {userId: target.id, role: target.role},
-          def.resource,
-          act,
-        );
+      for (const action of def.actions) {
+        const scope = `${def.resource}:${action}`;
+        effective[scope] = target.allowed.has(scope);
       }
     }
-
     return {
-      user_id: target.id,
+      user_id: targetUserId,
       role: target.role,
-      overrides,
+      overrides: target.overrides,
       effective_permissions: effective,
     };
   }
 
-  /** Replaces per-user 4-tuple Casbin overrides (`allow`/`deny`) for `targetUserId` (root-only). */
+  /** Replaces per-user overrides (`allow`/`deny`) for `targetUserId` (root-only). */
   async setUserRbacPermissions(params: {
     targetUserId: number;
     overrides: readonly UserRbacOverrideEntry[];
@@ -1170,21 +1088,6 @@ export class AuthzAndPatService {
     overrides: UserRbacOverrideEntry[];
     effective_permissions: Record<string, boolean>;
   }> {
-    const [target] = await this.deps.db
-      .select({id: users.id, role: users.role})
-      .from(users)
-      .where(eq(users.id, params.targetUserId))
-      .limit(1);
-    if (!target) {
-      throw new ResponseError({statusCode: 404, message: 'User not found'});
-    }
-    if (target.role >= USER_ROLE.ROOT) {
-      throw new ResponseError({
-        statusCode: 400,
-        message: 'Cannot modify RBAC overrides on root superuser',
-      });
-    }
-
     const validPairs = new Set<string>();
     for (const def of this.getAllCatalogDefinitions()) {
       for (const act of def.actions) {
@@ -1207,7 +1110,7 @@ export class AuthzAndPatService {
       if (item.effect !== 'allow' && item.effect !== 'deny') {
         throw new ResponseError({
           statusCode: 400,
-          message: `Invalid Casbin effect: ${String(item.effect)}`,
+          message: `Invalid permission effect: ${String(item.effect)}`,
         });
       }
       // If both allow & deny were passed in the same payload, `deny` wins!
@@ -1221,23 +1124,58 @@ export class AuthzAndPatService {
       }
     }
 
-    const subject = `user:${params.targetUserId}`;
+    const userId = params.targetUserId;
     await this.deps.db.transaction(async (tx) => {
-      await tx
-        .delete(casbinRule)
-        .where(and(eq(casbinRule.ptype, 'p'), eq(casbinRule.v0, subject)));
-      for (const entry of dedup.values()) {
-        await tx.insert(casbinRule).values({
-          ptype: 'p',
-          v0: subject,
-          v1: entry.resource,
-          v2: entry.action,
-          v3: entry.effect,
+      const [target] = await tx
+        .select({role: userLevel})
+        .from(users)
+        .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+        .for('update');
+      if (!target)
+        throw new ResponseError({statusCode: 404, message: 'User not found'});
+      if (target.role >= USER_ROLE.ROOT)
+        throw new ResponseError({
+          statusCode: 400,
+          message: 'Cannot modify RBAC overrides on root superuser',
         });
+      if (!dedup.size) {
+        await tx.delete(roles).where(eq(roles.ownerUserId, userId));
+        return;
       }
+      const now = this.nowSeconds();
+      const [personal] = await tx
+        .insert(roles)
+        .values({
+          code: `user:${userId}`,
+          name: 'User permissions',
+          ownerUserId: userId,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({target: roles.ownerUserId, set: {updatedAt: now}})
+        .returning({id: roles.id});
+      await tx
+        .insert(userRoles)
+        .values({userId, roleId: personal.id})
+        .onConflictDoNothing();
+      const ids = await tx.select().from(permissions);
+      const grants = ids.flatMap(({id, resource, action}) => {
+        const entry = dedup.get(`${resource}:${action}`);
+        return entry
+          ? [{roleId: personal.id, permissionId: id, effect: entry.effect}]
+          : [];
+      });
+      if (grants.length !== dedup.size)
+        throw new ResponseError({
+          statusCode: 400,
+          message: 'Unknown permission',
+        });
+      await tx
+        .delete(rolePermissions)
+        .where(eq(rolePermissions.roleId, personal.id));
+      await tx.insert(rolePermissions).values(grants);
     });
 
-    this.invalidateRbacCache();
     const updated = await this.getUserRbacPermissions(params.targetUserId);
     return {
       user_id: updated.user_id,
@@ -1248,7 +1186,7 @@ export class AuthzAndPatService {
 
   /**
    * `GET /api/user/access_tokens/catalog` (`ROADMAP.md:354`):
-   * Merges the 11 static resources in 3 groups with dynamic `authz.Catalog()`, filtered to ONLY
+   * Merges the 10 static resources in 3 groups with dynamic `authz.Catalog()`, filtered to ONLY
    * the actions the caller currently holds!
    */
   async getGrantablePatCatalogForUser(user: {
@@ -1265,6 +1203,7 @@ export class AuthzAndPatService {
       }>;
     }>;
   }> {
+    const access = await this.loadAccess(user.userId);
     const groupMap: Record<
       'self' | 'admin' | 'system',
       Array<{
@@ -1282,7 +1221,7 @@ export class AuthzAndPatService {
     for (const def of this.getAllCatalogDefinitions()) {
       const allowedActions: string[] = [];
       for (const act of def.actions) {
-        if (await this.userHasPermission(user, def.resource, act)) {
+        if (access?.allowed.has(`${def.resource}:${act}`)) {
           allowedActions.push(act);
         }
       }
@@ -1351,6 +1290,7 @@ export class AuthzAndPatService {
       });
     }
 
+    const access = await this.loadAccess(user.userId);
     for (const sc of normalized) {
       const parts = sc.split(':');
       if (parts.length !== 2 || !parts[0] || !parts[1]) {
@@ -1359,7 +1299,7 @@ export class AuthzAndPatService {
           message: `Malformed scope '${sc}'`,
         });
       }
-      const permitted = await this.userHasPermission(user, parts[0], parts[1]);
+      const permitted = access?.allowed.has(sc);
       if (!permitted) {
         throw new ResponseError({
           statusCode: 403,
@@ -1585,12 +1525,13 @@ export class AuthzAndPatService {
         expiresAt: userAccessTokens.expiresAt,
         userId: users.id,
         username: users.username,
-        role: users.role,
-        status: users.status,
+        role: userLevel,
+        status: accounts.status,
         deletedAt: users.deletedAt,
       })
       .from(userAccessTokens)
       .innerJoin(users, eq(userAccessTokens.userId, users.id))
+      .innerJoin(accounts, eq(accounts.userId, users.id))
       .where(eq(userAccessTokens.tokenHash, hash))
       .limit(1);
     const row = rows[0];
@@ -1613,7 +1554,7 @@ export class AuthzAndPatService {
    * Wraps the browser-session `RequestActorResolver` so `Authorization: Bearer nap_...` or bare `nap_...`
    * resolves cleanly into an `AuthenticatedActor` (`sessionId = "pat:<id>"`, `sessionVersion = 1`),
    * throttles `last_used_at`/`last_used_ip` updates to 60s, and enforces the **fail-closed PAT route rules**
-   * (`scope` / `session` / `any`, undeclared -> `403`, live intersection with Casbin RBAC!).
+   * (`scope` / `session` / `any`, undeclared -> `403`, live intersection with RBAC!).
    */
   wrapActorResolverWithPat(
     baseResolver: RequestActorResolver,
@@ -1623,7 +1564,39 @@ export class AuthzAndPatService {
     ): Promise<AuthenticatedActor | ActorResolutionOutcome | undefined> => {
       const rawToken = extractAuthorizationToken(req.header('authorization'));
       if (!rawToken || !rawToken.startsWith(PAT_PREFIX)) {
-        return baseResolver(req);
+        const result = await baseResolver(req);
+        const actor =
+          result && 'kind' in result
+            ? result.kind === 'authenticated'
+              ? result.actor
+              : undefined
+            : result;
+        if (!actor) return result;
+        // Browser requests and personal access tokens share the same live account grants.
+        // Session-only endpoints and channel-specific actions keep their dedicated checks.
+        const path = (req.originalUrl || req.url || '').split('?')[0];
+        if (!path.startsWith('/api/')) return result;
+        const rule = matchPatRouteRule(req.method, path.slice(4));
+        if (rule?.kind !== 'scope') return result;
+        const access = await this.loadAccess(actor.userId);
+        if (
+          !access ||
+          !requiredScopes(rule, req.body).every((scope) =>
+            access.allowed.has(scope),
+          )
+        ) {
+          return {
+            kind: 'rejected',
+            statusCode: 403,
+            code: 'PERMISSION_DENIED',
+            message: 'Insufficient permissions',
+          };
+        }
+        // Keep the route's minimum role check in sync with membership changes.
+        const live = {...actor, role: access.role};
+        return result && 'kind' in result
+          ? {kind: 'authenticated', actor: live}
+          : live;
       }
 
       if (!isValidPatSyntax(rawToken)) {
@@ -1639,10 +1612,19 @@ export class AuthzAndPatService {
       const rows = await this.deps.db
         .select({
           pat: userAccessTokens,
-          user: users,
+          user: {
+            id: users.id,
+            username: users.username,
+            role: userLevel,
+            email: accounts.email,
+            authVersion: accounts.authVersion,
+            status: accounts.status,
+            deletedAt: users.deletedAt,
+          },
         })
         .from(userAccessTokens)
         .innerJoin(users, eq(userAccessTokens.userId, users.id))
+        .innerJoin(accounts, eq(accounts.userId, users.id))
         .where(eq(userAccessTokens.tokenHash, tokenHash))
         .limit(1);
 
@@ -1693,7 +1675,7 @@ export class AuthzAndPatService {
 
       const patScopes = parseScopesJson(found.pat.scopes);
 
-      // Evaluate fail-closed PAT route rules when called on `/api/*` or root `/pricing`
+      // Evaluate fail-closed PAT route rules when called on `/api/*`
       const fullPath = (req.originalUrl || req.url || '').split('?')[0] ?? '/';
       if (fullPath.startsWith('/pg/') || fullPath === '/pg') {
         return {
@@ -1732,43 +1714,24 @@ export class AuthzAndPatService {
       }
 
       if (matchedRule.kind === 'scope') {
-        const candidateScopes = [
-          matchedRule.scope,
-          ...(matchedRule.altScope ? [matchedRule.altScope] : []),
-        ];
-        const heldScopes = candidateScopes.filter((sc) =>
-          patScopes.includes(sc),
-        );
-        if (heldScopes.length === 0) {
+        const scopes = requiredScopes(matchedRule, req.body);
+        const missing = scopes.find((scope) => !patScopes.includes(scope));
+        if (missing) {
           return {
             kind: 'rejected',
             statusCode: 403,
             code: 'PAT_SCOPE_DENIED',
-            message: `Personal access token lacks required scope '${matchedRule.scope}'`,
+            message: `Personal access token lacks required scope '${missing}'`,
           };
         }
-        let anyLivePermitted = false;
-        for (const sc of heldScopes) {
-          const [resource, action] = sc.split(':');
-          if (
-            resource &&
-            action &&
-            (await this.userHasPermission(
-              {userId: found.user.id, role: found.user.role},
-              resource,
-              action,
-            ))
-          ) {
-            anyLivePermitted = true;
-            break;
-          }
-        }
-        if (!anyLivePermitted) {
+        const access = await this.loadAccess(found.user.id);
+        const denied = scopes.find((scope) => !access?.allowed.has(scope));
+        if (denied) {
           return {
             kind: 'rejected',
             statusCode: 403,
             code: 'PAT_RBAC_INTERSECTION_DENIED',
-            message: `Account no longer holds permission '${matchedRule.scope}'`,
+            message: `Account no longer holds permission '${denied}'`,
           };
         }
       }

@@ -6,7 +6,7 @@ export const DEFAULT_QUOTA_PER_UNIT = 500_000;
 /** Supported quota display modes (`general_setting.quota_display_type`). */
 export const QUOTA_DISPLAY_TYPES = ['USD', 'CNY', 'TOKENS', 'CUSTOM'] as const;
 
-/** Runtime display format for quota balances and model pricing. */
+/** Runtime display format for usage and model pricing. */
 export type QuotaDisplayType = (typeof QUOTA_DISPLAY_TYPES)[number];
 
 /** Single-request quota upper bound (`math.MaxInt32`, approx $4,294.97 at default scale). */
@@ -15,13 +15,7 @@ export const MAX_QUOTA = 2_147_483_647;
 /** Single-request quota lower bound (`math.MinInt32`). */
 export const MIN_QUOTA = -2_147_483_648;
 
-/** Symmetric 53-bit JavaScript-safe integer bound for wallets and token limits (`2^53 - 1`). */
-export const MAX_WALLET_QUOTA = 9_007_199_254_740_991;
-
-/** Symmetric negative wallet quota bound (`-(2^53 - 1)`). */
-export const MIN_WALLET_QUOTA = -9_007_199_254_740_991;
-
-/** Maximum allowed value for `max_tokens`-family request multipliers (`Math.floor(MAX_QUOTA / 2)`). */
+/** Maximum allowed value for `max_tokens`-family request fields (`Math.floor(MAX_QUOTA / 2)`). */
 export const MAX_BOUNDED_REQUEST_TOKENS = 1_073_741_823;
 
 /** Maximum allowed image generation count `n` (`dto.MaxImageN`). */
@@ -33,15 +27,6 @@ export const MAX_TASK_DURATION_SECONDS = 3_600;
 /** Maximum billable tool calls counted on a single request (`relaycommon.MaxBillableToolCallCount`). */
 export const MAX_BILLABLE_TOOL_CALL_COUNT = 10_000;
 
-/** Fallback model ratio when unconfigured and `AcceptUnsetRatioModel` is enabled. */
-export const UNSET_MODEL_FALLBACK_RATIO = 37.5;
-
-/** Claude 1-hour prompt cache creation multiplier relative to 5-minute write ratio (`6 / 3.75 = 1.6`). */
-export const CLAUDE_CACHE_CREATION_1H_MULTIPLIER = 6 / 3.75;
-
-/** OpenAI 12-hour prompt cache creation multiplier relative to standard write ratio (`2.0`). */
-export const OPENAI_CACHE_CREATION_12H_MULTIPLIER = 2;
-
 const FLOAT64_EXACT_INTEGER_THRESHOLD = 4_503_599_627_370_496; // 2^52
 
 /** Reason why a quota conversion saturated at its domain boundary. */
@@ -49,10 +34,7 @@ export type QuotaClampKind = 'overflow' | 'underflow' | 'nan';
 
 /** Conversion operation identifier recorded in `QuotaClamp`. */
 export type QuotaConversionOp =
-  | 'QuotaFromFloat'
-  | 'QuotaRound'
-  | 'QuotaFromDecimal'
-  | 'WalletQuotaFromDecimal';
+  'QuotaFromFloat' | 'QuotaRound' | 'QuotaFromDecimal';
 
 /** Audit shape persisted to `other.admin_info.quota_saturation` on consume logs. */
 export interface QuotaSaturationAuditMap {
@@ -254,18 +236,6 @@ function strictQuotaResult(result: {
   return result.quota;
 }
 
-/** Validates that an integer wallet quota does not exceed `MAX_WALLET_QUOTA` (`common.ValidateWalletQuota`). */
-export function validateWalletQuota(quota: number): void {
-  if (
-    !Number.isFinite(quota) ||
-    Math.trunc(quota) !== quota ||
-    quota > MAX_WALLET_QUOTA ||
-    quota < MIN_WALLET_QUOTA
-  ) {
-    throw new Error(`wallet quota exceeds ${MAX_WALLET_QUOTA}`);
-  }
-}
-
 /**
  * Policy 1 (Checked): Truncates a floating-point quota toward zero and saturates within `[MIN_QUOTA, MAX_QUOTA]`.
  */
@@ -360,30 +330,4 @@ export function quotaFromDecimalStrict(
   onSysError?: QuotaSysErrorLogger,
 ): number {
   return strictQuotaResult(quotaFromDecimalChecked(value, onSysError));
-}
-
-/**
- * Policy 4 (Checked): Rounds a wallet `Decimal` half away from zero and saturates within `[-MAX_WALLET_QUOTA, +MAX_WALLET_QUOTA]`.
- */
-export function walletQuotaFromDecimalChecked(
-  value: Decimal,
-  onSysError?: QuotaSysErrorLogger,
-): {quota: number; clamp: QuotaClamp | null} {
-  return saturateDecimalBounded(
-    value,
-    'WalletQuotaFromDecimal',
-    MAX_WALLET_QUOTA,
-    MIN_WALLET_QUOTA,
-    onSysError,
-  );
-}
-
-/**
- * Policy 4 (Strict): Rounds a wallet `Decimal` half away from zero and throws `QuotaClamp` outside `±MAX_WALLET_QUOTA`.
- */
-export function walletQuotaFromDecimalStrict(
-  value: Decimal,
-  onSysError?: QuotaSysErrorLogger,
-): number {
-  return strictQuotaResult(walletQuotaFromDecimalChecked(value, onSysError));
 }

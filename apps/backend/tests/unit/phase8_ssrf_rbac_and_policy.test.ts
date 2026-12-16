@@ -119,12 +119,15 @@ describe('Phase 8 unit: dial-time SSRF protection, 4-bucket channel classifier, 
     ).toThrow(SsrfBlockedError);
   });
 
-  it('verifies the 4-bucket channelHasSensitiveChanges classifier (10 sensitive, 13 non-sensitive, 1 operational, 7 stripped read-only, unknown fails closed)', () => {
+  it('verifies the 4-bucket channelHasSensitiveChanges classifier (10 sensitive, 11 non-sensitive, 1 operational, 7 stripped read-only, unknown fails closed)', () => {
     expect(CHANNEL_READONLY_FIELDS).toHaveLength(7);
     expect(CHANNEL_OPERATIONAL_FIELDS).toHaveLength(1);
     expect(CHANNEL_SENSITIVE_FIELDS).toHaveLength(10);
-    expect(CHANNEL_NON_SENSITIVE_FIELDS).toHaveLength(13);
-    expect(STATIC_PAT_RESOURCES).toHaveLength(11);
+    expect(CHANNEL_NON_SENSITIVE_FIELDS).toHaveLength(11);
+    expect(STATIC_PAT_RESOURCES).toHaveLength(10);
+    expect(STATIC_PAT_RESOURCES.map(({resource}) => resource)).not.toContain(
+      'wallet',
+    );
     expect(
       STATIC_PAT_RESOURCES.some(({resource}) =>
         resource.startsWith('subscription'),
@@ -166,15 +169,6 @@ describe('Phase 8 unit: dial-time SSRF protection, 4-bucket channel classifier, 
       paramOverride: '',
       headerOverride: '',
       remark: '',
-      channelInfo: {
-        is_multi_key: false,
-        multi_key_size: 0,
-        multi_key_status_list: null,
-        multi_key_disabled_reason: null,
-        multi_key_disabled_time: null,
-        multi_key_polling_index: 0,
-        multi_key_mode: '',
-      },
       settings: '',
     } satisfies ChannelRow;
 

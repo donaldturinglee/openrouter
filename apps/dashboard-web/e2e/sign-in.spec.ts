@@ -40,6 +40,31 @@ test('public pages only offer sign-in even with stale server settings', async ({
   await expect(page.locator('a[href="/forgot-password"]')).toBeVisible();
 });
 
+test('sign-in and password recovery share the same primary action size', async ({
+  page,
+}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto('/signin');
+  const signIn = page.getByTestId('signin-continue');
+  await expect(signIn).toHaveCSS('height', '40px');
+  await expect(signIn).toHaveCSS('border-radius', '10px');
+  const width = await signIn.evaluate(
+    (button) => button.getBoundingClientRect().width,
+  );
+  for (const path of [
+    '/forgot-password',
+    '/user/reset?email=sample%40example.com&token=sample',
+  ]) {
+    await page.goto(path);
+    const action = page.locator('main button').last();
+    await expect(action).toHaveCSS('height', '40px');
+    await expect(action).toHaveCSS('border-radius', '10px');
+    expect(
+      await action.evaluate((button) => button.getBoundingClientRect().width),
+    ).toEqual(width);
+  }
+});
+
 test('old registration URLs show the not-found page', async ({page}) => {
   for (const path of ['/register', '/sign-up?aff=sample']) {
     await page.goto(path);

@@ -41,7 +41,6 @@ interface AdminUserItem {
   role: number;
   status: number;
   email: string;
-  quota: number;
   used_quota: number;
   request_count: number;
   remark: string;
@@ -79,7 +78,7 @@ function getRoleBadge(role: number, t: (key: string) => string) {
   );
 }
 
-/** Admin user management page (`/users`): search, role assignment, enable/disable, quota adjustment, and CRUD. */
+/** Admin user management page (`/users`): search, role assignment, enable/disable, and CRUD. */
 export function UsersPage() {
   const {t, language} = useTranslation();
   const currency = useSystemConfigStore((state) => state.currency);
@@ -102,14 +101,6 @@ export function UsersPage() {
   const [formRemark, setFormRemark] = useState('');
   const [formRole, setFormRole] = useState(1);
   const [isMutating, setIsMutating] = useState(false);
-
-  // Quota Dialog state
-  const [quotaTarget, setQuotaTarget] = useState<AdminUserItem | null>(null);
-  const [quotaMode, setQuotaMode] = useState<'add' | 'subtract' | 'override'>(
-    'add',
-  );
-  const [quotaAmount, setQuotaAmount] = useState('500000');
-  const [isAdjustingQuota, setIsAdjustingQuota] = useState(false);
 
   // Admin RBAC `PermissionMatrix` Dialog state (`ROADMAP.md:363`)
   const [permTarget, setPermTarget] = useState<AdminUserItem | null>(null);
@@ -317,39 +308,6 @@ export function UsersPage() {
     }
   };
 
-  const handleAdjustQuota = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!quotaTarget) {
-      return;
-    }
-    const numericVal = Math.trunc(Number(quotaAmount));
-    if (!Number.isFinite(numericVal)) {
-      toast.error(t('Invalid parameters'));
-      return;
-    }
-    setIsAdjustingQuota(true);
-    try {
-      const res = await api.post<ApiEnvelope<null>>(
-        '/api/user/manage',
-        {
-          id: quotaTarget.id,
-          action: 'add_quota',
-          mode: quotaMode,
-          value: numericVal,
-        },
-        {skipErrorHandler: true},
-      );
-      requireServerSuccess(res.data);
-      toast.success(t('Quota updated'));
-      setQuotaTarget(null);
-      await reloadUsers();
-    } catch (error) {
-      handleServerError(error, t('Failed to adjust quota'));
-    } finally {
-      setIsAdjustingQuota(false);
-    }
-  };
-
   const items = pageData?.items ?? [];
   const total = pageData?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -362,7 +320,7 @@ export function UsersPage() {
             {t('Users')}
           </Heading>
           <Text as="p" size="small" className="mt-1 block text-ink-muted">
-            {t('Manage user accounts, roles, status, and quota balances')}
+            {t('Manage user accounts, roles, and status')}
           </Text>
         </div>
 
@@ -437,7 +395,7 @@ export function UsersPage() {
                   <th className="py-2.5 pr-4">{t('Email')}</th>
                   <th className="py-2.5 pr-4">{t('Role')}</th>
                   <th className="py-2.5 pr-4">{t('Status')}</th>
-                  <th className="py-2.5 pr-4">{t('Balance')}</th>
+                  <th className="py-2.5 pr-4">{t('Used Quota')}</th>
                   <th className="py-2.5 text-right">{t('Actions')}</th>
                 </tr>
               </thead>
@@ -475,7 +433,7 @@ export function UsersPage() {
                       </td>
                       <td className="py-3 pr-4 font-mono text-xs">
                         {formatQuotaWithCurrency(
-                          item.quota,
+                          item.used_quota,
                           currency,
                           language,
                         )}
@@ -490,17 +448,6 @@ export function UsersPage() {
                                 onClick={() => openEditDialog(item)}
                               >
                                 {t('Edit')}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="small"
-                                onClick={() => {
-                                  setQuotaTarget(item);
-                                  setQuotaMode('add');
-                                  setQuotaAmount('500000');
-                                }}
-                              >
-                                {t('Adjust quota')}
                               </Button>
                               {item.role < 100 && (
                                 <Button
@@ -718,75 +665,7 @@ export function UsersPage() {
         </Dialog>
       )}
 
-      {/* Quota Adjustment Dialog */}
-      {quotaTarget && (
-        <Dialog
-          title={`${t('Adjust quota')}: ${quotaTarget.username}`}
-          onClose={() => setQuotaTarget(null)}
-          width="small"
-        >
-          <Dialog.Body>
-            <form
-              id="admin-quota-form"
-              onSubmit={handleAdjustQuota}
-              className="space-y-4"
-            >
-              <FormControl id="quota-mode">
-                <FormControl.Label>{t('Mode')}</FormControl.Label>
-                <NativeSelect
-                  id="quota-mode"
-                  value={quotaMode}
-                  onChange={(e) =>
-                    setQuotaMode(
-                      e.target.value as 'add' | 'subtract' | 'override',
-                    )
-                  }
-                  block
-                >
-                  <NativeSelect.Option value="add">
-                    {t('Add')}
-                  </NativeSelect.Option>
-                  <NativeSelect.Option value="subtract">
-                    {t('Subtract')}
-                  </NativeSelect.Option>
-                  <NativeSelect.Option value="override">
-                    {t('Override')}
-                  </NativeSelect.Option>
-                </NativeSelect>
-              </FormControl>
-
-              <FormControl id="quota-amount" required>
-                <FormControl.Label>
-                  {t('Raw quota units')} (500,000 = $1.00)
-                </FormControl.Label>
-                <TextInput
-                  id="quota-amount"
-                  type="number"
-                  value={quotaAmount}
-                  onChange={(e) => setQuotaAmount(e.target.value)}
-                  block
-                />
-              </FormControl>
-            </form>
-          </Dialog.Body>
-          <Dialog.Footer>
-            <div className="flex justify-end gap-2">
-              <Button type="button" onClick={() => setQuotaTarget(null)}>
-                {t('Cancel')}
-              </Button>
-              <Button
-                type="submit"
-                form="admin-quota-form"
-                variant="primary"
-                disabled={isAdjustingQuota}
-              >
-                {isAdjustingQuota ? t('Updating...') : t('Confirm')}
-              </Button>
-            </div>
-          </Dialog.Footer>
-        </Dialog>
-      )}
-      {/* Casbin RBAC `PermissionMatrix` Dialog (`ROADMAP.md:363`) */}
+      {/* RBAC `PermissionMatrix` Dialog (`ROADMAP.md:363`) */}
       {permTarget && (
         <Dialog
           title={`${t('Admin RBAC Permissions')}: ${permTarget.username}`}

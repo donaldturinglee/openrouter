@@ -16,10 +16,6 @@ import {
 import type {SelectedChannelState} from '../../../framework/web/distribute_middleware.js';
 import {PriceData} from '../../billing_service/domain/price_data.js';
 import type {QuotaClamp} from '../../billing_service/domain/quota_math.js';
-import type {
-  BillingRelayContext,
-  BillingSession,
-} from '../../billing_service/service/billing_session.js';
 import type {TieredBillingSnapshot} from '../../billing_service/service/tiered_expr_runtime.js';
 import {
   BUILTIN_TOOL_FILE_SEARCH,
@@ -126,8 +122,6 @@ export interface ChannelMeta {
   channelType: number;
   channelId: number;
   channelName: string;
-  channelIsMultiKey: boolean;
-  channelMultiKeyIndex: number;
   channelBaseUrl: string;
   apiVersion: string;
   other: string;
@@ -172,23 +166,16 @@ export interface ResponseModelInfo {
  * Implements `@openrouter/relaykit`'s `ConvMeta` contract while separating request-scoped state
  * from per-attempt `channelMeta` (rebuilt on each retry).
  */
-export class RelayInfo implements ConvMeta, BillingRelayContext {
+export class RelayInfo implements ConvMeta {
   requestId = '';
   userId = 0;
   username = '';
-  userEmail = '';
   userSetting: UserSettingJson = {};
-  userQuota = 0;
   recordIpLog = false;
   clientIp = '';
   tokenId = 0;
-  tokenKey = '';
   tokenName = '';
-  tokenUnlimited = false;
-  tokenRemainQuota = 0;
-  isPlayground = false;
   isChannelTest = false;
-  forcePreConsume = false;
   isImageRequest = false;
   imageRequestCount = 0;
   settledImageCount: number | null = null;
@@ -207,12 +194,10 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
   disablePing = false;
   isClaudeBetaQuery = false;
 
-  // Phase 4 two-phase billing, pricing, and saturation state
-  finalPreConsumedQuota = 0;
+  // Pricing and usage state
   priceData: PriceData = new PriceData();
   tieredSnapshot: TieredBillingSnapshot | null = null;
   quotaClamp: QuotaClamp | null = null;
-  billing: BillingSession | null = null;
   builtInToolCounts: Record<string, number> = {};
   activeToolPriceIndex: ToolPriceIndex | null = null;
 
@@ -258,10 +243,7 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
     recordIpLog?: boolean;
     clientIp?: string;
     tokenId: number;
-    tokenKey: string;
     tokenName: string;
-    tokenUnlimited: boolean;
-    isPlayground?: boolean;
     isChannelTest?: boolean;
     relayMode: RelayModeValue;
     relayFormat: RelayFormat;
@@ -275,10 +257,7 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
     this.recordIpLog = init.recordIpLog ?? false;
     this.clientIp = init.clientIp ?? '';
     this.tokenId = init.tokenId;
-    this.tokenKey = init.tokenKey;
     this.tokenName = init.tokenName;
-    this.tokenUnlimited = init.tokenUnlimited;
-    this.isPlayground = init.isPlayground ?? false;
     this.isChannelTest = init.isChannelTest ?? false;
     this.relayMode = init.relayMode;
     this.relayFormat = init.relayFormat;
@@ -329,8 +308,6 @@ export class RelayInfo implements ConvMeta, BillingRelayContext {
       channelType: selected.channelType,
       channelId: selected.channelId,
       channelName: selected.channelName,
-      channelIsMultiKey: selected.isMultiKey,
-      channelMultiKeyIndex: selected.multiKeyIndex,
       channelBaseUrl: selected.baseUrl,
       apiVersion:
         selected.apiVersion ||

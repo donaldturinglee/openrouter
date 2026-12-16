@@ -10,8 +10,10 @@ import {
   RELAY_FORMAT_CLAUDE,
   RELAY_FORMAT_GEMINI,
   createEmptyUsage,
+  isPlainRecord,
   mergeUsageNonZero,
   serializeOpenAIRequest,
+  usageFromDecisionResponse,
   validUsage,
   type ChatCompletionsStreamResponse,
   type CompletionsStreamResponse,
@@ -637,6 +639,9 @@ export class OpenAIAdaptor implements ChannelAdaptor {
     const contentType = (
       upstreamResp.headers.get('content-type') ?? ''
     ).toLowerCase();
+    if (info.relayMode === RelayMode.Decisions) {
+      return this.handleSyncJsonResponse(res, upstreamResp, info);
+    }
     if (contentType.startsWith('text/event-stream')) {
       info.isStream = true;
     }
@@ -702,14 +707,17 @@ export class OpenAIAdaptor implements ChannelAdaptor {
     info.setFirstResponseTime();
     const rawText = rawBytes.toString('utf8');
 
+    const decisions = info.relayMode === RelayMode.Decisions;
     let parsedObj: Record<string, unknown>;
     try {
-      parsedObj = JSON.parse(rawText) as Record<string, unknown>;
+      const payload: unknown = JSON.parse(rawText);
+      if (!isPlainRecord(payload)) throw new Error('Expected an object');
+      parsedObj = payload;
     } catch {
       return {
         usage: null,
         error: new NewApiError('invalid upstream JSON response body', {
-          statusCode: 500,
+          statusCode: decisions ? 502 : 500,
           errorCode: ERROR_CODE_BAD_RESPONSE_BODY,
         }),
       };
@@ -757,7 +765,7 @@ export class OpenAIAdaptor implements ChannelAdaptor {
               param: errObj.param,
               code: errObj.code,
             },
-            upstreamResp.status || 500,
+            decisions ? 502 : upstreamResp.status || 500,
           ),
         };
       }
@@ -772,6 +780,21 @@ export class OpenAIAdaptor implements ChannelAdaptor {
           returned_model: textResp.model,
         };
       }
+    }
+
+    if (decisions) {
+      const usage = usageFromDecisionResponse(parsedObj);
+      if (!usage) {
+        return {
+          usage: null,
+          error: new NewApiError('Invalid upstream Decisions response', {
+            statusCode: 502,
+            errorCode: ERROR_CODE_BAD_RESPONSE_BODY,
+          }),
+        };
+      }
+      this.sendSyncJson(res, upstreamResp, info, rawBytes);
+      return {usage, error: null};
     }
 
     const usage = createEmptyUsage();
@@ -838,6 +861,16 @@ export class OpenAIAdaptor implements ChannelAdaptor {
       usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
     }
 
+    this.sendSyncJson(res, upstreamResp, info, patchedBodyBytes);
+    return {usage, error: null};
+  }
+
+  private sendSyncJson(
+    res: Response,
+    upstreamResp: globalThis.Response,
+    info: RelayInfo,
+    body: Buffer,
+  ): void {
     if (!info.isChannelTest) {
       // Forward safe upstream headers without `Content-Length` or `X-Oneapi-Request-Id`
       upstreamResp.headers.forEach((val, key) => {
@@ -856,10 +889,8 @@ export class OpenAIAdaptor implements ChannelAdaptor {
       if (!res.getHeader('Content-Type')) {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
       }
-      res.status(upstreamResp.status || 200).send(patchedBodyBytes);
+      res.status(upstreamResp.status || 200).send(body);
     }
-
-    return {usage, error: null};
   }
 
   private async handleStreamResponse(
@@ -1122,6 +1153,7 @@ export class OpenAIAdaptor implements ChannelAdaptor {
       'o3',
       'o3-mini',
       'o4-mini',
+      'gpt-6-luna',
       'text-embedding-3-small',
       'text-embedding-3-large',
       'text-embedding-ada-002',

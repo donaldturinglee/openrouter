@@ -1,14 +1,8 @@
-import {
-  Badge,
-  Button,
-  Card,
-  Heading,
-  Spinner,
-  Text,
-} from '@gamecrafters/base-ui/react';
+import {Badge, Card, Spinner, Text} from '@gamecrafters/base-ui/react';
 import {useState} from 'react';
 import useSWR from 'swr';
 
+import {LogScopeSwitch} from '@/features/usage-logs/LogScopeSwitch';
 import {useAuthStore} from '@/stores/auth';
 import {useTranslation} from '@/stores/locale';
 import {requireServerSuccess, type ApiEnvelope} from '@/utilities/error';
@@ -48,37 +42,20 @@ export function DrawingLogsPage() {
   );
 
   return (
-    <div className="space-y-6" data-testid="drawing-logs-page">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <Heading as="h1" size="large">
-            {t('Midjourney Drawing Logs')}
-          </Heading>
-          <Text size="small" className="mt-1 block text-ink-muted">
-            {t(
-              'View Midjourney async drawing prompts, actions, modes, and generated artwork',
-            )}
-          </Text>
-        </div>
+    <div className="space-y-4" data-testid="drawing-logs-page">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Text size="small" className="text-ink-muted">
+          {t(
+            'View Midjourney async drawing prompts, actions, modes, and generated artwork',
+          )}
+        </Text>
         {isAdmin && (
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              variant={scope === 'self' ? 'primary' : 'default'}
-              size="small"
-              onClick={() => setScope('self')}
-            >
-              {t('My Drawings')}
-            </Button>
-            <Button
-              type="button"
-              variant={scope === 'all' ? 'primary' : 'default'}
-              size="small"
-              onClick={() => setScope('all')}
-            >
-              {t('All Drawings')}
-            </Button>
-          </div>
+          <LogScopeSwitch
+            scope={scope}
+            onChange={setScope}
+            allLabel={t('All Drawings')}
+            selfLabel={t('My Drawings')}
+          />
         )}
       </div>
 

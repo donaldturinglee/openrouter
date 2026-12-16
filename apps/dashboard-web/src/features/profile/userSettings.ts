@@ -4,8 +4,6 @@ export type NotifyType = 'email' | 'webhook' | 'bark' | 'gotify';
 /** Normalized user setting payload sent to `POST /api/user/setting`. */
 export interface UserSettingsPayload {
   notify_type: NotifyType;
-  quota_warning_threshold: number;
-  quota_warning_enabled?: boolean;
   webhook_url: string;
   webhook_secret: string;
   notification_email: string;
@@ -15,7 +13,6 @@ export interface UserSettingsPayload {
   gotify_priority: number;
   upstream_model_update_notify_enabled: boolean;
   channel_notify_enabled?: boolean;
-  accept_unset_model_ratio_model: boolean;
   record_ip_log: boolean;
 }
 
@@ -49,14 +46,6 @@ export function parseNormalizedUserSettings(
 
   return {
     notify_type: notifyType,
-    quota_warning_threshold:
-      typeof parsed.quota_warning_threshold === 'number'
-        ? parsed.quota_warning_threshold
-        : 0,
-    quota_warning_enabled:
-      typeof parsed.quota_warning_enabled === 'boolean'
-        ? parsed.quota_warning_enabled
-        : undefined,
     webhook_url:
       typeof parsed.webhook_url === 'string' ? parsed.webhook_url : '',
     webhook_secret:
@@ -78,9 +67,6 @@ export function parseNormalizedUserSettings(
       typeof parsed.channel_notify_enabled === 'boolean'
         ? parsed.channel_notify_enabled
         : undefined,
-    accept_unset_model_ratio_model: Boolean(
-      parsed.accept_unset_model_ratio_model,
-    ),
     record_ip_log: Boolean(parsed.record_ip_log),
   };
 }

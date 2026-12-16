@@ -10,7 +10,7 @@ import {quotaData, type QuotaDataRow} from '../domain/quota_data.js';
 import type {OptionCenter} from './option_service.js';
 
 // ============================================================================
-// 1. Hourly `quota_data` Zero-Loss Buffer, Dashboards, Role-Isolated Sankey, & Rankings
+// 1. Hourly `quota_data` Zero-Loss Buffer, Dashboards & Role-Isolated Sankey
 // ============================================================================
 
 export interface QuotaSampleInput {
@@ -57,15 +57,6 @@ export interface TrafficSankeyResponse {
   readonly layers: readonly string[];
   readonly nodes: SankeyNodeVo[];
   readonly links: SankeyLinkVo[];
-}
-
-export interface ModelRankingItemVo {
-  readonly rank: number;
-  readonly model_name: string;
-  readonly request_count: number;
-  readonly token_used: number;
-  readonly quota_used: number;
-  readonly share_pct: number;
 }
 
 let activeGlobalQuotaFlusher: (() => Promise<void>) | null = null;
@@ -563,79 +554,6 @@ export class QuotaDataAnalyticsService {
       layers,
       nodes: [...nodeMap.values()],
       links: [...linkMap.values()],
-    };
-  }
-
-  /** Model Rankings (`GET /api/rankings`, `ROADMAP.md:411`). */
-  async queryModelRankings(params?: {
-    periodHours?: number;
-    limit?: number;
-  }): Promise<{
-    period_hours: number;
-    total_requests: number;
-    total_tokens: number;
-    items: ModelRankingItemVo[];
-  }> {
-    const periodHours = Math.min(
-      24 * 90,
-      Math.max(1, Math.trunc(params?.periodHours ?? 24 * 7)),
-    );
-    const limit = Math.min(100, Math.max(1, Math.trunc(params?.limit ?? 50)));
-    const nowSec = this.nowSeconds();
-    const rows = await this.loadMergedRows({
-      startTimestamp: nowSec - periodHours * 3600,
-      endTimestamp: nowSec + 3600,
-    });
-
-    let totalRequests = 0;
-    let totalTokens = 0;
-    const byModel = new Map<
-      string,
-      {request_count: number; token_used: number; quota_used: number}
-    >();
-
-    for (const r of rows) {
-      if (!r.modelName) continue;
-      totalRequests += r.count;
-      totalTokens += r.tokenUsed;
-      const m = byModel.get(r.modelName) ?? {
-        request_count: 0,
-        token_used: 0,
-        quota_used: 0,
-      };
-      m.request_count += r.count;
-      m.token_used += r.tokenUsed;
-      m.quota_used += r.quota;
-      byModel.set(r.modelName, m);
-    }
-
-    const sorted = [...byModel.entries()]
-      .sort(
-        (a, b) =>
-          b[1].token_used - a[1].token_used ||
-          b[1].request_count - a[1].request_count,
-      )
-      .slice(0, limit);
-
-    const items: ModelRankingItemVo[] = sorted.map(([modelName, agg], idx) => ({
-      rank: idx + 1,
-      model_name: modelName,
-      request_count: agg.request_count,
-      token_used: agg.token_used,
-      quota_used: agg.quota_used,
-      share_pct:
-        totalTokens > 0
-          ? Number(((agg.token_used / totalTokens) * 100).toFixed(2))
-          : totalRequests > 0
-            ? Number(((agg.request_count / totalRequests) * 100).toFixed(2))
-            : 0,
-    }));
-
-    return {
-      period_hours: periodHours,
-      total_requests: totalRequests,
-      total_tokens: totalTokens,
-      items,
     };
   }
 }

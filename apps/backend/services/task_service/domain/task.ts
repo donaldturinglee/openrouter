@@ -28,7 +28,7 @@ export function isTerminalTaskStatus(status: string): boolean {
 
 /**
  * Durable async tasks table (`tasks`, `ROADMAP.md:385-390`).
- * Settled or refunded atomically via SQL CAS `WHERE id = ? AND status = ?`.
+ * Final status and usage recorded atomically via SQL CAS `WHERE id = ? AND status = ?`.
  */
 export const tasks = pgTable(
   'tasks',

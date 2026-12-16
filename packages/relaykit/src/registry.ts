@@ -58,6 +58,7 @@ import {
   ConversionLossError,
   RELAY_FORMAT_CLAUDE,
   RELAY_FORMAT_EMBEDDING,
+  RELAY_FORMAT_OPENAI_DECISIONS,
   RELAY_FORMAT_GEMINI,
   RELAY_FORMAT_OPENAI,
   RELAY_FORMAT_OPENAI_AUDIO,
@@ -635,6 +636,10 @@ export function guessRelayFormatFromRequest(request: unknown): RelayFormat {
     return RELAY_FORMAT_RERANK;
   }
 
+  if (request.input !== undefined && Array.isArray(request.questions)) {
+    return RELAY_FORMAT_OPENAI_DECISIONS;
+  }
+
   if (
     request.messages === undefined &&
     (request.instructions !== undefined ||
@@ -714,6 +719,7 @@ export function inferResponseRelayFormat(response: unknown): RelayFormat {
   if (tagged) {
     return tagged;
   }
+  if (Array.isArray(response.answers)) return RELAY_FORMAT_OPENAI_DECISIONS;
   if (typeof response.type === 'string' && isPlainRecord(response.payload)) {
     return RELAY_FORMAT_OPENAI_RESPONSES;
   }

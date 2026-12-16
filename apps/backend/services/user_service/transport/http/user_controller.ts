@@ -570,57 +570,12 @@ export function createUserAndSessionRouter(deps: {
     const result = await deps.userService.adminManageUser(
       actor.role,
       parsed.data,
-      {
-        userId: actor.userId,
-        username: actor.username ?? '',
-        ip: ctx.clientIp || req.ip || '',
-      },
     );
     if (result) {
       sendApiSuccess(res, result);
     } else {
       sendApiSuccess(res);
     }
-  });
-
-  router.post('/user/:id/quota', adminAuth, async (req, res) => {
-    const targetId = Number(req.params.id);
-    if (!Number.isSafeInteger(targetId) || targetId <= 0) {
-      sendApiBusinessError(res, createMessage('Invalid parameters'));
-      return;
-    }
-    const body =
-      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-        ? (req.body as {
-            mode?: unknown;
-            value?: unknown;
-            quota?: unknown;
-            remark?: unknown;
-          })
-        : {};
-    const mode =
-      body.mode === 'add' ||
-      body.mode === 'subtract' ||
-      body.mode === 'override'
-        ? body.mode
-        : 'add';
-    const rawValue =
-      body.value !== undefined ? Number(body.value) : Number(body.quota);
-    const ctx = getRequestContext(req);
-    const actor = ctx.actor!;
-    const result = await deps.userService.adminAdjustUserQuota({
-      myRole: actor.role,
-      targetId,
-      modeRaw: mode,
-      valueRaw: rawValue,
-      ...(typeof body.remark === 'string' ? {remark: body.remark} : {}),
-      operator: {
-        userId: actor.userId,
-        username: actor.username ?? '',
-        ip: ctx.clientIp || req.ip || '',
-      },
-    });
-    sendApiSuccess(res, result);
   });
 
   const handleAdminCreateUser: RequestHandler = async (req, res) => {

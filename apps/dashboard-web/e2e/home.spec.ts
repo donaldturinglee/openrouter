@@ -47,14 +47,12 @@ test.describe('Home, Sign-In, 404, and Loading', () => {
 
     const header = page.locator('header').first();
     const footer = page.locator('footer').first();
+    await expect(
+      page.locator(
+        'a[href^="/pricing"], a[href^="/models"], a[href^="/rankings"]',
+      ),
+    ).toHaveCount(0);
 
-    // Header offers Models (/pricing), Rankings (/rankings), and Docs links
-    await expect(
-      header.getByRole('link', {name: /^(Models|模型)$/}),
-    ).toHaveAttribute('href', '/pricing');
-    await expect(
-      header.getByRole('link', {name: /^(Rankings|排行榜)$/}),
-    ).toHaveAttribute('href', '/rankings');
     await expect(
       header.getByRole('link', {name: /^(Docs|文档)$/}),
     ).toBeVisible();
@@ -145,9 +143,18 @@ test.describe('Home, Sign-In, 404, and Loading', () => {
     expect(await (await request).headerValue('accept-language')).toBe('zh-CN');
   });
 
-  test('renders OpenRouter-style split hero, featured models routing, 3-step SDK quickstart, and leaderboard filters', async ({
+  test('renders the SDK quickstart without fetching private model data', async ({
     page,
   }) => {
+    const privateRequests: string[] = [];
+    page.on('request', (request) => {
+      if (
+        /^\/api\/(?:pricing|models|vendors|perf-metrics|rankings)\b/.test(
+          new URL(request.url()).pathname,
+        )
+      )
+        privateRequests.push(request.url());
+    });
     await page.goto('/');
 
     await expect(page.getByTestId('hero-routed-model')).toHaveText(
@@ -168,8 +175,6 @@ test.describe('Home, Sign-In, 404, and Loading', () => {
       'Summarize an article',
     );
     await expect(page).toHaveURL('/');
-
-    await page.getByRole('tab', {name: /Deep Reasoning|深度推理/i}).click();
-    await expect(page.getByText('DeepSeek R1')).toBeVisible();
+    expect(privateRequests).toEqual([]);
   });
 });

@@ -12,7 +12,6 @@ import {
 } from '../../framework/security/passwords.js';
 import type {UserRow} from '../../services/user_service/domain/user.js';
 import {
-  INITIAL_ROOT_USER_QUOTA,
   checkUserExistsOrDeleted,
   createRootUser,
   ensureEmailAvailableInTx,
@@ -324,7 +323,6 @@ export interface CreateRootAccountParams {
   confirmPassword?: string;
   passwordAlgorithm?: PasswordHashAlgorithm;
   argon2Overrides?: Argon2Params;
-  quota?: number;
 }
 
 /**
@@ -376,7 +374,6 @@ export async function createRootAccount(
       email: normalizedEmail,
       displayName: username,
       passwordHash,
-      quota: params.quota ?? INITIAL_ROOT_USER_QUOTA,
     });
   });
 }

@@ -5,12 +5,9 @@ import {ShimmerText} from '@/components/feedback/ShimmerText';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 
-type LoadingVariant = 'overview' | 'catalog' | 'auth' | 'console';
+type LoadingVariant = 'overview' | 'auth' | 'console';
 
 function resolveLoadingVariant(pathname: string): LoadingVariant {
-  if (pathname.startsWith('/pricing') || pathname.startsWith('/rankings')) {
-    return 'catalog';
-  }
   if (
     pathname.startsWith('/signin') ||
     pathname.startsWith('/forgot-password') ||
@@ -25,7 +22,6 @@ function resolveLoadingVariant(pathname: string): LoadingVariant {
     pathname.startsWith('/channels') ||
     pathname.startsWith('/models') ||
     pathname.startsWith('/usage-logs') ||
-    pathname.startsWith('/wallet') ||
     pathname.startsWith('/system-settings')
   ) {
     return 'console';

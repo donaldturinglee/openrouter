@@ -135,7 +135,6 @@ export function buildPublicStatus(deps: {
     uptime_kuma_enabled: uptimeKumaEnabled,
     announcements_enabled: announcementsEnabled,
     faq_enabled: faqEnabled,
-    HeaderNavModules: optionCenter.get('HeaderNavModules'),
     SidebarModulesAdmin: optionCenter.get('SidebarModulesAdmin'),
     oidc_enabled: optionCenter.getBool('oidc.enabled'),
     oidc_client_id: optionCenter.get('oidc.client_id'),
@@ -155,16 +154,10 @@ export function buildPublicStatus(deps: {
     passkey_attachment: optionCenter.get('passkey.attachment_preference'),
     user_agreement_enabled: optionCenter.get('legal.user_agreement') !== '',
     privacy_policy_enabled: optionCenter.get('legal.privacy_policy') !== '',
-    checkin_enabled: optionCenter.getBool('checkin_setting.enabled'),
     log_export_enabled: optionCenter.getBool('log_setting.user_export_enabled'),
     log_max_range_days: optionCenter.getNumber(
       'log_setting.max_range_days',
       365,
-    ),
-    quota_remind_enabled: optionCenter.getBool('QuotaRemindEnabled'),
-    quota_remind_threshold: optionCenter.getNumber(
-      'QuotaRemindThreshold',
-      1000,
     ),
   };
 

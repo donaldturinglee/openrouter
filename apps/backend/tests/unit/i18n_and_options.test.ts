@@ -107,8 +107,11 @@ describe('Split i18n contract', () => {
 });
 
 describe('Dynamic configuration center modules and sensitive suffix filter', () => {
-  it('registers all 25 GlobalConfig modules and filters all 6 sensitive suffixes', () => {
-    expect(REGISTERED_CONFIG_MODULES).toHaveLength(25);
+  it('registers all 21 GlobalConfig modules and filters all 6 sensitive suffixes', () => {
+    expect(REGISTERED_CONFIG_MODULES).toHaveLength(21);
+    expect(REGISTERED_CONFIG_MODULES).not.toContain('task_pricing_setting');
+    expect(REGISTERED_CONFIG_MODULES).not.toContain('checkin_setting');
+    expect(REGISTERED_CONFIG_MODULES).not.toContain('quota_setting');
     expect(REGISTERED_CONFIG_MODULES).not.toContain('payment_setting');
 
     for (const key of [
@@ -133,7 +136,11 @@ describe('Dynamic configuration center modules and sensitive suffix filter', () 
     expect(visibleMap.has('billing_setting.task_billing_expr')).toBe(true);
     expect(visibleMap.has('theme.frontend')).toBe(false);
     expect(visibleMap.get('ResendKeyConfigured')).toBe('false');
-    expect(visibleMap.has('CompletionRatioMeta')).toBe(true);
+    expect(visibleMap.has('InputPrice')).toBe(true);
+    expect(visibleMap.has('CompletionRatioMeta')).toBe(false);
+    expect(visibleMap.has('ModelRatio')).toBe(false);
+    expect(visibleMap.has('ExposeRatioEnabled')).toBe(false);
+    expect(visibleMap.has('OutputPrice')).toBe(true);
     expect(visibleMap.has('billing_setting.billing_mode')).toBe(true);
     expect(visibleMap.has('billing_setting.billing_expr')).toBe(true);
 

@@ -43,8 +43,8 @@ export type SettingsCategoryId = (typeof SETTINGS_CATEGORIES)[number]['id'];
  * Settings grouped into 8 categories (`ROADMAP.md:426-434`):
  * - `site` (4): `system-info`, `notice`, `header-navigation`, `sidebar-modules`
  * - `auth` (5): `basic-auth`, `oauth`, `passkey`, `bot-protection`, `custom-oauth`
- * - `billing` (4): `quota`, `currency`, `model-pricing`, `checkin`
- * - `models` (4): `global`, `gemini`, `claude`, `grok`
+ * - `billing` (3): `quota`, `currency`, `model-pricing`
+ * - `models` (3): `global`, `gemini`, `claude`
  * - `request-policies` (2): `routing`, `health`
  * - `security` (3): `rate-limit`, `ssrf`, `token-limits`
  * - `content` (7): `dashboard`, `announcements`, `api-info`, `faq`, `uptime-kuma`, `chat`, `drawing`
@@ -97,16 +97,9 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
   {
     category: 'site',
     section: 'header-navigation',
-    title: 'Header Navigation Modules',
-    description:
-      'Control public, login-only, or disabled visibility for Pricing and Rankings.',
+    title: 'Documentation Link',
+    description: 'Set the documentation link shown in the site navigation.',
     fields: [
-      {
-        optionKey: 'HeaderNavModules',
-        label: 'HeaderNavModules JSON',
-        kind: 'json',
-        defaultValue: '{}',
-      },
       {
         optionKey: 'general_setting.docs_link',
         label: 'Documentation Link',
@@ -254,31 +247,18 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     ],
   },
 
-  // --- 3. `billing` (4) ---
+  // --- 3. `billing` (3) ---
   {
     category: 'billing',
     section: 'quota',
-    title: 'Quota & Pre-Consume Rules',
-    description:
-      'Configure base quota per unit and pre-consume trust thresholds.',
+    title: 'Usage Units',
+    description: 'Set the conversion rate for usage reports.',
     fields: [
       {
         optionKey: 'QuotaPerUnit',
         label: 'Quota Per USD Unit',
         kind: 'number',
         defaultValue: '500000',
-      },
-      {
-        optionKey: 'quota_setting.trust_quota_usd',
-        label: 'Trust Quota (USD)',
-        kind: 'number',
-        defaultValue: '10',
-      },
-      {
-        optionKey: 'quota_setting.pre_consume_multiplier',
-        label: 'Pre-Consume Multiplier',
-        kind: 'number',
-        defaultValue: '1',
       },
     ],
   },
@@ -314,57 +294,18 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
     section: 'model-pricing',
     title: 'Model Pricing & Tiered Expressions',
     description:
-      'Configure ModelRatio, ModelPrice, CompletionRatio, and billing_expr.',
+      'Configure token prices, per-request prices and tiered expressions.',
     fields: [
-      {
-        optionKey: 'ExposeRatioEnabled',
-        label: 'Expose /api/ratio_config Publicly',
-        kind: 'boolean',
-        defaultValue: 'false',
-      },
       {
         optionKey: 'tool_price_setting.prices',
         label: 'Tool Call Surcharges JSON',
         kind: 'json',
         defaultValue: '{}',
       },
-      {
-        optionKey: 'task_pricing_setting.vertex_resolution_4k_ratio',
-        label: 'Vertex 4K Video Ratios by Model',
-        kind: 'json',
-        defaultValue:
-          '{"veo-3.1":1.5,"veo-3.1-fast-generate":2.333333,"veo-3.1-generate":1.5}',
-      },
-    ],
-  },
-  {
-    category: 'billing',
-    section: 'checkin',
-    title: 'Daily Check-In Rewards',
-    description: 'Enable daily check-in quota grants and min/max bounds.',
-    fields: [
-      {
-        optionKey: 'checkin_setting.enabled',
-        label: 'Enable Daily Check-In',
-        kind: 'boolean',
-        defaultValue: 'false',
-      },
-      {
-        optionKey: 'checkin_setting.min_quota',
-        label: 'Minimum Check-In Quota',
-        kind: 'number',
-        defaultValue: '1000',
-      },
-      {
-        optionKey: 'checkin_setting.max_quota',
-        label: 'Maximum Check-In Quota',
-        kind: 'number',
-        defaultValue: '10000',
-      },
     ],
   },
 
-  // --- 4. `models` (4) ---
+  // --- 4. `models` (3) ---
   {
     category: 'models',
     section: 'global',
@@ -443,27 +384,6 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
         label: 'Default Max Tokens JSON',
         kind: 'json',
         defaultValue: '{"default":8192}',
-      },
-    ],
-  },
-  {
-    category: 'models',
-    section: 'grok',
-    title: 'xAI Grok Violation Fee Policy',
-    description:
-      'Configure content moderation violation deductions for xAI Grok.',
-    fields: [
-      {
-        optionKey: 'grok.violation_deduction_enabled',
-        label: 'Enable Violation Fee Deduction',
-        kind: 'boolean',
-        defaultValue: 'true',
-      },
-      {
-        optionKey: 'grok.violation_deduction_amount',
-        label: 'Violation Fee (USD)',
-        kind: 'number',
-        defaultValue: '0.05',
       },
     ],
   },
@@ -808,16 +728,9 @@ export const SYSTEM_SETTINGS_SECTIONS: readonly SettingsSectionSpec[] = [
   {
     category: 'operations',
     section: 'alerts',
-    title: 'Quota & Channel Alert Thresholds',
-    description:
-      'Configure low-quota reminders and admin notification targets.',
+    title: 'Channel Alerts',
+    description: 'Set the balance threshold for disabling a channel.',
     fields: [
-      {
-        optionKey: 'QuotaRemindThreshold',
-        label: 'Quota Reminder Threshold',
-        kind: 'number',
-        defaultValue: '1000',
-      },
       {
         optionKey: 'ChannelDisableThreshold',
         label: 'Channel Balance Disable Threshold',

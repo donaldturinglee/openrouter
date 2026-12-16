@@ -8,7 +8,7 @@ import {
 } from '@openrouter/relaykit';
 
 import {ChannelType} from '../../channel_service/domain/channel.js';
-import {DEFAULT_MODEL_RATIO} from '../../system_service/service/default_ratios.js';
+import {DEFAULT_PRICES} from '../../system_service/service/default_pricing.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import type {PriceData} from '../domain/price_data.js';
 import {
@@ -21,13 +21,11 @@ import {getQuotaPerUnit} from './pricing_engine.js';
 import {
   evaluateTieredExpr,
   resolveAutoExcludedTokenParams,
-  type RequestRuleTrace,
   type TieredBillingSnapshot,
 } from './tiered_expr_runtime.js';
 import {
   buildToolPriceIndex,
   calculateToolCallSurcharge,
-  getGeminiInputAudioPricePerMillionTokens,
   TOOL_PRICE_OPTION_KEY,
   type ToolSurchargeItem,
 } from './tool_pricing.js';
@@ -47,15 +45,7 @@ export interface TextQuotaSummary {
   audioTokens: number;
   outputAudioTokens: number;
   modelName: string;
-  completionRatio: number;
-  cacheRatio: number;
-  imageRatio: number;
-  modelRatio: number;
   modelPrice: number;
-  cacheCreationRatio: number;
-  cacheCreationRatio5m: number;
-  cacheCreationRatio1h: number;
-  cacheCreationRatio12h: number;
   quota: number;
   isClaudeUsageSemantic: boolean;
   usageSemantic: string;
@@ -67,40 +57,29 @@ export interface TextQuotaSummary {
   matchedTier?: string;
   billingUnit?: 'token' | 'request';
   fixedPrice?: number;
-  requestRules?: RequestRuleTrace[];
   hasBillableUsage: boolean;
   firstClamp: QuotaClamp | null;
 }
 
-function hasCustomModelRatio(modelName: string, currentRatio: number): boolean {
-  if (!Object.prototype.hasOwnProperty.call(DEFAULT_MODEL_RATIO, modelName)) {
-    return true;
-  }
-  return currentRatio !== DEFAULT_MODEL_RATIO[modelName];
-}
-
-/**
- * Back-calculates Claude prompt cache creation tokens from OpenRouter `usage.cost`
- * when default model ratios are in use (`new-api/service/quota.go:CalcOpenRouterCacheCreateTokens`).
- */
+// Infer unreported cache writes only when the upstream cost uses the built-in prices.
 export function calcOpenRouterCacheCreateTokens(
   usage: Usage,
   priceData: PriceData,
-  quotaPerUnit: number,
   onSysError?: QuotaSysErrorLogger,
 ): number {
-  if (priceData.cacheCreationRatio === 1 || quotaPerUnit <= 0) {
+  const prices = priceData.prices;
+  if (prices.CacheWritePrice === undefined || prices.InputPrice === undefined)
     return 0;
-  }
   const cost = typeof usage.cost === 'number' ? usage.cost : Number.NaN;
   if (!Number.isFinite(cost)) {
     return 0;
   }
 
-  const quotaPrice = priceData.modelRatio / quotaPerUnit;
-  const promptCacheCreatePrice = quotaPrice * priceData.cacheCreationRatio;
-  const promptCacheReadPrice = quotaPrice * priceData.cacheRatio;
-  const completionPrice = quotaPrice * priceData.completionRatio;
+  const quotaPrice = prices.InputPrice / 1_000_000;
+  const promptCacheCreatePrice = prices.CacheWritePrice / 1_000_000;
+  const promptCacheReadPrice =
+    (prices.CachedInputPrice ?? prices.InputPrice) / 1_000_000;
+  const completionPrice = (prices.OutputPrice ?? prices.InputPrice) / 1_000_000;
 
   const denom = promptCacheCreatePrice - quotaPrice;
   if (denom === 0) {
@@ -131,49 +110,28 @@ export function calculateAudioQuota(params: {
   inputAudioTokens: number;
   outputTextTokens: number;
   outputAudioTokens: number;
-  usePrice: boolean;
-  modelPrice: number;
-  modelRatio: number;
-  completionRatio: number;
-  audioRatio: number;
-  audioCompletionRatio: number;
+  inputCachedTokens?: number;
+  priceData: PriceData;
   quotaPerUnit: number;
   onSysError?: QuotaSysErrorLogger;
 }): {quota: number; clamp: QuotaClamp | null} {
-  if (params.usePrice) {
-    const quotaDec = new Decimal(params.modelPrice).mul(
-      new Decimal(params.quotaPerUnit),
+  const {priceData, quotaPerUnit} = params;
+  if (priceData.usePrice)
+    return quotaFromDecimalChecked(
+      new Decimal(priceData.modelPrice).mul(quotaPerUnit),
+      params.onSysError,
     );
-    return quotaFromDecimalChecked(quotaDec, params.onSysError);
-  }
-
-  const ratio = new Decimal(params.modelRatio);
-  let quotaDec = new Decimal(params.inputTextTokens)
-    .add(
-      new Decimal(params.outputTextTokens).mul(
-        new Decimal(params.completionRatio),
-      ),
-    )
-    .add(
-      new Decimal(params.inputAudioTokens).mul(new Decimal(params.audioRatio)),
-    )
-    .add(
-      new Decimal(params.outputAudioTokens)
-        .mul(new Decimal(params.audioRatio))
-        .mul(new Decimal(params.audioCompletionRatio)),
-    )
-    .mul(ratio);
-
-  const totalTokens =
-    params.inputTextTokens +
-    params.inputAudioTokens +
-    params.outputTextTokens +
-    params.outputAudioTokens;
-  if (!ratio.isZero() && totalTokens > 0 && quotaDec.lte(0)) {
-    quotaDec = new Decimal(1);
-  }
-
-  return quotaFromDecimalChecked(quotaDec, params.onSysError);
+  const cost = priceData.quotaForTokens(
+    {
+      input: params.inputTextTokens,
+      output: params.outputTextTokens,
+      cachedInput: params.inputCachedTokens,
+      audioInput: params.inputAudioTokens,
+      audioOutput: params.outputAudioTokens,
+    },
+    quotaPerUnit,
+  );
+  return quotaFromDecimalChecked(cost, params.onSysError);
 }
 
 /** Input parameters for `calculateTextQuotaSummary`. */
@@ -193,15 +151,7 @@ export interface CalculateTextQuotaInput {
   readonly onWarn?: (msg: string) => void;
 }
 
-/**
- * Computes final request settlement quota across all legacy and `tiered_expr` rules (`text_quota.go`):
- * - Subtracts image, Gemini audio, and (for non-Claude) cache-read & cache-write tokens from `baseTokens`, clamped `>= 0`.
- * - Bills Claude unlabeled + 5m writes at `1x` `CacheCreationRatio` and 1h writes at `1.6x`; non-Claude 12h writes at `2x`.
- * - Back-calculates OpenRouter Claude cache writes from `usage.cost` when default ratios apply.
- * - Bills output audio tokens (`outputAudio * audioRatio * audioCompletionRatio`) and Gemini audio input (`$/1M`).
- * - Applies `OtherRatios` BEFORE adding `ToolCallSurchargeQuota`.
- * - Enforces minimum charge of `1` quota ONLY on legacy billing when `!ratio.isZero() && hasBillableUsage()`, NEVER on `tiered_expr`!
- */
+// Cache reads and writes are included in OpenAI prompt totals but separate in Claude usage.
 export function calculateTextQuotaSummary(
   input: CalculateTextQuotaInput,
 ): TextQuotaSummary {
@@ -253,6 +203,10 @@ export function calculateTextQuotaSummary(
     !isClaudeUsageSemantic && !legacyClaudeDerived
       ? cacheWrite12hTokens(effectiveUsage.prompt_tokens_details)
       : 0;
+  cacheCreationTokens = Math.max(
+    cacheCreationTokens,
+    cacheCreationTokens5m + cacheCreationTokens1h + cacheCreationTokens12h,
+  );
   const imageTokens = effectiveUsage.prompt_tokens_details?.image_tokens ?? 0;
   const audioTokens = effectiveUsage.prompt_tokens_details?.audio_tokens ?? 0;
   const outputAudioTokens =
@@ -264,10 +218,20 @@ export function calculateTextQuotaSummary(
     promptTokens -= cacheTokens;
     const isUsingCustomSettings =
       priceData.usePrice ||
-      hasCustomModelRatio(input.billingModelName, priceData.modelRatio);
+      (
+        [
+          'InputPrice',
+          'OutputPrice',
+          'CachedInputPrice',
+          'CacheWritePrice',
+        ] as const
+      ).some(
+        (key) =>
+          priceData.prices[key] !== DEFAULT_PRICES[key][input.billingModelName],
+      );
     if (
       cacheCreationTokens === 0 &&
-      priceData.cacheCreationRatio !== 1 &&
+      priceData.prices.CacheWritePrice !== undefined &&
       effectiveUsage.cost !== undefined &&
       effectiveUsage.cost !== 0 &&
       !isUsingCustomSettings
@@ -275,7 +239,6 @@ export function calculateTextQuotaSummary(
       const maybeCacheCreation = calcOpenRouterCacheCreateTokens(
         effectiveUsage,
         priceData,
-        quotaPerUnit,
         input.onSysError,
       );
       if (maybeCacheCreation >= 0 && promptTokens >= maybeCacheCreation) {
@@ -298,140 +261,60 @@ export function calculateTextQuotaSummary(
       onWarn: input.onWarn,
     });
 
-  let audioInputPrice = 0;
-  let legacyQuota: number;
-
-  const dPromptTokens = new Decimal(promptTokens);
-  const dCacheTokens = new Decimal(cacheTokens);
-  const dImageTokens = new Decimal(imageTokens);
-  const dAudioTokens = new Decimal(audioTokens);
-  const dCompletionTokens = new Decimal(completionTokens);
-  const dOutputAudioTokens = new Decimal(outputAudioTokens);
-  const dCachedCreationTokens = new Decimal(cacheCreationTokens);
-
-  const dCompletionRatio = new Decimal(priceData.completionRatio);
-  const dCacheRatio = new Decimal(priceData.cacheRatio);
-  const dImageRatio = new Decimal(priceData.imageRatio);
-  const dModelRatio = new Decimal(priceData.modelRatio);
-  const dModelPrice = new Decimal(priceData.modelPrice);
-  const dCacheCreationRatio = new Decimal(priceData.cacheCreationRatio);
-  const dCacheCreationRatio5m = new Decimal(priceData.cacheCreation5mRatio);
-  const dCacheCreationRatio1h = new Decimal(priceData.cacheCreation1hRatio);
-  const dCacheCreationRatio12h = new Decimal(priceData.cacheCreation12hRatio);
-  const dQuotaPerUnit = new Decimal(quotaPerUnit);
-
-  const ratio = dModelRatio;
-
-  if (!priceData.usePrice) {
-    let baseTokens = dPromptTokens;
-
-    let cachedTokensWithRatio = new Decimal(0);
-    if (!dCacheTokens.isZero()) {
-      if (!isClaudeUsageSemantic && !legacyClaudeDerived) {
-        baseTokens = baseTokens.sub(dCacheTokens);
-      }
-      cachedTokensWithRatio = dCacheTokens.mul(dCacheRatio);
-    }
-
-    let cachedCreationTokensWithRatio = new Decimal(0);
-    const hasSplitCacheCreation =
-      cacheCreationTokens5m > 0 || cacheCreationTokens1h > 0;
-    if (!dCachedCreationTokens.isZero() || hasSplitCacheCreation) {
-      if (!isClaudeUsageSemantic && !legacyClaudeDerived) {
-        baseTokens = baseTokens.sub(dCachedCreationTokens);
-        const d12h = new Decimal(cacheCreationTokens12h);
-        cachedCreationTokensWithRatio = dCachedCreationTokens
-          .sub(d12h)
-          .mul(dCacheCreationRatio)
-          .add(d12h.mul(dCacheCreationRatio12h));
-      } else {
-        const remaining = Math.max(
-          cacheCreationTokens - cacheCreationTokens5m - cacheCreationTokens1h,
-          0,
-        );
-        cachedCreationTokensWithRatio = new Decimal(remaining)
-          .mul(dCacheCreationRatio)
-          .add(new Decimal(cacheCreationTokens5m).mul(dCacheCreationRatio5m))
-          .add(new Decimal(cacheCreationTokens1h).mul(dCacheCreationRatio1h));
-      }
-    }
-
-    let imageTokensWithRatio = new Decimal(0);
-    if (!dImageTokens.isZero()) {
-      baseTokens = baseTokens.sub(dImageTokens);
-      imageTokensWithRatio = dImageTokens.mul(dImageRatio);
-    }
-
-    let audioInputQuota = new Decimal(0);
-    let audioInputTokensWithRatio = new Decimal(0);
-    if (!dAudioTokens.isZero()) {
-      audioInputPrice = getGeminiInputAudioPricePerMillionTokens(
-        input.billingModelName,
-      );
-      if (audioInputPrice > 0) {
-        baseTokens = baseTokens.sub(dAudioTokens);
-        audioInputQuota = new Decimal(audioInputPrice)
-          .div(new Decimal(1_000_000))
-          .mul(dAudioTokens)
-          .mul(dQuotaPerUnit);
-      } else if (priceData.audioRatio !== 1) {
-        baseTokens = baseTokens.sub(dAudioTokens);
-        audioInputTokensWithRatio = dAudioTokens.mul(
-          new Decimal(priceData.audioRatio),
-        );
-      }
-    }
-
-    // Clamp `baseTokens >= 0` so overlapping cache/modality counts never produce a negative charge.
-    if (baseTokens.isNegative()) {
-      baseTokens = new Decimal(0);
-    }
-
-    const promptQuota = baseTokens
-      .add(cachedTokensWithRatio)
-      .add(imageTokensWithRatio)
-      .add(cachedCreationTokensWithRatio)
-      .add(audioInputTokensWithRatio);
-
-    let completionQuota: Decimal;
-    if (outputAudioTokens > 0) {
-      const nonAudioCompletion = Math.max(
-        0,
-        completionTokens - outputAudioTokens,
-      );
-      completionQuota = new Decimal(nonAudioCompletion)
-        .mul(dCompletionRatio)
-        .add(
-          dOutputAudioTokens
-            .mul(new Decimal(priceData.audioRatio))
-            .mul(new Decimal(priceData.audioCompletionRatio)),
-        );
+  const audioInputPrice =
+    audioTokens > 0 ? (priceData.prices.AudioInputPrice ?? 0) : 0;
+  let finalQuota = 0;
+  let positiveCost = false;
+  if (!input.tieredSnapshot) {
+    let quotaCost: Decimal;
+    if (priceData.usePrice) {
+      quotaCost = new Decimal(priceData.modelPrice).mul(quotaPerUnit);
     } else {
-      completionQuota = dCompletionTokens.mul(dCompletionRatio);
+      const split = isClaudeUsageSemantic || legacyClaudeDerived;
+      const cached =
+        effectiveUsage.prompt_tokens_details?.cached_tokens_details;
+      const cachedImages = Math.min(
+        imageTokens,
+        cacheTokens,
+        Math.max(0, cached?.image_tokens ?? 0),
+      );
+      const cachedAudio = Math.min(
+        audioTokens,
+        cacheTokens - cachedImages,
+        Math.max(0, cached?.audio_tokens ?? 0),
+      );
+      const imageInput = imageTokens - cachedImages;
+      const audioInput = audioTokens - cachedAudio;
+      const inputTokens =
+        promptTokens -
+        imageInput -
+        audioInput -
+        (split ? 0 : cacheTokens + cacheCreationTokens);
+      quotaCost = priceData.quotaForTokens(
+        {
+          input: Math.max(0, inputTokens),
+          output: Math.max(0, completionTokens - outputAudioTokens),
+          cachedInput: cacheTokens,
+          write: Math.max(
+            0,
+            cacheCreationTokens -
+              cacheCreationTokens1h -
+              cacheCreationTokens12h,
+          ),
+          write1h: cacheCreationTokens1h,
+          write12h: cacheCreationTokens12h,
+          imageInput,
+          audioInput,
+          audioOutput: outputAudioTokens,
+        },
+        quotaPerUnit,
+      );
     }
-
-    let quotaCalc = promptQuota
-      .add(completionQuota)
-      .mul(ratio)
-      .add(audioInputQuota);
-
-    // Apply `OtherRatios` BEFORE adding `ToolPrice` surcharges (`ROADMAP.md:223`).
-    quotaCalc = priceData.applyOtherRatiosToDecimal(quotaCalc);
-    quotaCalc = quotaCalc.add(toolCallSurchargeQuota);
-
-    if (!ratio.isZero() && quotaCalc.lte(0)) {
-      quotaCalc = new Decimal(1);
-    }
-    const res = quotaFromDecimalChecked(quotaCalc, input.onSysError);
-    legacyQuota = res.quota;
-    captureClamp(res.clamp);
-  } else {
-    let quotaCalc = dModelPrice.mul(dQuotaPerUnit);
-    quotaCalc = priceData.applyOtherRatiosToDecimal(quotaCalc);
-    quotaCalc = quotaCalc.add(toolCallSurchargeQuota);
-    const res = quotaFromDecimalChecked(quotaCalc, input.onSysError);
-    legacyQuota = res.quota;
-    captureClamp(res.clamp);
+    const total = quotaCost.add(toolCallSurchargeQuota);
+    positiveCost = total.gt(0);
+    const result = quotaFromDecimalChecked(total, input.onSysError);
+    finalQuota = result.quota;
+    captureClamp(result.clamp);
   }
 
   let fixedPriceBilling = priceData.usePrice;
@@ -439,8 +322,6 @@ export function calculateTextQuotaSummary(
   let matchedTier: string | undefined;
   let billingUnit: 'token' | 'request' | undefined;
   let fixedPrice: number | undefined;
-  let requestRules: RequestRuleTrace[] | undefined;
-  let finalQuota = legacyQuota;
 
   const hasBillableTokensOrTools =
     totalTokens > 0 ||
@@ -484,11 +365,7 @@ export function calculateTextQuotaSummary(
     matchedTier = evalOut.matchedTier;
     billingUnit = evalOut.billingUnit;
     fixedPrice = evalOut.fixedPrice;
-    requestRules = evalOut.requestRules;
     fixedPriceBilling = evalOut.billingUnit === 'request';
-    if (fixedPriceBilling) {
-      audioInputPrice = 0;
-    }
 
     // Use `snap.quotaPerUnit` frozen at request start (`ROADMAP.md:209`), rounded via `QuotaRound`!
     const actualQuotaRaw = (evalOut.rawCost / 1_000_000) * snap.quotaPerUnit;
@@ -511,20 +388,12 @@ export function calculateTextQuotaSummary(
     const hasBillable = fixedPriceBilling || hasBillableTokensOrTools;
     if (!hasBillable) {
       finalQuota = 0;
-    } else if (!ratio.isZero() && finalQuota === 0) {
+    } else if (positiveCost && finalQuota === 0) {
       finalQuota = 1;
     }
   }
 
   const hasBillableUsage = fixedPriceBilling || hasBillableTokensOrTools;
-  const cacheWriteTokens =
-    cacheCreationTokens5m > 0 || cacheCreationTokens1h > 0
-      ? Math.max(
-          cacheCreationTokens,
-          cacheCreationTokens5m + cacheCreationTokens1h,
-        )
-      : cacheCreationTokens;
-
   return {
     promptTokens,
     completionTokens,
@@ -534,20 +403,12 @@ export function calculateTextQuotaSummary(
     cacheCreationTokens5m,
     cacheCreationTokens1h,
     cacheCreationTokens12h,
-    cacheWriteTokens,
+    cacheWriteTokens: cacheCreationTokens,
     imageTokens,
     audioTokens,
     outputAudioTokens,
     modelName: input.billingModelName,
-    completionRatio: priceData.completionRatio,
-    cacheRatio: priceData.cacheRatio,
-    imageRatio: priceData.imageRatio,
-    modelRatio: priceData.modelRatio,
     modelPrice: priceData.modelPrice,
-    cacheCreationRatio: priceData.cacheCreationRatio,
-    cacheCreationRatio5m: priceData.cacheCreation5mRatio,
-    cacheCreationRatio1h: priceData.cacheCreation1hRatio,
-    cacheCreationRatio12h: priceData.cacheCreation12hRatio,
     quota: finalQuota,
     isClaudeUsageSemantic,
     usageSemantic,
@@ -559,7 +420,6 @@ export function calculateTextQuotaSummary(
     matchedTier,
     billingUnit,
     fixedPrice,
-    ...(requestRules && requestRules.length > 0 ? {requestRules} : {}),
     hasBillableUsage,
     firstClamp,
   };

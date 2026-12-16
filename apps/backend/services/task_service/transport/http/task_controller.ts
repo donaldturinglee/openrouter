@@ -568,7 +568,6 @@ export function createRelayTaskRouter(deps: {
     await serveArtifactContent(req, res, taskId, 'default');
   });
 
-  // `POST /v1/videos/:video_id/remix`: `ResolveOriginTask` locks channel & copies `OtherRatios` (`ROADMAP.md:388`)!
   router.post(
     '/v1/videos/:video_id/remix',
     deps.tokenAuthMiddleware,
@@ -591,7 +590,6 @@ export function createRelayTaskRouter(deps: {
         action: 'remix',
         taskIdPrefix: 'video',
         lockedChannelId: originInfo.lockedChannelId,
-        inheritedOtherRatios: originInfo.inheritedOtherRatios,
       });
       res.status(200).json({
         ...formatPublicTaskResponse(out.task),

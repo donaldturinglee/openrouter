@@ -671,7 +671,7 @@ export function SecurityPage() {
     <div className="mx-auto w-full max-w-4xl space-y-6">
       <div>
         <Heading as="h1" size="large">
-          {t('Security & Access')}
+          {t('Security')}
         </Heading>
         <Text as="p" size="small" className="mt-1 block text-ink-muted">
           {t(

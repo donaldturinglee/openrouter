@@ -5,7 +5,6 @@ import {
   Drawer,
   FormControl,
   Heading,
-  Switch,
   Text,
   TextInput,
   Textarea,
@@ -19,6 +18,7 @@ import {
   type UrlDataTableColumn,
 } from '@/components/data-table/UrlDataTable';
 import {useUrlTableState} from '@/components/data-table/useUrlTableState';
+import {SwitchField} from '@/components/forms/SwitchField';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
 import {
@@ -38,13 +38,10 @@ export interface RelayTokenItem {
   created_time: number;
   accessed_time: number;
   expired_time: number;
-  remain_quota: number;
-  unlimited_quota: boolean;
   model_limits_enabled: boolean;
   model_limits: string;
   allow_ips: string;
   used_quota: number;
-  allow_user_quota_query: boolean;
 }
 
 interface TokensPageResponse {
@@ -86,12 +83,6 @@ function renderTokenStatusBadge(status: number, t: (k: string) => string) {
           {t('Expired')}
         </Badge>
       );
-    case 4:
-      return (
-        <Badge variant="attention" size="small">
-          {t('Exhausted')}
-        </Badge>
-      );
     default:
       return (
         <Badge variant="outline" size="small">
@@ -99,6 +90,17 @@ function renderTokenStatusBadge(status: number, t: (k: string) => string) {
         </Badge>
       );
   }
+}
+
+function allowedModels(value: string) {
+  return [
+    ...new Set(
+      value
+        .split(/[,，]/)
+        .map((model) => model.trim())
+        .filter(Boolean),
+    ),
+  ];
 }
 
 /** Relay API keys management page (`/keys`). */
@@ -121,14 +123,11 @@ export function KeysPage() {
   const [drawerMode, setDrawerMode] = useState<'create' | 'edit' | null>(null);
   const [editingToken, setEditingToken] = useState<RelayTokenItem | null>(null);
   const [formName, setFormName] = useState('');
-  const [formUnlimitedQuota, setFormUnlimitedQuota] = useState(true);
-  const [formRemainQuota, setFormRemainQuota] = useState('500000');
   const [formNeverExpires, setFormNeverExpires] = useState(true);
   const [formExpiredDateTime, setFormExpiredDateTime] = useState('');
   const [formModelLimitsEnabled, setFormModelLimitsEnabled] = useState(false);
   const [formModelLimits, setFormModelLimits] = useState('');
   const [formAllowIps, setFormAllowIps] = useState('');
-  const [formAllowUserQuotaQuery, setFormAllowUserQuotaQuery] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
   const hasSearch =
@@ -185,34 +184,32 @@ export function KeysPage() {
     setDrawerMode('create');
     setEditingToken(null);
     setFormName('');
-    setFormUnlimitedQuota(true);
-    setFormRemainQuota('500000');
     setFormNeverExpires(true);
     setFormExpiredDateTime('');
     setFormModelLimitsEnabled(false);
     setFormModelLimits('');
     setFormAllowIps('');
-    setFormAllowUserQuotaQuery(true);
   };
 
   const openEditDrawer = (item: RelayTokenItem) => {
     setDrawerMode('edit');
     setEditingToken(item);
     setFormName(item.name);
-    setFormUnlimitedQuota(item.unlimited_quota);
-    setFormRemainQuota(String(item.remain_quota));
     if (item.expired_time === -1 || item.expired_time <= 0) {
       setFormNeverExpires(true);
       setFormExpiredDateTime('');
     } else {
       setFormNeverExpires(false);
-      const iso = new Date(item.expired_time * 1000).toISOString().slice(0, 16);
-      setFormExpiredDateTime(iso);
+      // datetime-local uses local wall time, while the API stores Unix seconds.
+      const date = new Date(item.expired_time * 1000);
+      const local = new Date(
+        date.getTime() - date.getTimezoneOffset() * 60_000,
+      );
+      setFormExpiredDateTime(local.toISOString().slice(0, 19));
     }
     setFormModelLimitsEnabled(item.model_limits_enabled);
     setFormModelLimits(item.model_limits);
     setFormAllowIps(item.allow_ips);
-    setFormAllowUserQuotaQuery(item.allow_user_quota_query);
   };
 
   const handleSearchSubmit = (e: FormEvent) => {
@@ -333,26 +330,28 @@ export function KeysPage() {
       toast.error(t('Token name is required'));
       return;
     }
-    const remainQuotaNum = formUnlimitedQuota
-      ? 0
-      : Math.max(0, Math.trunc(Number(formRemainQuota) || 0));
     let expiredTimestamp = -1;
-    if (!formNeverExpires && formExpiredDateTime) {
+    if (!formNeverExpires) {
       const ms = Date.parse(formExpiredDateTime);
-      if (Number.isFinite(ms)) {
-        expiredTimestamp = Math.floor(ms / 1000);
+      if (!Number.isFinite(ms)) {
+        toast.error(t('Enter an expiration time'));
+        return;
       }
+      expiredTimestamp = Math.floor(ms / 1000);
+    }
+
+    const models = formModelLimitsEnabled ? allowedModels(formModelLimits) : [];
+    if (formModelLimitsEnabled && models.length === 0) {
+      toast.error(t('Enter at least one allowed model'));
+      return;
     }
 
     const payload = {
       name: trimmedName,
-      unlimited_quota: formUnlimitedQuota,
-      remain_quota: remainQuotaNum,
       expired_time: expiredTimestamp,
       model_limits_enabled: formModelLimitsEnabled,
-      model_limits: formModelLimitsEnabled ? formModelLimits.trim() : '',
+      model_limits: models.join(','),
       allow_ips: formAllowIps.trim(),
-      allow_user_quota_query: formAllowUserQuotaQuery,
     };
 
     setIsSaving(true);
@@ -400,22 +399,11 @@ export function KeysPage() {
       renderCell: (row) => renderTokenStatusBadge(row.status, t),
     },
     {
-      id: 'quota',
-      header: t('Quota'),
+      id: 'used_quota',
+      header: t('Used Quota'),
       align: 'end',
-      renderCell: (row) => (
-        <div className="text-right">
-          <div className="font-medium">
-            {row.unlimited_quota
-              ? t('Unlimited')
-              : formatQuotaWithCurrency(row.remain_quota, currency, language)}
-          </div>
-          <div className="text-xs text-ink-muted">
-            {t('Used')}:{' '}
-            {formatQuotaWithCurrency(row.used_quota, currency, language)}
-          </div>
-        </div>
-      ),
+      renderCell: (row) =>
+        formatQuotaWithCurrency(row.used_quota, currency, language),
     },
     {
       id: 'expired_time',
@@ -435,7 +423,7 @@ export function KeysPage() {
             {t('API Keys')}
           </Heading>
           <Text as="p" size="small" className="mt-1 block text-ink-muted">
-            {t('Manage API keys, quotas, and IP and model allowlists.')}
+            {t('Manage API keys and restrict access by IP address or model.')}
           </Text>
         </div>
         <Button type="button" variant="primary" onClick={openCreateDrawer}>
@@ -596,47 +584,18 @@ export function KeysPage() {
                 />
               </FormControl>
 
-              <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
-                <Text size="small">{t('Unlimited Quota')}</Text>
-                <Switch
-                  checked={formUnlimitedQuota}
-                  onCheckedChange={setFormUnlimitedQuota}
-                />
-              </div>
-
-              {!formUnlimitedQuota && (
-                <FormControl>
-                  <FormControl.Label>
-                    {t('Remaining Quota Units')} (
-                    {formatQuotaWithCurrency(
-                      Math.max(0, Math.trunc(Number(formRemainQuota) || 0)),
-                      currency,
-                      language,
-                    )}
-                    )
-                  </FormControl.Label>
-                  <TextInput
-                    type="number"
-                    value={formRemainQuota}
-                    onChange={(e) => setFormRemainQuota(e.target.value)}
-                    block
-                  />
-                </FormControl>
-              )}
-
-              <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
-                <Text size="small">{t('Never Expires')}</Text>
-                <Switch
-                  checked={formNeverExpires}
-                  onCheckedChange={setFormNeverExpires}
-                />
-              </div>
+              <SwitchField
+                label={t('Never Expires')}
+                checked={formNeverExpires}
+                onCheckedChange={setFormNeverExpires}
+              />
 
               {!formNeverExpires && (
-                <FormControl>
+                <FormControl required>
                   <FormControl.Label>{t('Expiration Time')}</FormControl.Label>
                   <TextInput
                     type="datetime-local"
+                    step={1}
                     value={formExpiredDateTime}
                     onChange={(e) => setFormExpiredDateTime(e.target.value)}
                     block
@@ -644,16 +603,14 @@ export function KeysPage() {
                 </FormControl>
               )}
 
-              <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
-                <Text size="small">{t('Restrict Allowed Models')}</Text>
-                <Switch
-                  checked={formModelLimitsEnabled}
-                  onCheckedChange={setFormModelLimitsEnabled}
-                />
-              </div>
+              <SwitchField
+                label={t('Restrict Allowed Models')}
+                checked={formModelLimitsEnabled}
+                onCheckedChange={setFormModelLimitsEnabled}
+              />
 
               {formModelLimitsEnabled && (
-                <FormControl>
+                <FormControl required>
                   <FormControl.Label>
                     {t('Allowed Models (comma-separated)')}
                   </FormControl.Label>
@@ -672,10 +629,7 @@ export function KeysPage() {
                           size="small"
                           variant="invisible"
                           onClick={() => {
-                            const current = formModelLimits
-                              .split(',')
-                              .map((x) => x.trim())
-                              .filter(Boolean);
+                            const current = allowedModels(formModelLimits);
                             if (!current.includes(m)) {
                               setFormModelLimits([...current, m].join(','));
                             }
@@ -701,16 +655,6 @@ export function KeysPage() {
                   block
                 />
               </FormControl>
-
-              <div className="flex items-center justify-between gap-2 rounded border border-line px-3 py-2">
-                <Text size="small">
-                  {t('Allow /api/usage/token/ to query owner account quota')}
-                </Text>
-                <Switch
-                  checked={formAllowUserQuotaQuery}
-                  onCheckedChange={setFormAllowUserQuotaQuery}
-                />
-              </div>
             </form>
           </Drawer.Body>
           <Drawer.Footer className="flex justify-end gap-2">

@@ -4,9 +4,7 @@ import {
   Card,
   Dialog,
   FormControl,
-  Heading,
   NativeSelect,
-  Switch,
   Text,
   TextInput,
 } from '@gamecrafters/base-ui/react';
@@ -18,6 +16,8 @@ import {
   type UrlDataTableColumn,
 } from '@/components/data-table/UrlDataTable';
 import {useUrlTableState} from '@/components/data-table/useUrlTableState';
+import {SwitchField} from '@/components/forms/SwitchField';
+import {LogScopeSwitch} from '@/features/usage-logs/LogScopeSwitch';
 import {useAuthStore} from '@/stores/auth';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
@@ -68,8 +68,6 @@ interface LogStatData {
 interface ParsedLogOther {
   frt?: number;
   request_path?: string;
-  model_ratio?: number;
-  completion_ratio?: number;
   cache_tokens?: number;
   is_model_mapped?: boolean;
   upstream_model_name?: string;
@@ -81,8 +79,6 @@ interface ParsedLogOther {
   };
   admin_info?: {
     use_channel?: string[];
-    is_multi_key?: boolean;
-    multi_key_index?: number;
     local_count_tokens?: boolean;
     [key: string]: unknown;
   };
@@ -391,42 +387,26 @@ export function UsageLogsPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Heading as="h1" size="large">
-            {t('Usage Logs')}
-          </Heading>
-          <Text size="small" className="text-ink-muted">
-            {t(
-              'Inspect request latency, TTFT, prompt/completion tokens, and quota settlement.',
-            )}
-          </Text>
-        </div>
+        <Text size="small" className="text-ink-muted">
+          {t(
+            'Inspect request latency, TTFT, prompt/completion tokens, and quota settlement.',
+          )}
+        </Text>
 
         <div className="flex flex-wrap items-center gap-3">
           {isAdmin && (
-            <div className="flex items-center gap-1 rounded border border-line p-1">
-              <Button
-                type="button"
-                size="small"
-                variant={isAllScope ? 'primary' : 'invisible'}
-                onClick={() => tableState.setFilter('scope', '')}
-              >
-                {t('All Logs')}
-              </Button>
-              <Button
-                type="button"
-                size="small"
-                variant={!isAllScope ? 'primary' : 'invisible'}
-                onClick={() => tableState.setFilter('scope', 'self')}
-              >
-                {t('My Logs')}
-              </Button>
-            </div>
+            <LogScopeSwitch
+              scope={isAllScope ? 'all' : 'self'}
+              onChange={(scope) =>
+                tableState.setFilter('scope', scope === 'all' ? '' : 'self')
+              }
+              allLabel={t('All Logs')}
+              selfLabel={t('My Logs')}
+            />
           )}
-          <div className="flex items-center gap-2 rounded border border-line px-3 py-1.5">
-            <Text size="small">{t('Mask Sensitive')}</Text>
-            <Switch
-              aria-label={t('Mask Sensitive')}
+          <div>
+            <SwitchField
+              label={t('Mask Sensitive')}
               checked={maskSensitive}
               onCheckedChange={setMaskSensitive}
             />
@@ -498,15 +478,9 @@ export function UsageLogsPage() {
                 {t('Consume')}
               </NativeSelect.Option>
               <NativeSelect.Option value="5">{t('Error')}</NativeSelect.Option>
-              <NativeSelect.Option value="1">
-                {t('Quota adjustment')}
-              </NativeSelect.Option>
               <NativeSelect.Option value="3">{t('Manage')}</NativeSelect.Option>
               <NativeSelect.Option value="4">
                 {t('System log')}
-              </NativeSelect.Option>
-              <NativeSelect.Option value="6">
-                {t('Quota refund')}
               </NativeSelect.Option>
               <NativeSelect.Option value="7">{t('Login')}</NativeSelect.Option>
             </NativeSelect>
@@ -597,8 +571,7 @@ export function UsageLogsPage() {
           </div>
           <Button
             type="button"
-            size="small"
-            variant="default"
+            variant="invisible"
             onClick={tableState.resetAll}
           >
             {t('Reset')}

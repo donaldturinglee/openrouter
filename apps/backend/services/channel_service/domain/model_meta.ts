@@ -30,7 +30,7 @@ export const MODEL_META_RULE_PRECEDENCE = [
   NAME_RULE_CONTAINS,
 ] as const;
 
-/** Aggregated visibility state on the public model square (`ModelSquareState`). */
+/** Aggregated visibility in the available models list. */
 export type ModelSquareState = 'visible' | 'unavailable' | 'hidden' | 'partial';
 
 /** Checks whether a model metadata rule matches a concrete channel model name. */

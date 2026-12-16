@@ -5,6 +5,7 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import {buildRoutes} from '@/router';
 import {useAuthStore} from '@/stores/auth';
+import {useLocaleStore} from '@/stores/locale';
 import {clearAuthentication} from '@/utilities/authSession';
 import {api} from '@/utilities/http';
 
@@ -18,8 +19,9 @@ function jsonOk(config: InternalAxiosRequestConfig, data: unknown) {
   };
 }
 
-describe('Phase 9 frontend: /request-processing, /usage-logs/task, and /usage-logs/drawing', () => {
+describe('Rules, task logs and drawing logs', () => {
   const originalAdapter = api.defaults.adapter;
+  const originalLanguage = useLocaleStore.getState().language;
 
   beforeEach(() => {
     clearAuthentication(false, 'idle');
@@ -39,6 +41,7 @@ describe('Phase 9 frontend: /request-processing, /usage-logs/task, and /usage-lo
 
   afterEach(() => {
     api.defaults.adapter = originalAdapter;
+    useLocaleStore.getState().setLanguage(originalLanguage);
     vi.restoreAllMocks();
   });
 
@@ -53,8 +56,46 @@ describe('Phase 9 frontend: /request-processing, /usage-logs/task, and /usage-lo
     },
   );
 
-  it('configures /request-processing with DryRun and previews artifacts in /usage-logs/task and /usage-logs/drawing', async () => {
-    let savedPipelineCount = 0;
+  it('redirects old links to /rules and uses the Chinese name in the sidebar and heading', async () => {
+    useLocaleStore.getState().setLanguage('zh-CN');
+    api.defaults.adapter = async (config) => jsonOk(config, null);
+    const router = createMemoryRouter(buildRoutes(), {
+      initialEntries: ['/request-processing?stage=ingress'],
+    });
+    render(<RouterProvider router={router} />);
+
+    expect(
+      await screen.findByRole('heading', {level: 1, name: '规则管理'}),
+    ).toBeInTheDocument();
+    expect(router.state.location).toMatchObject({
+      pathname: '/rules',
+      search: '?stage=ingress',
+    });
+    expect(screen.getByRole('link', {name: '规则管理'})).toHaveAttribute(
+      'href',
+      '/rules',
+    );
+  });
+
+  it.each(['/rules', '/request-processing'])(
+    'keeps %s restricted to root users',
+    async (path) => {
+      useAuthStore.getState().updateUser({role: 10});
+      const router = createMemoryRouter(buildRoutes(), {
+        initialEntries: [path],
+      });
+      try {
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe('/403'),
+        );
+      } finally {
+        router.dispose();
+      }
+    },
+  );
+
+  it('configures /rules with DryRun and previews artifacts in /usage-logs/task and /usage-logs/drawing', async () => {
+    let savedRules: unknown[] = [];
 
     api.defaults.adapter = async (config) => {
       const method = (config.method ?? 'get').toLowerCase();
@@ -75,6 +116,11 @@ describe('Phase 9 frontend: /request-processing, /usage-logs/task, and /usage-lo
                   default: [],
                   description: 'Keywords',
                 },
+                regexes: {
+                  type: 'array',
+                  default: [],
+                  description: 'Patterns',
+                },
                 action: {
                   type: 'string',
                   default: 'mask',
@@ -91,7 +137,7 @@ describe('Phase 9 frontend: /request-processing, /usage-logs/task, and /usage-lo
         const body = JSON.parse(String(config.data ?? '{}')) as {
           instances: unknown[];
         };
-        savedPipelineCount = body.instances.length;
+        savedRules = body.instances;
         return jsonOk(config, {instances: body.instances});
       }
 
@@ -158,26 +204,54 @@ describe('Phase 9 frontend: /request-processing, /usage-logs/task, and /usage-lo
       return jsonOk(config, null);
     };
 
-    const rpRouter = createMemoryRouter(buildRoutes(), {
-      initialEntries: ['/request-processing'],
+    const rulesRouter = createMemoryRouter(buildRoutes(), {
+      initialEntries: ['/rules'],
     });
-    const {unmount: unmountRp} = render(<RouterProvider router={rpRouter} />);
+    const {unmount: unmountRules} = render(
+      <RouterProvider router={rulesRouter} />,
+    );
 
     expect(
-      await screen.findByTestId('request-processing-page'),
+      await screen.findByRole('heading', {level: 1, name: 'Rules'}),
     ).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole('button', {name: /Add Instance to Pipeline/i}),
+      await screen.findByRole('button', {name: 'Add Keyword filter'}),
     );
+    fireEvent.change(await screen.findByLabelText('Regular expressions'), {
+      target: {value: '[0-9]{3,5}'},
+    });
+    fireEvent.change(screen.getByLabelText('Rule scope'), {
+      target: {value: 'channel'},
+    });
+    fireEvent.change(screen.getByLabelText(/Channel IDs/), {
+      target: {value: '3, 8'},
+    });
+    expect(savedRules).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', {name: 'Save'}));
     await waitFor(() => {
-      expect(savedPipelineCount).toBe(1);
+      expect(savedRules).toMatchObject([
+        {
+          pluginKey: 'request-filter',
+          scope: 'channel',
+          channelIds: [3, 8],
+          config: {regexes: ['[0-9]{3,5}']},
+        },
+      ]);
     });
 
-    fireEvent.click(screen.getByRole('button', {name: /Execute DryRun/i}));
+    expect(await screen.findByText('Channel 3, 8')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: 'Test rules'}));
+    const sample = await screen.findByLabelText('Sample Request JSON');
+    fireEvent.change(sample, {target: {value: '{'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Run test'}));
+    expect(screen.getByText('Enter a valid JSON object.')).toBeInTheDocument();
+    fireEvent.change(sample, {target: {value: '{"input":"test 1234"}'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Run test'}));
     expect(await screen.findByTestId('dryrun-output-json')).toHaveTextContent(
       '[MASKED]',
     );
-    unmountRp();
+    unmountRules();
 
     // Render `/usage-logs/task` and open signed artifact preview
     const taskRouter = createMemoryRouter(buildRoutes(), {

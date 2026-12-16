@@ -12,7 +12,7 @@ describe('Home', () => {
     );
   });
 
-  it('supports OpenRouter-style featured model routing, drop-in SDK switching, and leaderboard filtering', () => {
+  it('supports OpenRouter-style model selection and drop-in SDK switching', () => {
     render(<Home />);
 
     // Default featured model routed in the Hero composer is Claude Sonnet 4.5
@@ -57,11 +57,10 @@ describe('Home', () => {
       '"model": "gpt-5"',
     );
 
-    // Filter Top Models & Token Share leaderboard by Deep Reasoning
-    fireEvent.click(
-      screen.getByRole('tab', {name: /Deep Reasoning|深度推理/i}),
-    );
-    expect(screen.getByText('DeepSeek R1')).toBeInTheDocument();
-    expect(screen.queryByText('Qwen3 Coder Plus')).not.toBeInTheDocument();
+    expect(
+      document.querySelector(
+        'a[href^="/pricing"], a[href^="/models"], a[href^="/rankings"]',
+      ),
+    ).toBeNull();
   });
 });

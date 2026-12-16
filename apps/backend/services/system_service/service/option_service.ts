@@ -1,9 +1,6 @@
 import {z} from 'zod';
 
-import type {
-  CompletionRatioMetaEntry,
-  OptionItemVo,
-} from '../../../api/vo/option_response.js';
+import type {OptionItemVo} from '../../../api/vo/option_response.js';
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import {
   isValidEmailAddressSpec,
@@ -20,17 +17,11 @@ import {
 } from './config_modules.js';
 import {
   BUILTIN_BILLING_EXPR,
-  DEFAULT_AUDIO_COMPLETION_RATIO,
-  DEFAULT_AUDIO_RATIO,
-  DEFAULT_CACHE_RATIO,
-  DEFAULT_COMPLETION_RATIO,
-  DEFAULT_CREATE_CACHE_RATIO,
-  DEFAULT_IMAGE_RATIO,
-  DEFAULT_MODEL_PRICE,
-  DEFAULT_MODEL_RATIO,
+  DEFAULT_PRICES,
+  PRICE_KEYS,
+  supportedBillingModes,
   formatMatchingModelName,
-  resolveCompletionRatioInfo,
-} from './default_ratios.js';
+} from './default_pricing.js';
 
 /** Exact 6 case-sensitive suffixes filtered out of `GET /api/option/`. */
 export const SENSITIVE_OPTION_SUFFIXES = [
@@ -149,22 +140,13 @@ const FLAT_LEGACY_DEFAULTS: Readonly<Record<string, string>> = {
   MjForwardUrlEnabled: 'true',
   MjActionCheckSuccessEnabled: 'true',
   QuotaPerUnit: '500000',
-  QuotaRemindEnabled: 'true',
-  QuotaRemindThreshold: '1000',
-  PreConsumedQuota: '500',
-  ExposeRatioEnabled: 'false',
   ModelRequestRateLimitEnabled: 'false',
   ModelRequestRateLimitCount: '0',
   ModelRequestRateLimitDurationMinutes: '1',
   ModelRequestRateLimitSuccessCount: '1000',
-  ModelRatio: JSON.stringify(DEFAULT_MODEL_RATIO),
-  ModelPrice: JSON.stringify(DEFAULT_MODEL_PRICE),
-  CompletionRatio: JSON.stringify(DEFAULT_COMPLETION_RATIO),
-  CacheRatio: JSON.stringify(DEFAULT_CACHE_RATIO),
-  CreateCacheRatio: JSON.stringify(DEFAULT_CREATE_CACHE_RATIO),
-  ImageRatio: JSON.stringify(DEFAULT_IMAGE_RATIO),
-  AudioRatio: JSON.stringify(DEFAULT_AUDIO_RATIO),
-  AudioCompletionRatio: JSON.stringify(DEFAULT_AUDIO_COMPLETION_RATIO),
+  ...Object.fromEntries(
+    PRICE_KEYS.map((key) => [key, JSON.stringify(DEFAULT_PRICES[key])]),
+  ),
   USDExchangeRate: '7.3',
 };
 
@@ -196,8 +178,6 @@ const FLAT_BOOL_KEYS = new Set([
   'MjModeClearEnabled',
   'MjForwardUrlEnabled',
   'MjActionCheckSuccessEnabled',
-  'QuotaRemindEnabled',
-  'ExposeRatioEnabled',
   'ModelRequestRateLimitEnabled',
 ]);
 
@@ -210,8 +190,6 @@ const FLAT_INT_KEYS = new Set([
   'SMTPPort',
   'DataExportInterval',
   'RetryTimes',
-  'QuotaRemindThreshold',
-  'PreConsumedQuota',
   'ModelRequestRateLimitCount',
   'ModelRequestRateLimitDurationMinutes',
   'ModelRequestRateLimitSuccessCount',
@@ -223,18 +201,10 @@ const FLAT_FLOAT_KEYS = new Set([
   'USDExchangeRate',
 ]);
 
-const PRICING_RATIO_MAP_KEYS = [
-  'ModelPrice',
-  'ModelRatio',
-  'CompletionRatio',
-  'CacheRatio',
-  'CreateCacheRatio',
-  'ImageRatio',
-  'AudioRatio',
-  'AudioCompletionRatio',
-] as const;
-
-const numericRecordSchema = z.record(z.string(), z.number().finite());
+const numericRecordSchema = z.record(
+  z.string(),
+  z.number().finite().nonnegative(),
+);
 
 /** Returns true if an option key ends with any of the 6 sensitive suffixes. */
 export function isSensitiveOptionKey(key: string): boolean {
@@ -252,16 +222,23 @@ function isRetiredOption(key: string): boolean {
       'PayAddress',
       'PayMethods',
     ].includes(key) ||
-    key.startsWith('group_ratio_setting.') ||
+    /^(?:.*Ratio(?:Meta|Enabled)?|group_ratio_setting\..*|task_pricing_setting\..*_ratio)$/i.test(
+      key,
+    ) ||
+    key.startsWith('checkin_setting.') ||
+    key.startsWith('quota_setting.') ||
+    key.startsWith('grok.violation_deduction_') ||
+    key === 'QuotaRemindEnabled' ||
+    key === 'QuotaRemindThreshold' ||
+    key === 'PreConsumedQuota' ||
     [
-      'GroupRatio',
-      'GroupGroupRatio',
       'AutoGroups',
       'DefaultUseAutoGroup',
       'MaxTokenAutoGroups',
       'UserUsableGroups',
       'ModelRequestRateLimitGroup',
     ].includes(key) ||
+    key === 'HeaderNavModules' ||
     key === 'RegisterEnabled' ||
     key === 'PasswordRegisterEnabled' ||
     key === 'EmailVerificationEnabled' ||
@@ -338,7 +315,7 @@ export class OptionCenter {
     }
   }
 
-  /** Resets the in-memory store to built-in flat + 27-module defaults. */
+  /** Resets the in-memory store to built-in defaults. */
   resetToDefaults(): void {
     this.store.clear();
     this.persistedKeys.clear();
@@ -430,11 +407,11 @@ export class OptionCenter {
       map.get('billing_setting.billing_expr'),
     );
 
-    const hasAdminLegacyPrice = this.persistedKeys.has('ModelPrice')
+    const perRequest = this.persistedKeys.has('ModelPrice')
       ? parseJsonRecordOrEmpty<number>(map.get('ModelPrice'))
       : {};
-    const hasAdminLegacyRatio = this.persistedKeys.has('ModelRatio')
-      ? parseJsonRecordOrEmpty<number>(map.get('ModelRatio'))
+    const perToken = this.persistedKeys.has('InputPrice')
+      ? parseJsonRecordOrEmpty<number>(map.get('InputPrice'))
       : {};
 
     const effectiveModes: Record<string, string> = {...persistedModes};
@@ -448,19 +425,13 @@ export class OptionCenter {
         effectiveModes,
         modelName,
       );
-      const hasLegacyOverride =
-        Object.prototype.hasOwnProperty.call(hasAdminLegacyPrice, modelName) ||
-        Object.prototype.hasOwnProperty.call(
-          hasAdminLegacyPrice,
-          normalizedModel,
-        ) ||
-        Object.prototype.hasOwnProperty.call(hasAdminLegacyRatio, modelName) ||
-        Object.prototype.hasOwnProperty.call(
-          hasAdminLegacyRatio,
-          normalizedModel,
-        );
+      const hasUnitPrice =
+        Object.prototype.hasOwnProperty.call(perRequest, modelName) ||
+        Object.prototype.hasOwnProperty.call(perRequest, normalizedModel) ||
+        Object.prototype.hasOwnProperty.call(perToken, modelName) ||
+        Object.prototype.hasOwnProperty.call(perToken, normalizedModel);
 
-      if (!hasExplicitMode && !hasLegacyOverride) {
+      if (!hasExplicitMode && !hasUnitPrice) {
         effectiveModes[modelName] = 'tiered_expr';
       }
       if (
@@ -474,39 +445,11 @@ export class OptionCenter {
     return {modes: effectiveModes, exprs: effectiveExprs};
   }
 
-  private computeCompletionRatioMeta(
-    map: ReadonlyMap<string, string>,
-  ): Record<string, CompletionRatioMetaEntry> {
-    const modelNames = new Set<string>();
-    for (const ratioKey of PRICING_RATIO_MAP_KEYS) {
-      const parsed = parseJsonRecordOrEmpty<number>(map.get(ratioKey));
-      for (const name of Object.keys(parsed)) {
-        modelNames.add(name);
-      }
-    }
-
-    const configuredCompletion = parseJsonRecordOrEmpty<number>(
-      map.get('CompletionRatio'),
-    );
-    const meta: Record<string, CompletionRatioMetaEntry> = {};
-    for (const modelName of modelNames) {
-      const normalized = formatMatchingModelName(modelName);
-      const configured = Object.prototype.hasOwnProperty.call(
-        configuredCompletion,
-        normalized,
-      )
-        ? configuredCompletion[normalized]
-        : undefined;
-      meta[modelName] = resolveCompletionRatioInfo(modelName, configured);
-    }
-    return meta;
-  }
-
   /**
    * Returns all root-visible options for `GET /api/option/`:
    * - Filters all 6 sensitive suffixes (`Token`, `Secret`, `Key`, `secret`, `api_key`, `private_key`).
    * - Hides `theme.frontend`.
-   * - Injects computed `ResendKeyConfigured`, `CompletionRatioMeta`, and effective `billing_setting.billing_mode` / `billing_setting.billing_expr`.
+   * - Injects computed `ResendKeyConfigured` and effective `billing_setting.billing_mode` / `billing_setting.billing_expr`.
    */
   listVisibleOptions(): OptionItemVo[] {
     const items: OptionItemVo[] = [];
@@ -515,7 +458,6 @@ export class OptionCenter {
       'billing_setting.billing_mode',
       'billing_setting.billing_expr',
       'ResendKeyConfigured',
-      'CompletionRatioMeta',
     ]);
 
     for (const [key, value] of this.store.entries()) {
@@ -527,7 +469,6 @@ export class OptionCenter {
 
     const resendConfigured = this.get('ResendApiKey').trim() !== '';
     const effectiveBilling = this.computeEffectiveBilling(this.store);
-    const completionMeta = this.computeCompletionRatioMeta(this.store);
 
     items.push({
       key: 'ResendKeyConfigured',
@@ -541,11 +482,6 @@ export class OptionCenter {
       key: 'billing_setting.billing_expr',
       value: JSON.stringify(effectiveBilling.exprs),
     });
-    items.push({
-      key: 'CompletionRatioMeta',
-      value: JSON.stringify(completionMeta),
-    });
-
     return items;
   }
 
@@ -559,7 +495,7 @@ export class OptionCenter {
         message: 'Resend key configuration status is read-only',
       });
     }
-    if (key === 'CompletionRatioMeta' || isRetiredOption(key)) {
+    if (isRetiredOption(key)) {
       throw new ResponseError({message: 'Invalid parameters'});
     }
     if (key === 'LegacyAccessTokenRetireAt') {
@@ -663,7 +599,7 @@ export class OptionCenter {
       return;
     }
 
-    if ((PRICING_RATIO_MAP_KEYS as readonly string[]).includes(key)) {
+    if ((PRICE_KEYS as readonly string[]).includes(key)) {
       let parsed: unknown;
       try {
         parsed = JSON.parse(value);
@@ -671,7 +607,7 @@ export class OptionCenter {
         throw new ResponseError({message: 'Invalid JSON map'});
       }
       if (!numericRecordSchema.safeParse(parsed).success) {
-        throw new ResponseError({message: 'Invalid ratio map'});
+        throw new ResponseError({message: 'Invalid price map'});
       }
       return;
     }
@@ -806,6 +742,13 @@ export class OptionCenter {
       isRetiredOption(key)
     ) {
       target.delete(key);
+      return;
+    }
+    if (key === 'billing_setting.billing_mode') {
+      target.set(
+        key,
+        JSON.stringify(supportedBillingModes(parseJsonRecordOrEmpty(rawValue))),
+      );
       return;
     }
     const normalizedValue =

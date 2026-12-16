@@ -1,11 +1,7 @@
 import type {OptionCenter} from '../../system_service/service/option_service.js';
-import {
-  quotaRoundChecked,
-  quotaRoundStrict,
-} from '../../billing_service/domain/quota_math.js';
+import {quotaRoundChecked} from '../../billing_service/domain/quota_math.js';
 import {
   convertExprCostToQuotaChecked,
-  convertExprCostToQuotaStrict,
   evaluateTieredExpr,
   exprUsedUsageKeys,
   exprUsesChatQuantities,
@@ -242,10 +238,9 @@ export interface ResolvedTaskPricingPlan {
     | 'driver_mapped_model'
     | 'client_model_expr'
     | 'mapped_model_expr'
-    | 'legacy_usd';
+    | 'per_request';
   readonly exprString?: string;
   readonly baseUsd: number;
-  readonly otherRatios: Record<string, number>;
 }
 
 /**
@@ -254,7 +249,7 @@ export interface ResolvedTaskPricingPlan {
  * 2. `billing_setting.task_billing_expr["<driverKey>::<mappedModel>"]`
  * 3. `billing_setting.billing_expr["<clientModel>"]`
  * 4. `billing_setting.billing_expr["<mappedModel>"]`
- * Falls back to `ModelPrice` / `ModelRatio` + `task_pricing_setting` (`sora_size_ratio`, `vertex_resolution_4k_ratio`).
+ * Falls back to the configured price per task output.
  * Shared models whose model-level `billing_expr` uses chat variables or `fixed()` require a `task_billing_expr` override!
  */
 export function resolveTaskPricingPlan(params: {
@@ -262,7 +257,6 @@ export function resolveTaskPricingPlan(params: {
   driverKey: string;
   clientModel: string;
   mappedModel: string;
-  requestBody?: Record<string, unknown>;
   usageSchema?: TaskUsageSchemaMap;
   sharedWithChat?: boolean;
 }): ResolvedTaskPricingPlan {
@@ -285,7 +279,6 @@ export function resolveTaskPricingPlan(params: {
       sourceLevel: 'driver_client_model',
       exprString: taskExprMap[lvl1Key]!,
       baseUsd: 0,
-      otherRatios: {},
     };
   }
 
@@ -297,7 +290,6 @@ export function resolveTaskPricingPlan(params: {
       sourceLevel: 'driver_mapped_model',
       exprString: taskExprMap[lvl2Key]!,
       baseUsd: 0,
-      otherRatios: {},
     };
   }
 
@@ -322,7 +314,6 @@ export function resolveTaskPricingPlan(params: {
       sourceLevel: 'client_model_expr',
       exprString: candidate,
       baseUsd: 0,
-      otherRatios: {},
     };
   }
 
@@ -348,102 +339,29 @@ export function resolveTaskPricingPlan(params: {
       sourceLevel: 'mapped_model_expr',
       exprString: candidate,
       baseUsd: 0,
-      otherRatios: {},
     };
   }
 
-  // Legacy USD fallback + `task_pricing_setting` (`sora_size_ratio`, `vertex_resolution_4k_ratio`)
-  const modelPriceMap = parseJsonNumberRecord(optionCenter.get('ModelPrice'));
-  const modelRatioMap = parseJsonNumberRecord(optionCenter.get('ModelRatio'));
-  const baseUsd =
-    modelPriceMap[clientModel] ??
-    modelPriceMap[mappedModel] ??
-    (modelRatioMap[clientModel] ?? modelRatioMap[mappedModel] ?? 0.1) * 0.002;
-
-  const otherRatios: Record<string, number> = {};
-  const body = params.requestBody ?? {};
-
-  if (driverKey === 'sora' || clientModel.toLowerCase().includes('sora')) {
-    const size = typeof body.size === 'string' ? body.size.trim() : '';
-    if (size) {
-      const soraRatios = parseJsonNumberRecord(
-        optionCenter.get('task_pricing_setting.sora_size_ratio'),
-      );
-      if (soraRatios[size] && soraRatios[size]! > 0) {
-        otherRatios.sora_size_ratio = Math.min(100, soraRatios[size]!);
-      }
-    }
-  }
-
-  const resStr =
-    typeof body.resolution === 'string'
-      ? body.resolution.trim().toLowerCase()
-      : '';
-  if (
-    resStr === '4k' &&
-    (driverKey === 'vertex-ai' ||
-      driverKey === 'google' ||
-      clientModel.toLowerCase().includes('veo'))
-  ) {
-    const veoRatios = parseJsonNumberRecord(
-      optionCenter.get('task_pricing_setting.vertex_resolution_4k_ratio'),
-    );
-    for (const [prefix, mult] of Object.entries(veoRatios)) {
-      if (
-        (clientModel.toLowerCase().includes(prefix.toLowerCase()) ||
-          mappedModel.toLowerCase().includes(prefix.toLowerCase())) &&
-        mult > 0
-      ) {
-        otherRatios.vertex_resolution_4k_ratio = Math.min(100, mult);
-        break;
-      }
-    }
-  }
-
+  const prices = parseJsonNumberRecord(optionCenter.get('ModelPrice'));
   return {
-    sourceLevel: 'legacy_usd',
-    baseUsd,
-    otherRatios,
+    sourceLevel: 'per_request',
+    baseUsd: prices[clientModel] ?? prices[mappedModel] ?? 0,
   };
 }
 
 /**
- * Evaluates pre-submit or completion task quota using zero-tolerance checked/strict rounding (`ROADMAP.md:390, 446`).
+ * Evaluates pre-submit or completion task quota using checked rounding (`ROADMAP.md:390, 446`).
  */
 export function computeTaskQuota(params: {
   plan: ResolvedTaskPricingPlan;
   usageFacts: Record<string, number | string | boolean>;
   quotaPerUnit: number;
-  adjustMultiplier?: number;
-  inheritedOtherRatios?: Readonly<Record<string, number>>;
   requestContext?: TieredRequestContext;
-  strictPreConsume: boolean;
   nowMs?: number;
 }): {
   quota: number;
   rawUsd: number;
-  effectiveOtherRatios: Record<string, number>;
 } {
-  const effectiveOtherRatios: Record<string, number> = {
-    ...(params.inheritedOtherRatios ?? {}),
-    ...params.plan.otherRatios,
-  };
-  if (
-    params.adjustMultiplier !== undefined &&
-    Number.isFinite(params.adjustMultiplier) &&
-    params.adjustMultiplier >= 0
-  ) {
-    // Bound task multiplier before pre-consumption (Rule 2: `ROADMAP.md:446`)
-    effectiveOtherRatios.task_adjust = Math.min(1000, params.adjustMultiplier);
-  }
-
-  let combinedMultiplier = 1;
-  for (const m of Object.values(effectiveOtherRatios)) {
-    if (Number.isFinite(m) && m >= 0) {
-      combinedMultiplier *= Math.min(1000, m);
-    }
-  }
-
   if (params.plan.exprString) {
     const evalOut = evaluateTieredExpr(
       params.plan.exprString,
@@ -451,27 +369,20 @@ export function computeTaskQuota(params: {
       params.nowMs ?? Date.now(),
       params.requestContext,
     );
-    const rawUsd = Math.max(0, evalOut.rawCost) * combinedMultiplier;
-    if (params.strictPreConsume) {
-      const conv = convertExprCostToQuotaStrict({
-        rawCost: rawUsd,
-        quotaPerUnit: params.quotaPerUnit,
-        mode: 'task_usd',
-      });
-      return {quota: conv.quota, rawUsd, effectiveOtherRatios};
-    }
+    const rawUsd = Math.max(0, evalOut.rawCost);
     const conv = convertExprCostToQuotaChecked({
       rawCost: rawUsd,
       quotaPerUnit: params.quotaPerUnit,
       mode: 'task_usd',
     });
-    return {quota: conv.quota, rawUsd, effectiveOtherRatios};
+    return {quota: conv.quota, rawUsd};
   }
 
-  const rawUsd = Math.max(0, params.plan.baseUsd) * combinedMultiplier;
+  const count = Number(params.usageFacts.count);
+  const quantity =
+    Number.isInteger(count) && count > 0 ? Math.min(16, count) : 1;
+  const rawUsd = Math.max(0, params.plan.baseUsd) * quantity;
   const rawQuotaFloat = rawUsd * params.quotaPerUnit;
-  const quota = params.strictPreConsume
-    ? quotaRoundStrict(rawQuotaFloat)
-    : quotaRoundChecked(rawQuotaFloat).quota;
-  return {quota, rawUsd, effectiveOtherRatios};
+  const quota = quotaRoundChecked(rawQuotaFloat).quota;
+  return {quota, rawUsd};
 }

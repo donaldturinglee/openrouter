@@ -1,0 +1,137 @@
+.model-cards {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 26rem), 1fr));
+  gap: 1rem;
+}
+
+.model-card {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+  min-width: 0;
+  border-radius: 14px;
+  border: 1px solid var(--gc-card-border);
+  background: var(--background-color-default);
+  overflow-wrap: anywhere;
+
+  &[data-selected='true'] {
+    border-color: var(--border-color-accent-emphasis);
+    box-shadow: 0 0 0 1px var(--border-color-accent-emphasis);
+  }
+}
+
+.model-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px 16px;
+}
+
+.model-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'icon title actions'
+    'icon meta meta';
+  align-items: center;
+  gap: 3px 12px;
+
+  & h2 {
+    grid-area: title;
+    margin: 0;
+  }
+
+  & .dir-icon {
+    grid-area: icon;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    font-size: 18px;
+    background: var(--background-color-accent-muted);
+    border: none;
+  }
+}
+
+.model-meta {
+  grid-area: meta;
+}
+
+.model-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  &::before {
+    content: '';
+    height: 10px;
+    border-left: 1px solid var(--border-color-emphasis);
+  }
+}
+
+.model-actions {
+  grid-area: actions;
+  margin-block: -4px;
+}
+
+.model-tags > * {
+  max-width: 100%;
+  white-space: normal;
+  min-height: 20px;
+  line-height: 1.4;
+  height: auto;
+}
+
+.model-pricing {
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--gc-card-border);
+  border-radius: 0 0 13px 13px;
+  background: var(--gc-card-bg);
+}
+
+.model-rates {
+  font-size: 13px;
+  line-height: 1.4;
+
+  & thead th {
+    font-weight: 600;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--gc-card-border);
+  }
+  & thead tr + tr th {
+    padding-block: 6px 0;
+    border-bottom: 0;
+  }
+  & thead span {
+    display: block;
+    font-size: 12px;
+    color: var(--foreground-color-muted);
+    font-weight: 400;
+  }
+  & tbody :is(th, td) {
+    padding-top: 6px;
+  }
+  & td {
+    font-weight: 500;
+  }
+}
+
+@container (max-width: 24rem) {
+  .model-info,
+  .model-pricing {
+    padding-inline: 14px;
+  }
+  .model-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'title actions'
+      'meta meta';
+    gap: 8px;
+  }
+  .model-header .dir-icon {
+    display: none;
+  }
+  .model-rates {
+    font-size: 12px;
+  }
+}

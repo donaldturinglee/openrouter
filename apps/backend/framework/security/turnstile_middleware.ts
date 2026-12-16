@@ -9,8 +9,7 @@ const TURNSTILE_SITEVERIFY_URL =
 
 /**
  * Builds the Cloudflare Turnstile verification middleware (`?turnstile=` query parameter),
- * mounted on `GET /api/reset_password`,
- * `POST /api/user/login`, and Phase 7 `POST /api/user/checkin`.
+ * mounted on `GET /api/reset_password` and `POST /api/user/login`.
  */
 export function createTurnstileCheckMiddleware(deps: {
   optionCenter: OptionCenter;

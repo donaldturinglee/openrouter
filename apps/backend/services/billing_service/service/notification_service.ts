@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import {and, eq, gte, isNull} from 'drizzle-orm';
 
+import {userLevel} from '../../user_service/repository/user_repository.js';
 import {USER_ROLE} from '../../../api/enums/user_role.js';
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {ValkeyClientLike} from '../../../framework/database/valkey.js';
@@ -8,10 +9,10 @@ import type {EmailService} from '../../../framework/messaging/email_service.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
 import {
   parseUserSetting,
+  accounts,
   users,
   type UserSettingJson,
 } from '../../user_service/domain/user.js';
-import {getQuotaPerUnit} from './pricing_engine.js';
 
 /** Maximum notices allowed per `(userId, noticeType)` within `NOTIFICATION_LIMIT_DURATION_MINUTE` (`constant/notify.go`). */
 export const NOTIFY_LIMIT_COUNT = 2;
@@ -21,7 +22,6 @@ export const NOTIFICATION_LIMIT_DURATION_MINUTE = 10;
 
 /** Canonical notice category constants (`new-api/relaykit/dto/notify.go`). */
 export const NotifyType = {
-  QuotaExceed: 'quota_exceed',
   ChannelUpdate: 'channel_update',
   ChannelTest: 'channel_test',
   ChannelAutoDisable: 'channel_auto_disable',
@@ -85,62 +85,6 @@ function renderValuePlaceholders(
       out.slice(idx + CONTENT_VALUE_PARAM.length);
   }
   return out;
-}
-
-/** Formats a raw integer quota into a display string (`$X.XXXXXX` or raw tokens). */
-export function formatQuotaForNotice(
-  quota: number,
-  optionCenter: OptionCenter,
-): string {
-  const displayInCurrency = optionCenter.getBool(
-    'DisplayInCurrencyEnabled',
-    true,
-  );
-  const displayType =
-    optionCenter.get('general_setting.quota_display_type') || 'USD';
-  const quotaPerUnit = getQuotaPerUnit(optionCenter);
-  if (!displayInCurrency || displayType === 'TOKENS' || quotaPerUnit <= 0) {
-    return String(Math.trunc(quota));
-  }
-  const usd = quota / quotaPerUnit;
-  if (displayType === 'CNY') {
-    const rate = optionCenter.getFloat('USDExchangeRate', 7.3);
-    return `¥${(usd * rate).toFixed(2)}`;
-  }
-  if (displayType === 'CUSTOM') {
-    const sym =
-      optionCenter.get('general_setting.custom_currency_symbol') || '¤';
-    const rate = optionCenter.getFloat(
-      'general_setting.custom_currency_exchange_rate',
-      1,
-    );
-    return `${sym}${(usd * rate).toFixed(2)}`;
-  }
-  return `$${usd.toFixed(2)}`;
-}
-
-/**
- * Reports whether a charge moving balance from `beforeQuota` to `afterQuota` crosses the
- * low-balance warning threshold downward (`new-api/service/quota.go:quotaReminderDue`).
- */
-export function isQuotaReminderDue(
-  optionCenter: OptionCenter,
-  userSetting: UserSettingJson,
-  beforeQuota: number,
-  afterQuota: number,
-): boolean {
-  if (!optionCenter.getBool('QuotaRemindEnabled', true)) {
-    return false;
-  }
-  if (userSetting.quota_warning_enabled === false) {
-    return false;
-  }
-  const threshold =
-    userSetting.quota_warning_threshold !== undefined &&
-    userSetting.quota_warning_threshold !== 0
-      ? userSetting.quota_warning_threshold
-      : optionCenter.getFloat('QuotaRemindThreshold', 1000);
-  return beforeQuota >= threshold && afterQuota < threshold;
 }
 
 /** Dependencies for `UserNotificationService`. */
@@ -388,65 +332,6 @@ export class UserNotificationService {
     }
   }
 
-  /** Evaluates low-balance threshold crossing after settlement and dispatches an alert when due. */
-  async checkAndSendQuotaNotify(params: {
-    userId: number;
-    userEmail: string;
-    userSetting: UserSettingJson;
-    beforeQuota: number;
-    afterQuota: number;
-  }): Promise<boolean> {
-    if (
-      !isQuotaReminderDue(
-        this.deps.optionCenter,
-        params.userSetting,
-        params.beforeQuota,
-        params.afterQuota,
-      )
-    ) {
-      return false;
-    }
-    const formattedRemain = formatQuotaForNotice(
-      params.afterQuota,
-      this.deps.optionCenter,
-    );
-    const title = 'Account balance running low';
-    const notifyType = params.userSetting.notify_type || 'email';
-    const serverAddr =
-      this.deps.optionCenter.get('ServerAddress').trim().replace(/\/+$/, '') ||
-      '';
-    const walletLink = serverAddr ? `${serverAddr}/wallet` : '/wallet';
-
-    const content =
-      notifyType === 'bark' || notifyType === 'gotify'
-        ? `${title}: remaining quota ${formattedRemain}`
-        : `<p>${title}: your remaining quota is <strong>${formattedRemain}</strong>. View your balance at <a href="${walletLink}">${walletLink}</a>.</p>`;
-    const values =
-      notifyType === 'bark' || notifyType === 'gotify'
-        ? [title, formattedRemain]
-        : [title, formattedRemain, walletLink, walletLink];
-
-    try {
-      await this.notifyUser(
-        params.userId,
-        params.userEmail,
-        params.userSetting,
-        {
-          type: NotifyType.QuotaExceed,
-          title,
-          content,
-          values,
-        },
-      );
-      return true;
-    } catch (err) {
-      this.deps.onLog?.(
-        `[SYS_ERR] failed to send quota notify to user ${params.userId}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return false;
-    }
-  }
-
   /**
    * Sends channel health notices to administrators who enabled `channel_notify_enabled`
    * (root receives them by default unless opted out; non-root admins opt in explicitly).
@@ -486,15 +371,16 @@ export class UserNotificationService {
     const adminRows = await this.deps.db
       .select({
         id: users.id,
-        email: users.email,
-        role: users.role,
+        email: accounts.email,
+        role: userLevel,
         setting: users.setting,
       })
       .from(users)
+      .innerJoin(accounts, eq(accounts.userId, users.id))
       .where(
         and(
-          eq(users.status, 1),
-          gte(users.role, USER_ROLE.ADMIN),
+          eq(accounts.status, 1),
+          gte(userLevel, USER_ROLE.ADMIN),
           isNull(users.deletedAt),
         ),
       );

@@ -4,7 +4,7 @@ import {and, asc, desc, eq, inArray, sql} from 'drizzle-orm';
 import type {DatabaseClient} from '../../../framework/database/postgresql.js';
 import type {RelayAuthState} from '../../../framework/security/token_auth_middleware.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
-import type {QuotaAccountingStore} from '../../billing_service/repository/quota_reserve_repository.js';
+import type {UsageStore} from '../../billing_service/repository/usage_repository.js';
 import {getQuotaPerUnit} from '../../billing_service/service/pricing_engine.js';
 import {
   CHANNEL_STATUS_ENABLED,
@@ -14,7 +14,6 @@ import {
 } from '../../channel_service/domain/channel.js';
 import type {LogService} from '../../relay_service/service/log_service.js';
 import type {OptionCenter} from '../../system_service/service/option_service.js';
-import {users} from '../../user_service/domain/user.js';
 import {
   TASK_STATUS,
   isTerminalTaskStatus,
@@ -73,10 +72,7 @@ export interface PersistedTaskBillingContext {
   readonly clientModel: string;
   readonly mappedModel: string;
   readonly quotaPerUnit: number;
-  readonly rawTokenKey: string;
-  readonly tokenUnlimited: boolean;
   readonly plan: ResolvedTaskPricingPlan;
-  readonly otherRatios: Record<string, number>;
   readonly requestHeaders: Record<string, string>;
   readonly requestBody: Record<string, unknown>;
 }
@@ -95,7 +91,7 @@ export class AsyncTaskService {
       db: DatabaseClient;
       optionCenter: OptionCenter;
       requestPipeline: RequestPluginPipelineService;
-      quotaStore: QuotaAccountingStore;
+      usageStore: UsageStore;
       logService?: LogService;
       artifactStore?: TaskArtifactStore;
       sessionSecret: string;
@@ -410,7 +406,7 @@ export class AsyncTaskService {
   }
 
   // ==========================================================================
-  // 5. Async Task Submission, `AdjustBillingOnSubmit`, & Pre-Insert Refund (`ROADMAP.md:387-390`)
+  // 5. Async task submission
   // ==========================================================================
 
   /** `ResolveOriginTask` for `POST /v1/videos/:video_id/remix` (`ROADMAP.md:388`). */
@@ -419,7 +415,6 @@ export class AsyncTaskService {
     userId: number;
   }): Promise<{
     lockedChannelId: number;
-    inheritedOtherRatios: Record<string, number>;
     originTask: TaskRow;
   }> {
     const [origin] = await this.deps.db
@@ -438,20 +433,8 @@ export class AsyncTaskService {
         message: `Origin video task "${params.originTaskId}" not found`,
       });
     }
-    let inheritedOtherRatios: Record<string, number> = {};
-    try {
-      const ctx = JSON.parse(
-        origin.billingContext || '{}',
-      ) as Partial<PersistedTaskBillingContext>;
-      if (ctx.otherRatios && typeof ctx.otherRatios === 'object') {
-        inheritedOtherRatios = {...ctx.otherRatios};
-      }
-    } catch {
-      inheritedOtherRatios = {};
-    }
     return {
       lockedChannelId: origin.channelId,
-      inheritedOtherRatios,
       originTask: origin,
     };
   }
@@ -464,7 +447,6 @@ export class AsyncTaskService {
     action?: string;
     taskIdPrefix?: string;
     lockedChannelId?: number;
-    inheritedOtherRatios?: Readonly<Record<string, number>>;
     simulateFailBeforeInsert?: boolean;
   }): Promise<{
     task: TaskRow;
@@ -541,13 +523,12 @@ export class AsyncTaskService {
       count,
       resolution: String(currentBody.resolution || '720p'),
     };
-    // 5. Resolve 4-level task pricing plan & pre-consume quota BEFORE durable insert (`ROADMAP.md:390`)!
+    // 5. Estimate task usage and store the pricing rules for completion.
     const plan = resolveTaskPricingPlan({
       optionCenter: this.deps.optionCenter,
       driverKey: driver.key,
       clientModel,
       mappedModel,
-      requestBody: currentBody,
       usageSchema: TASK_USAGE_SCHEMA,
     });
 
@@ -556,251 +537,122 @@ export class AsyncTaskService {
       plan,
       usageFacts: initialFacts,
       quotaPerUnit,
-      adjustMultiplier:
-        Number.isFinite(count) && count > 1 ? Math.min(16, count) : 1,
-      ...(params.inheritedOtherRatios
-        ? {inheritedOtherRatios: params.inheritedOtherRatios}
-        : {}),
       requestContext: {body: currentBody, headers: currentHeaders},
-      strictPreConsume: true,
       nowMs: this.nowSeconds() * 1000,
     });
 
-    const reservedQuota = preCalc.quota;
+    const estimatedUsage = preCalc.quota;
     const userId = params.relayAuth.user.id;
     const tokenRow = params.relayAuth.token;
 
-    if (reservedQuota > 0) {
-      const tokOk = await this.deps.quotaStore.tryReserveTokenQuota(
-        tokenRow.id,
-        tokenRow.key,
-        reservedQuota,
-        tokenRow.unlimitedQuota,
-      );
-      if (!tokOk) {
-        throw new ResponseError({
-          statusCode: 402,
-          code: 'insufficient_token_quota',
-          message: 'Token quota is insufficient for task submission',
-        });
-      }
-      const userOk = await this.deps.quotaStore.tryReserveUserQuota(
-        userId,
-        reservedQuota,
-      );
-      if (!userOk) {
-        await this.deps.quotaStore.increaseTokenQuota(
-          tokenRow.id,
-          tokenRow.key,
-          reservedQuota,
-        );
-        throw new ResponseError({
-          statusCode: 402,
-          code: 'insufficient_user_quota',
-          message: 'User wallet quota is insufficient for task submission',
-        });
-      }
+    if (params.simulateFailBeforeInsert) {
+      throw new Error('Simulated failure before durable task insert');
     }
 
-    const refundPreInsertReservation = async () => {
-      if (reservedQuota > 0) {
-        await this.deps.quotaStore.increaseUserQuota(
-          userId,
-          reservedQuota,
-          true,
-        );
-        await this.deps.quotaStore.increaseTokenQuota(
-          tokenRow.id,
-          tokenRow.key,
-          reservedQuota,
-        );
-      }
+    const baseUrl = (channel.baseUrl || 'https://api.upstream.local').replace(
+      /\/+$/,
+      '',
+    );
+
+    const resp = await this.fetchImpl(baseUrl + '/v1/tasks/submit', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${channel.key}`,
+      },
+      body: JSON.stringify(currentBody),
+      redirect: 'manual',
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      throw new ResponseError({
+        statusCode: resp.status >= 400 && resp.status < 600 ? resp.status : 502,
+        message: `Upstream task submission failed (HTTP ${resp.status}): ${errText.slice(0, 240)}`,
+      });
+    }
+
+    const upJson = (await resp.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    const upstreamTaskId = String(
+      upJson.task_id ?? upJson.id ?? upJson.name ?? `up_${crypto.randomUUID()}`,
+    );
+    const upstreamResultData = upJson;
+
+    const nowSec = this.nowSeconds();
+    const prefix = params.taskIdPrefix ?? 'task';
+    const publicTaskId = `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
+
+    const billingCtx: PersistedTaskBillingContext = {
+      driverKey: driver.key,
+      clientModel,
+      mappedModel,
+      quotaPerUnit,
+      plan,
+      requestHeaders: currentHeaders,
+      requestBody: currentBody,
     };
 
-    // 6. Dispatch upstream submission HTTP request (and refund automatically on ANY failure before durable insert!)
-    try {
-      if (params.simulateFailBeforeInsert) {
-        throw new Error('Simulated failure before durable task insert');
-      }
+    const initialStatus: TaskStatusValue =
+      typeof upstreamResultData.status === 'string' &&
+      upstreamResultData.status.toUpperCase() === 'SUCCESS'
+        ? TASK_STATUS.IN_PROGRESS // Let first poll settle cleanly via CAS, or keep SUBMITTED
+        : TASK_STATUS.SUBMITTED;
 
-      const baseUrl = (channel.baseUrl || 'https://api.upstream.local').replace(
-        /\/+$/,
-        '',
-      );
-
-      const resp = await this.fetchImpl(baseUrl + '/v1/tasks/submit', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${channel.key}`,
-        },
-        body: JSON.stringify(currentBody),
-        redirect: 'manual',
-      });
-
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => '');
-        throw new ResponseError({
-          statusCode:
-            resp.status >= 400 && resp.status < 600 ? resp.status : 502,
-          message: `Upstream task submission failed (HTTP ${resp.status}): ${errText.slice(0, 240)}`,
-        });
-      }
-
-      const upJson = (await resp.json().catch(() => ({}))) as Record<
-        string,
-        unknown
-      >;
-      const upstreamTaskId = String(
-        upJson.task_id ??
-          upJson.id ??
-          upJson.name ??
-          `up_${crypto.randomUUID()}`,
-      );
-      const upstreamResultData = upJson;
-
-      const nowSec = this.nowSeconds();
-      const prefix = params.taskIdPrefix ?? 'task';
-      const publicTaskId = `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
-
-      const billingCtx: PersistedTaskBillingContext = {
-        driverKey: driver.key,
-        clientModel,
-        mappedModel,
-        quotaPerUnit,
-        rawTokenKey: tokenRow.key,
-        tokenUnlimited: tokenRow.unlimitedQuota,
-        plan,
-        otherRatios: preCalc.effectiveOtherRatios,
-        requestHeaders: currentHeaders,
-        requestBody: currentBody,
-      };
-
-      const initialStatus: TaskStatusValue =
-        typeof upstreamResultData.status === 'string' &&
-        upstreamResultData.status.toUpperCase() === 'SUCCESS'
-          ? TASK_STATUS.IN_PROGRESS // Let first poll settle cleanly via CAS, or keep SUBMITTED
-          : TASK_STATUS.SUBMITTED;
-
-      const [inserted] = await this.deps.db
-        .insert(tasks)
-        .values({
-          createdAt: nowSec,
-          updatedAt: nowSec,
-          taskId: publicTaskId,
-          upstreamTaskId,
-          platform: driver.key,
-          userId,
-          tokenId: tokenRow.id,
-          channelId: channel.id,
-          model: clientModel,
-          mappedModel,
-          action: params.action ?? 'generate',
-          status: initialStatus,
-          failReason: '',
-          submitTime: nowSec,
-          startTime: nowSec,
-          finishTime: 0,
-          progress: '0%',
-          quota: reservedQuota,
-          billingContext: JSON.stringify(billingCtx),
-          properties: JSON.stringify({
-            other_ratios: preCalc.effectiveOtherRatios,
-            request_plugins: this.deps.requestPipeline.formatTieredLogs(
-              egressRes.traces,
-            ).requestPlugins,
-          }),
-          data: JSON.stringify(upstreamResultData),
-          privateData: JSON.stringify({
-            pollFailures: 0,
-            initialFacts,
-          }),
-        })
-        .returning();
-
-      if (!inserted) {
-        throw new Error('Failed to insert durable task row');
-      }
-
-      // Record initial `used_quota` + `request_count` (`RefundTaskQuota` later reverses `used_quota` but NOT `request_count`!)
-      await this.deps.quotaStore.updateUserUsedQuotaAndRequestCount(
+    const [inserted] = await this.deps.db
+      .insert(tasks)
+      .values({
+        createdAt: nowSec,
+        updatedAt: nowSec,
+        taskId: publicTaskId,
+        upstreamTaskId,
+        platform: driver.key,
         userId,
-        reservedQuota,
-      );
-      await this.deps.quotaStore.updateChannelUsedQuota(
-        channel.id,
-        reservedQuota,
-      );
-
-      return {task: inserted};
-    } catch (err) {
-      await refundPreInsertReservation();
-      throw err;
-    }
-  }
-
-  // ==========================================================================
-  // 6. Atomic SQL CAS Polling (`per_task` & `batch`), Settlement, & `RefundTaskQuota`
-  // ==========================================================================
-
-  /**
-   * `RefundTaskQuota` (`ROADMAP.md:390, 399`):
-   * - Refunds user wallet + token remaining quota.
-   * - Reverses `users.used_quota` and `channels.used_quota` **WITHOUT decrementing `users.request_count`**!
-   * - Clears `task.quota = 0` **ONLY AFTER** the funding refund succeeds!
-   */
-  private async refundTaskQuota(
-    taskRow: TaskRow,
-    billingCtx: Partial<PersistedTaskBillingContext>,
-  ): Promise<number> {
-    const refundAmount = Number(taskRow.quota || 0);
-    if (refundAmount <= 0) {
-      return 0;
-    }
-
-    // 1. Refund user wallet & token balance FIRST
-    await this.deps.quotaStore.increaseUserQuota(
-      taskRow.userId,
-      refundAmount,
-      true,
-    );
-    if (taskRow.tokenId > 0) {
-      await this.deps.quotaStore.increaseTokenQuota(
-        taskRow.tokenId,
-        billingCtx.rawTokenKey ?? '',
-        refundAmount,
-      );
-    }
-
-    // 2. Reverse `users.used_quota` (NEVER touching `users.request_count`!) & `channels.used_quota`
-    await this.deps.db
-      .update(users)
-      .set({
-        usedQuota: sql`GREATEST(0, ${users.usedQuota} - ${refundAmount})`,
+        tokenId: tokenRow.id,
+        channelId: channel.id,
+        model: clientModel,
+        mappedModel,
+        action: params.action ?? 'generate',
+        status: initialStatus,
+        failReason: '',
+        submitTime: nowSec,
+        startTime: nowSec,
+        finishTime: 0,
+        progress: '0%',
+        quota: estimatedUsage,
+        billingContext: JSON.stringify(billingCtx),
+        properties: JSON.stringify({
+          request_plugins: this.deps.requestPipeline.formatTieredLogs(
+            egressRes.traces,
+          ).requestPlugins,
+        }),
+        data: JSON.stringify(upstreamResultData),
+        privateData: JSON.stringify({
+          pollFailures: 0,
+          initialFacts,
+        }),
       })
-      .where(eq(users.id, taskRow.userId));
-    await this.deps.quotaStore.updateChannelUsedQuota(
-      taskRow.channelId,
-      -refundAmount,
-    );
-
-    // 3. Clear `task.quota = 0` ONLY AFTER the funding refund succeeded (`ROADMAP.md:390`)!
-    const [cleared] = await this.deps.db
-      .update(tasks)
-      .set({quota: 0, updatedAt: this.nowSeconds()})
-      .where(eq(tasks.id, taskRow.id))
       .returning();
-    if (cleared) {
-      taskRow.quota = 0;
+
+    if (!inserted) {
+      throw new Error('Failed to insert durable task row');
     }
 
-    return refundAmount;
+    await this.deps.usageStore.record({
+      userId,
+      tokenId: tokenRow.id,
+      channelId: channel.id,
+      quota: estimatedUsage,
+    });
+    return {task: inserted};
   }
 
   /**
    * Polls and advances a single non-terminal task (`per_task` or single item from `batch`),
    * guarded by **atomic SQL CAS (`WHERE id = ? AND status = ?`)** so concurrent pollers NEVER
-   * settle or refund twice (`ROADMAP.md:390, 399`)!
+   * count the same task twice.
    */
   async pollSingleTask(
     taskIdOrRow: string | TaskRow,
@@ -817,7 +669,6 @@ export class AsyncTaskService {
     task: TaskRow;
     casWon: boolean;
     settledQuotaDelta: number;
-    refundedQuota: number;
   }> {
     const row =
       typeof taskIdOrRow === 'string'
@@ -837,7 +688,6 @@ export class AsyncTaskService {
         task: row,
         casWon: false,
         settledQuotaDelta: 0,
-        refundedQuota: 0,
       };
     }
 
@@ -1000,11 +850,34 @@ export class AsyncTaskService {
       }
     }
 
-    // ATOMIC SQL CAS: `WHERE id = row.id AND status = row.status` (`ROADMAP.md:390, 399`)!
+    // Commit the final usage with the status transition. Only the winning poller updates counters.
+    let finalUsage = row.quota;
+    if (nextStatus === TASK_STATUS.FAILURE) {
+      finalUsage = 0;
+    } else if (nextStatus === TASK_STATUS.SUCCESS && billingCtx.plan) {
+      const finalFacts: Record<string, number | string | boolean> = {
+        ...(priv.initialFacts ?? {}),
+        ...(completionFacts ?? {}),
+      };
+      const finalCalc = computeTaskQuota({
+        plan: billingCtx.plan,
+        usageFacts: finalFacts,
+        quotaPerUnit:
+          billingCtx.quotaPerUnit ?? getQuotaPerUnit(this.deps.optionCenter),
+        requestContext: {
+          body: billingCtx.requestBody,
+          headers: billingCtx.requestHeaders,
+        },
+        nowMs: nowSec * 1000,
+      });
+
+      finalUsage = finalCalc.quota;
+    }
     const casUpdated = await this.deps.db
       .update(tasks)
       .set({
         status: nextStatus,
+        quota: finalUsage,
         progress: nextProgress,
         failReason: nextFailReason,
         finishTime: isTerminalTaskStatus(nextStatus) ? nowSec : row.finishTime,
@@ -1030,103 +903,26 @@ export class AsyncTaskService {
         task: latest ?? row,
         casWon: false,
         settledQuotaDelta: 0,
-        refundedQuota: 0,
       };
     }
 
     const updatedTask = casUpdated[0]!;
-    let settledQuotaDelta = 0;
-    let refundedQuota = 0;
-
-    if (nextStatus === TASK_STATUS.FAILURE) {
-      refundedQuota = await this.refundTaskQuota(updatedTask, billingCtx);
-    } else if (nextStatus === TASK_STATUS.SUCCESS && billingCtx.plan) {
-      // Reconcile the reservation against the final usage returned upstream.
-      const finalFacts: Record<string, number | string | boolean> = {
-        ...(priv.initialFacts ?? {}),
-        ...(completionFacts ?? {}),
-      };
-      const finalCalc = computeTaskQuota({
-        plan: billingCtx.plan,
-        usageFacts: finalFacts,
-        quotaPerUnit:
-          billingCtx.quotaPerUnit ?? getQuotaPerUnit(this.deps.optionCenter),
-        inheritedOtherRatios: billingCtx.otherRatios ?? {},
-        requestContext: {
-          body: billingCtx.requestBody,
-          headers: billingCtx.requestHeaders,
+    const settledQuotaDelta = finalUsage - row.quota;
+    if (settledQuotaDelta !== 0) {
+      await this.deps.usageStore.record(
+        {
+          userId: row.userId,
+          tokenId: row.tokenId,
+          channelId: row.channelId,
+          quota: settledQuotaDelta,
         },
-        strictPreConsume: false,
-        nowMs: nowSec * 1000,
-      });
-
-      const preQuota = Number(updatedTask.quota || 0);
-      settledQuotaDelta = finalCalc.quota - preQuota;
-
-      if (settledQuotaDelta > 0) {
-        await this.deps.quotaStore.decreaseUserQuota(
-          updatedTask.userId,
-          settledQuotaDelta,
-          true,
-        );
-        if (updatedTask.tokenId > 0) {
-          await this.deps.quotaStore.decreaseTokenQuota(
-            updatedTask.tokenId,
-            billingCtx.rawTokenKey ?? '',
-            settledQuotaDelta,
-          );
-        }
-        await this.deps.db
-          .update(users)
-          .set({usedQuota: sql`${users.usedQuota} + ${settledQuotaDelta}`})
-          .where(eq(users.id, updatedTask.userId));
-        await this.deps.quotaStore.updateChannelUsedQuota(
-          updatedTask.channelId,
-          settledQuotaDelta,
-        );
-      } else if (settledQuotaDelta < 0) {
-        const surplus = -settledQuotaDelta;
-        await this.deps.quotaStore.increaseUserQuota(
-          updatedTask.userId,
-          surplus,
-          true,
-        );
-        if (updatedTask.tokenId > 0) {
-          await this.deps.quotaStore.increaseTokenQuota(
-            updatedTask.tokenId,
-            billingCtx.rawTokenKey ?? '',
-            surplus,
-          );
-        }
-        await this.deps.db
-          .update(users)
-          .set({
-            usedQuota: sql`GREATEST(0, ${users.usedQuota} - ${surplus})`,
-          })
-          .where(eq(users.id, updatedTask.userId));
-        await this.deps.quotaStore.updateChannelUsedQuota(
-          updatedTask.channelId,
-          -surplus,
-        );
-      }
-
-      if (settledQuotaDelta !== 0) {
-        const [withFinalQuota] = await this.deps.db
-          .update(tasks)
-          .set({quota: finalCalc.quota, updatedAt: nowSec})
-          .where(eq(tasks.id, updatedTask.id))
-          .returning();
-        if (withFinalQuota) {
-          updatedTask.quota = withFinalQuota.quota;
-        }
-      }
+        false,
+      );
     }
-
     return {
       task: updatedTask,
       casWon: true,
       settledQuotaDelta,
-      refundedQuota,
     };
   }
 

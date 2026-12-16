@@ -29,7 +29,8 @@ import {
   type PasskeyCredentialRow,
   type TwoFaRow,
 } from '../domain/security_mfa.js';
-import {users, type UserRow} from '../domain/user.js';
+import {accounts, users, type UserRow} from '../domain/user.js';
+import {selectUsers, userLevel} from '../repository/user_repository.js';
 import {userSessions} from '../domain/user_session.js';
 import {
   AuthFlowConsumeError,
@@ -757,7 +758,7 @@ export class MfaPasskeyVerifyService {
   }
 
   /**
-   * Bumps `users.auth_version` and revokes browser sessions according to caller type (`ROADMAP.md:341`):
+   * Bumps `accounts.auth_version` and revokes browser sessions according to caller type (`ROADMAP.md:341`):
    * - If called from a PAT (`isPat = true`): revokes ALL browser sessions while keeping the current PAT!
    * - If called from a browser session with `keepCurrentSessionId`: revokes all OTHER browser sessions.
    */
@@ -819,9 +820,7 @@ export class MfaPasskeyVerifyService {
     passkeyRow: PasskeyCredentialRow | null;
     hasOauthFactor: boolean;
   }> {
-    const [user] = await this.deps.db
-      .select()
-      .from(users)
+    const [user] = await selectUsers(this.deps.db)
       .where(and(eq(users.id, userId), isNull(users.deletedAt)))
       .limit(1);
     if (!user) {
@@ -1125,9 +1124,9 @@ export class MfaPasskeyVerifyService {
 
     // Fetch live `uv` and `sv` to embed exact current versions
     const [liveUser] = await this.deps.db
-      .select({authVersion: users.authVersion})
-      .from(users)
-      .where(eq(users.id, params.actor.userId))
+      .select({authVersion: accounts.authVersion})
+      .from(accounts)
+      .where(eq(accounts.userId, params.actor.userId))
       .limit(1);
     if (!liveUser) {
       throw new ResponseError({statusCode: 401, message: 'User not found'});
@@ -1476,8 +1475,9 @@ export class MfaPasskeyVerifyService {
 
     // Verify live `uv` (UserAuthVersion) and `sv` (SessionVersion)
     const [liveUser] = await this.deps.db
-      .select({authVersion: users.authVersion, role: users.role})
+      .select({authVersion: accounts.authVersion, role: userLevel})
       .from(users)
+      .innerJoin(accounts, eq(accounts.userId, users.id))
       .where(eq(users.id, params.actor.userId))
       .limit(1);
     if (!liveUser || liveUser.authVersion !== uv) {
@@ -1786,9 +1786,9 @@ export class MfaPasskeyVerifyService {
           });
 
           const [u] = await tx
-            .select({email: users.email})
-            .from(users)
-            .where(eq(users.id, params.actor.userId))
+            .select({email: accounts.email})
+            .from(accounts)
+            .where(eq(accounts.userId, params.actor.userId))
             .limit(1);
           userEmail = u?.email ?? '';
         },
@@ -1856,9 +1856,9 @@ export class MfaPasskeyVerifyService {
         reason: '2fa_disabled',
       });
       const [u] = await tx
-        .select({email: users.email})
-        .from(users)
-        .where(eq(users.id, actor.userId))
+        .select({email: accounts.email})
+        .from(accounts)
+        .where(eq(accounts.userId, actor.userId))
         .limit(1);
       userEmail = u?.email ?? '';
     });
@@ -1962,9 +1962,7 @@ export class MfaPasskeyVerifyService {
     actorRole: number;
     targetUserId: number;
   }): Promise<void> {
-    const [target] = await this.deps.db
-      .select()
-      .from(users)
+    const [target] = await selectUsers(this.deps.db)
       .where(and(eq(users.id, params.targetUserId), isNull(users.deletedAt)))
       .limit(1);
     if (!target) {
@@ -2610,9 +2608,9 @@ export class MfaPasskeyVerifyService {
           reason: 'passkey_registered',
         });
         const [u] = await tx
-          .select({email: users.email})
-          .from(users)
-          .where(eq(users.id, params.actor.userId))
+          .select({email: accounts.email})
+          .from(accounts)
+          .where(eq(accounts.userId, params.actor.userId))
           .limit(1);
         userEmail = u?.email ?? '';
       },
@@ -2995,9 +2993,7 @@ export class MfaPasskeyVerifyService {
           })
           .where(eq(passkeyCredentials.id, cred.id));
 
-        const [user] = await tx
-          .select()
-          .from(users)
+        const [user] = await selectUsers(tx)
           .where(and(eq(users.id, cred.userId), isNull(users.deletedAt)))
           .limit(1);
         if (!user || user.status !== 1) {
@@ -3061,9 +3057,9 @@ export class MfaPasskeyVerifyService {
         reason: 'passkey_deleted',
       });
       const [u] = await tx
-        .select({email: users.email})
-        .from(users)
-        .where(eq(users.id, actor.userId))
+        .select({email: accounts.email})
+        .from(accounts)
+        .where(eq(accounts.userId, actor.userId))
         .limit(1);
       userEmail = u?.email ?? '';
     });
@@ -3097,9 +3093,7 @@ export class MfaPasskeyVerifyService {
     actorRole: number;
     targetUserId: number;
   }): Promise<void> {
-    const [target] = await this.deps.db
-      .select()
-      .from(users)
+    const [target] = await selectUsers(this.deps.db)
       .where(and(eq(users.id, params.targetUserId), isNull(users.deletedAt)))
       .limit(1);
     if (!target) {
@@ -3304,9 +3298,9 @@ export class MfaPasskeyVerifyService {
         // Deferred `LegacyGitHubMigration` (`ROADMAP.md:347`): rewrite legacy login-name `github_id` to permanent numeric ID atomically!
         if (flowMeta.legacy_github_numeric_id) {
           await tx
-            .update(users)
+            .update(accounts)
             .set({githubId: flowMeta.legacy_github_numeric_id})
-            .where(eq(users.id, flow.userId));
+            .where(eq(accounts.userId, flow.userId));
           await tx.execute(
             sql`INSERT INTO external_identity_claims (provider_type, provider_key, external_id, user_id, created_at, updated_at)
                 VALUES ('builtin', 'github', ${flowMeta.legacy_github_numeric_id}, ${flow.userId}, ${nowSec}, ${nowSec})
@@ -3314,9 +3308,7 @@ export class MfaPasskeyVerifyService {
           );
         }
 
-        const [u] = await tx
-          .select()
-          .from(users)
+        const [u] = await selectUsers(tx)
           .where(and(eq(users.id, flow.userId), isNull(users.deletedAt)))
           .limit(1);
         if (!u || u.status !== 1) {
@@ -3397,9 +3389,7 @@ export class MfaPasskeyVerifyService {
       });
     }
 
-    const [user] = await this.deps.db
-      .select()
-      .from(users)
+    const [user] = await selectUsers(this.deps.db)
       .where(and(eq(users.id, params.actor.userId), isNull(users.deletedAt)))
       .limit(1);
     if (!user) {
@@ -3418,9 +3408,10 @@ export class MfaPasskeyVerifyService {
     const [dup] = await this.deps.db
       .select({id: users.id})
       .from(users)
+      .innerJoin(accounts, eq(accounts.userId, users.id))
       .where(
         and(
-          sql`lower(${users.email}) = ${normalizedNew}`,
+          sql`lower(${accounts.email}) = ${normalizedNew}`,
           ne(users.id, user.id),
           isNull(users.deletedAt),
         ),
@@ -3691,7 +3682,7 @@ export class MfaPasskeyVerifyService {
       });
     }
 
-    // Consume flow and update `users.email` under normalized-email cross-database transactional lock!
+    // Consume flow and update `accounts.email` under normalized-email cross-database transactional lock!
     const lockInt = crypto
       .createHash('sha256')
       .update(`email-bind:${meta.new_email}`, 'utf8')
@@ -3712,9 +3703,10 @@ export class MfaPasskeyVerifyService {
         const [conflict] = await tx
           .select({id: users.id})
           .from(users)
+          .innerJoin(accounts, eq(accounts.userId, users.id))
           .where(
             and(
-              sql`lower(${users.email}) = ${meta.new_email}`,
+              sql`lower(${accounts.email}) = ${meta.new_email}`,
               ne(users.id, params.actor.userId),
               isNull(users.deletedAt),
             ),
@@ -3728,9 +3720,9 @@ export class MfaPasskeyVerifyService {
         }
 
         await tx
-          .update(users)
+          .update(accounts)
           .set({email: meta.new_email})
-          .where(eq(users.id, params.actor.userId));
+          .where(eq(accounts.userId, params.actor.userId));
 
         nextUv = await this.applySecurityVersionBumpInTx(tx, {
           userId: params.actor.userId,

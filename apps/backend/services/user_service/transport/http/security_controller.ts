@@ -178,7 +178,7 @@ async function tryResolveOptionalActor(
  * - WebAuthn / Passkeys & Multi-RPID Domain Lock (`/api/user/login/*`, `/api/user/passkey/*`, `/api/option/passkey/domains`)
  * - Authenticated Email Binding & Change (`/api/oauth/email/bind*`)
  * - Federated OAuth/OIDC, Telegram (`410 Gone` legacy routes), WeChat, Custom Providers (`/api/oauth/*`, `/api/custom-oauth-provider/*`)
- * - Scoped `nap_` PATs & Casbin RBAC (`/api/user/access_tokens*`, `/api/authz/catalog`, `/api/user/:id/permissions`)
+ * - Scoped `nap_` PATs & RBAC (`/api/user/access_tokens*`, `/api/authz/catalog`, `/api/user/:id/permissions`)
  * - Permanent Separate Audit Logs (`GET /api/audit`, `GET /api/audit/self`)
  */
 export function createSecurityRouter(deps: {
@@ -1188,7 +1188,7 @@ export function createSecurityRouter(deps: {
   );
 
   // ==========================================================================
-  // 6. Personal Access Tokens (`nap_`) & Casbin RBAC (`ROADMAP.md:353-355`)
+  // 6. Personal Access Tokens (`nap_`) & RBAC (`ROADMAP.md:353-355`)
   // ==========================================================================
 
   router.get(
@@ -1383,10 +1383,15 @@ export function createSecurityRouter(deps: {
     },
   );
 
-  // Casbin RBAC catalog & per-user admin permission overrides
-  router.get('/authz/catalog', noStoreMiddleware, adminAuth, (_req, res) => {
-    sendApiSuccess(res, deps.authzPatService.getAuthzCatalog());
-  });
+  // RBAC catalog & per-user admin permission overrides
+  router.get(
+    '/authz/catalog',
+    noStoreMiddleware,
+    adminAuth,
+    async (_req, res) => {
+      sendApiSuccess(res, await deps.authzPatService.getAuthzCatalog());
+    },
+  );
 
   router.get(
     '/user/:id/permissions',

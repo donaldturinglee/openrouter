@@ -296,19 +296,6 @@ export function createBillingCompatHandlers(deps: {
   router.use(deps.rateLimiters.globalApi);
   router.use(tokenAuth);
 
-  router.get('/subscription', async (req, res, next) => {
-    try {
-      const relayAuth = getRequestContext(req).relayAuth!;
-      const payload = await deps.tokenService.getBillingSubscription(
-        relayAuth.token.id,
-        relayAuth.user.id,
-      );
-      res.status(200).json(payload);
-    } catch (error) {
-      next(error);
-    }
-  });
-
   router.get('/usage', async (req, res, next) => {
     try {
       const relayAuth = getRequestContext(req).relayAuth!;

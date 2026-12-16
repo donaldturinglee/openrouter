@@ -27,7 +27,6 @@ export interface SelfUserVo {
   readonly wechat_id: string;
   readonly telegram_id: string;
   readonly linux_do_id: string;
-  readonly quota: number;
   readonly used_quota: number;
   readonly request_count: number;
   readonly setting: string;
@@ -49,7 +48,6 @@ export interface AdminUserVo {
   readonly wechat_id: string;
   readonly telegram_id: string;
   readonly linux_do_id: string;
-  readonly quota: number;
   readonly used_quota: number;
   readonly request_count: number;
   readonly setting: string;
@@ -102,7 +100,6 @@ export function buildSelfUserVo(user: UserRow): SelfUserVo {
     wechat_id: user.wechatId,
     telegram_id: user.telegramId,
     linux_do_id: user.linuxDoId,
-    quota: user.quota,
     used_quota: user.usedQuota,
     request_count: user.requestCount,
     setting: settingStr,
@@ -126,7 +123,6 @@ export function buildAdminUserVo(user: UserRow): AdminUserVo {
     wechat_id: user.wechatId,
     telegram_id: user.telegramId,
     linux_do_id: user.linuxDoId,
-    quota: user.quota,
     used_quota: user.usedQuota,
     request_count: user.requestCount,
     setting: serializeUserSetting(user.setting),

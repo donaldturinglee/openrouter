@@ -17,6 +17,7 @@ export const BILLING_USAGE_SOURCE_CLAUDE_MESSAGES = 'claude_messages';
 export const BILLING_USAGE_SOURCE_GEMINI_CHAT = 'gemini_chat';
 export const BILLING_USAGE_SOURCE_OAI_CHAT = 'oai_chat';
 export const BILLING_USAGE_SOURCE_OAI_RESPONSES = 'oai_responses';
+export const BILLING_USAGE_SOURCE_OAI_DECISIONS = 'oai_decisions';
 
 /** Billing usage semantic modes. */
 export const BILLING_USAGE_SEMANTIC_ANTHROPIC = 'anthropic';
@@ -571,6 +572,45 @@ export function mergeClaudeUsageNonZero(
   return dst;
 }
 
+/**
+ * Decisions includes both cache categories in input_tokens and never bills outputs.
+ * Keep this internal view separate from the provider's unmodified response body.
+ */
+export function usageFromDecisionResponse(response: unknown): Usage | null {
+  if (
+    !isPlainRecord(response) ||
+    !Array.isArray(response.answers) ||
+    response.answers.length === 0 ||
+    !response.answers.every(
+      (answer) => isPlainRecord(answer) && typeof answer.type === 'string',
+    ) ||
+    !isPlainRecord(response.usage)
+  )
+    return null;
+  const input = response.usage.input_tokens;
+  const details = response.usage.input_tokens_details;
+  if (details !== undefined && details !== null && !isPlainRecord(details))
+    return null;
+  const cached = details?.cached_tokens ?? 0;
+  const written = details?.cache_write_tokens ?? 0;
+  const validCount = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  if (
+    !validCount(input) ||
+    !validCount(cached) ||
+    !validCount(written) ||
+    cached + written > input
+  )
+    return null;
+  const usage = usageFromResponsesUsage({
+    input_tokens: input,
+    input_tokens_details: {cached_tokens: cached, cache_write_tokens: written},
+  });
+  if (usage.billing_usage)
+    usage.billing_usage.source = BILLING_USAGE_SOURCE_OAI_DECISIONS;
+  return usage;
+}
+
 /** Extracts canonical `Usage` from any protocol response object (`canonicalUsageFromResponse`). */
 export function canonicalUsageFromResponse(response: unknown): Usage | null {
   if (!isPlainRecord(response)) {
@@ -594,6 +634,8 @@ export function canonicalUsageFromResponse(response: unknown): Usage | null {
       (response.message as Record<string, unknown>).usage) as ClaudeUsage;
     return usageFromClaudeAPIUsage(cu);
   }
+  if (Array.isArray(response.answers))
+    return usageFromDecisionResponse(response);
   if (response.object === 'response' && isPlainRecord(response.usage)) {
     return usageFromResponsesUsage(response.usage as Partial<Usage>);
   }

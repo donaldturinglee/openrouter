@@ -21,12 +21,6 @@ export const TOKEN_STATUS_DISABLED = 2;
 /** Token status: automatically marked expired (`expired_time !== -1 && expired_time < now`). */
 export const TOKEN_STATUS_EXPIRED = 3;
 
-/** Token status: automatically marked quota-exhausted (`!unlimited_quota && remain_quota <= 0`). */
-export const TOKEN_STATUS_EXHAUSTED = 4;
-
-/** Maximum wallet/token quota ceiling (`500_000_000_000_000`, i.e. 1B * 500,000 units). */
-export const MAX_TOKEN_QUOTA = 500_000_000_000_000;
-
 /** Length of raw token secrets persisted in `tokens.key` (displayed externally with `sk-`). */
 export const RAW_TOKEN_KEY_LENGTH = 48;
 
@@ -127,17 +121,12 @@ export const tokens = pgTable(
       .notNull()
       .default(0),
     expiredTime: bigint('expired_time', {mode: 'number'}).notNull().default(-1),
-    remainQuota: bigint('remain_quota', {mode: 'number'}).notNull().default(0),
-    unlimitedQuota: boolean('unlimited_quota').notNull().default(false),
     modelLimitsEnabled: boolean('model_limits_enabled')
       .notNull()
       .default(false),
     modelLimits: text('model_limits').notNull().default(''),
     allowIps: text('allow_ips').default(''),
     usedQuota: bigint('used_quota', {mode: 'number'}).notNull().default(0),
-    allowUserQuotaQuery: boolean('allow_user_quota_query')
-      .notNull()
-      .default(false),
     deletedAt: timestamp('deleted_at', {withTimezone: true}),
   },
   (table) => [

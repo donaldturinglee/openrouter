@@ -55,7 +55,7 @@ export type PermissionMatrixProps =
 /**
  * Shared fine-grained `PermissionMatrix` (`ROADMAP.md:362-363`):
  * - `mode="pat"`: checkbox matrix over the 15 static + dynamic `authz.Catalog()` resources for `nap_` PATs.
- * - `mode="rbac"`: tri-state (`inherit` / `allow` / `deny`, where `deny` wins) Casbin RBAC editor for `/users`.
+ * - `mode="rbac"`: tri-state (`inherit` / `allow` / `deny`, where `deny` wins) RBAC editor for `/users`.
  */
 export function PermissionMatrix(props: PermissionMatrixProps) {
   const {t} = useTranslation();
@@ -98,7 +98,7 @@ export function PermissionMatrix(props: PermissionMatrixProps) {
                 >
                   <div>
                     <Text size="small" weight="semibold" className="block">
-                      {res.label}
+                      {t(res.label)}
                     </Text>
                     <Text size="small" className="text-ink-muted">
                       <code>{res.resource}</code>

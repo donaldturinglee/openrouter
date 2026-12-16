@@ -171,6 +171,37 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
         };
       }
 
+      if (method === 'get' && url === '/api/channel/models') {
+        const names =
+          config.params?.type === 26
+            ? ['glm-4-plus', 'glm-4-air']
+            : [
+                'gpt-4o',
+                'gpt-6-luna',
+                'gpt-5',
+                'gpt-5-mini',
+                'gpt-5-nano',
+                'gpt-4.1',
+              ];
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+          data: {success: true, data: names.map((id) => ({id}))},
+        };
+      }
+
+      if (method === 'post' && url === '/api/channel/fetch_models') {
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+          data: {success: true, data: ['glm-4', 'glm-5']},
+        };
+      }
+
       if (method === 'get' && url === '/api/channel/default_base_urls') {
         return {
           status: 200,
@@ -388,6 +419,9 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
     const searchInput = await screen.findByLabelText(
       'Search provider types...',
     );
+    expect(screen.getByLabelText('ChannelModelsInput')).toBeInstanceOf(
+      HTMLTextAreaElement,
+    );
     fireEvent.change(searchInput, {target: {value: 'zhipu'}});
     expect(
       screen
@@ -403,7 +437,43 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
     )) as HTMLSelectElement;
     expect(screen.queryByLabelText('Search provider types...')).toBeNull();
     expect(providerSelect.querySelectorAll('option')).toHaveLength(51);
+    expect(screen.queryByLabelText('Creation Mode')).toBeNull();
+    expect(screen.queryByText('Batch Create (one channel per key)')).toBeNull();
+    expect(screen.getByText('API Key')).toBeTruthy();
+    const modelInput = screen.getByLabelText('ChannelModelsInput');
+    expect(modelInput.getAttribute('role')).toBe('combobox');
+    expect(modelInput.hasAttribute('placeholder')).toBe(false);
+    expect(modelInput.getAttribute('aria-expanded')).toBe('false');
+    expect(
+      screen.queryByRole('listbox', {name: 'Suggested models'}),
+    ).toBeNull();
+    fireEvent.focus(modelInput);
+    await screen.findByRole('option', {name: 'gpt-6-luna'});
+    expect(modelInput.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByRole('option', {name: 'gpt-4o'})).toBeNull();
+    fireEvent.change(modelInput, {target: {value: 'luna'}});
+    expect(screen.queryByRole('option', {name: 'gpt-5'})).toBeNull();
+    fireEvent.click(screen.getByRole('option', {name: 'gpt-6-luna'}));
+    expect((modelInput as HTMLInputElement).value).toBe('');
+    expect(screen.getByLabelText('Remove gpt-6-luna')).toBeTruthy();
+    expect(screen.queryByRole('option', {name: 'gpt-6-luna'})).toBeNull();
+    fireEvent.keyDown(modelInput, {key: 'ArrowDown'});
+    expect(modelInput.getAttribute('aria-activedescendant')).toBe(
+      screen.getByRole('option', {name: 'gpt-5'}).id,
+    );
+    fireEvent.keyDown(modelInput, {key: 'Enter'});
+    expect(screen.getByLabelText('Remove gpt-5')).toBeTruthy();
+    fireEvent.keyDown(modelInput, {key: 'Escape'});
+    expect(modelInput.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByLabelText('Model options'));
+    expect(modelInput.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.blur(modelInput);
+    expect(modelInput.getAttribute('aria-expanded')).toBe('false');
     fireEvent.change(providerSelect, {target: {value: '26'}});
+    fireEvent.click(modelInput);
+    await screen.findByRole('option', {name: 'glm-4-plus'});
+    expect(screen.queryByRole('option', {name: 'gpt-5-mini'})).toBeNull();
+    expect(screen.getByLabelText('Remove gpt-6-luna')).toBeTruthy();
 
     // Coding-plan preset button appears for ZhipuV4 (26)
     const codingPlanBtn = await screen.findByRole('button', {
@@ -413,6 +483,34 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
     expect(
       (screen.getByLabelText('ChannelBaseUrlInput') as HTMLInputElement).value,
     ).toBe('glm-coding-plan');
+
+    // Models in the create drawer are tags, but the API still expects a CSV string.
+    const models = screen.getByLabelText('ChannelModelsInput');
+    expect(models).toBeInstanceOf(HTMLInputElement);
+    expect(screen.getByLabelText('Remove gpt-4o')).toBeTruthy();
+    expect(screen.getByLabelText('Remove gpt-4o-mini')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', {name: 'Fetch from upstream'}));
+    await screen.findByLabelText('Remove glm-4');
+    expect(screen.queryByLabelText('Remove gpt-4o')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Remove glm-4'));
+    expect(screen.queryByLabelText('Remove glm-4')).toBeNull();
+    expect(models.hasAttribute('placeholder')).toBe(false);
+    fireEvent.click(screen.getByLabelText('Clear all models'));
+    expect(models.getAttribute('placeholder')).toBe('Search or enter a model');
+    fireEvent.change(models, {target: {value: 'glm-5,'}});
+    expect(models.hasAttribute('placeholder')).toBe(false);
+    fireEvent.change(models, {target: {value: ' glm-5-plus '}});
+    expect(fireEvent.keyDown(models, {key: 'Enter'})).toBe(false);
+    expect(screen.getByLabelText('Remove glm-5-plus')).toBeTruthy();
+    fireEvent.change(models, {target: {value: 'glm-5-turbo，'}});
+    fireEvent.paste(models, {
+      clipboardData: {
+        getData: () => 'glm-5,\r\n glm-5-turbo\nvendor/custom:free, ,',
+      },
+    });
+    expect(screen.getAllByLabelText('Remove glm-5-turbo')).toHaveLength(1);
+    expect(screen.getByLabelText('Remove vendor/custom:free')).toBeTruthy();
+    expect(fireEvent.keyDown(models, {key: 'Enter'})).toBe(false);
 
     // Switch to AdvancedCustom (58)
     fireEvent.change(providerSelect, {target: {value: '58'}});
@@ -483,10 +581,12 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
         (c) => c.method === 'post' && c.url === '/api/channel/',
       );
       expect(createCall).toBeDefined();
+      expect(Object.keys(createCall!.body as object)).toEqual(['channel']);
       const payload = (
         createCall!.body as {
           channel: {
             type: number;
+            models: string;
             param_override: string;
             header_override: string;
             setting: string;
@@ -495,6 +595,9 @@ describe('Phase 5 frontend: 51-provider Channels workbench, operational actions,
         }
       ).channel;
       expect(payload.type).toBe(58);
+      expect(payload.models).toBe(
+        'glm-5,glm-5-plus,glm-5-turbo,vendor/custom:free',
+      );
       expect(JSON.parse(payload.param_override)).toHaveProperty('operations');
       expect(JSON.parse(payload.header_override)).toHaveProperty(
         'x-custom-upstream-auth',

@@ -1,5 +1,5 @@
 /**
- * All 37 host-side `RelayMode` values (`new-api/relay/constant/relay_mode.go`).
+ * Host-side `RelayMode` values (`new-api/relay/constant/relay_mode.go`).
  * Kept in the host (`apps/backend`) rather than `@openrouter/relaykit` per `ROADMAP.md:176`.
  */
 export const RelayMode = {
@@ -40,6 +40,7 @@ export const RelayMode = {
   AlphaSearch: 34,
   ToolsSearch: 35,
   ToolsFetch: 36,
+  Decisions: 37,
 } as const;
 
 export type RelayModeValue = (typeof RelayMode)[keyof typeof RelayMode];
@@ -97,6 +98,10 @@ export function path2RelayModeMidjourney(path: string): RelayModeValue {
   return RelayMode.Unknown;
 }
 
+export function isDecisionsPath(path: string): boolean {
+  return /^\/v1\/decisions\/?$/i.test(path);
+}
+
 /** Resolves a relay request pathname to its `RelayMode` in `new-api`'s exact precedence order (`Path2RelayMode`). */
 export function path2RelayMode(rawPath: string): RelayModeValue {
   const path = rawPath.split('?')[0] || rawPath;
@@ -115,6 +120,7 @@ export function path2RelayMode(rawPath: string): RelayModeValue {
   if (path.endsWith('embeddings')) {
     return RelayMode.Embeddings;
   }
+  if (isDecisionsPath(path)) return RelayMode.Decisions;
   if (path.startsWith('/v1/moderations')) {
     return RelayMode.Moderations;
   }

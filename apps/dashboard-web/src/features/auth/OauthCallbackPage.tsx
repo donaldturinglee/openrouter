@@ -1,4 +1,4 @@
-import {Alert, Button, Spinner, Text} from '@gamecrafters/base-ui/react';
+import {Alert, Spinner, Text} from '@gamecrafters/base-ui/react';
 import {useEffect, useState} from 'react';
 import {Link, useNavigate, useParams, useSearchParams} from 'react-router';
 
@@ -149,10 +149,9 @@ export function OauthCallbackPage() {
       {status === 'done' && (
         <div className="space-y-4">
           <Alert variant="success">{message}</Alert>
-          <Button
+          <button
             type="button"
-            variant="primary"
-            block
+            className="gc-auth-btn-primary"
             onClick={() => {
               if (window.opener && !window.opener.closed) {
                 window.close();
@@ -162,7 +161,7 @@ export function OauthCallbackPage() {
             }}
           >
             {t('Continue')}
-          </Button>
+          </button>
         </div>
       )}
 

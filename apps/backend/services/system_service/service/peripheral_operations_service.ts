@@ -1,195 +1,8 @@
-import type {NextFunction, Request, RequestHandler, Response} from 'express';
-
-import {USER_ROLE} from '../../../api/enums/user_role.js';
-import {
-  type AuthenticatedActor,
-  type RequestActorResolver,
-  extractAuthorizationToken,
-} from '../../../framework/security/auth_middleware.js';
-import {sendConsoleStatusError} from '../../../framework/web/envelopes.js';
 import {ResponseError} from '../../../framework/web/error_handler.js';
-import {
-  getRequestContext,
-  updateRequestContext,
-} from '../../../framework/web/request_context.js';
 import type {OptionCenter} from './option_service.js';
 
 // ============================================================================
-// 1. `HeaderNavModules` Access-Gating Middleware (`ROADMAP.md:424`)
-// ============================================================================
-
-export interface HeaderNavModulePolicy {
-  readonly enabled: boolean;
-  readonly requireAuth: boolean;
-}
-
-export function parseHeaderNavModulePolicy(
-  optionCenter: OptionCenter,
-  moduleKey: string,
-): HeaderNavModulePolicy {
-  const raw = optionCenter.get('HeaderNavModules').trim();
-  if (!raw) {
-    return {enabled: true, requireAuth: false};
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (Array.isArray(parsed)) {
-      const found = parsed.find(
-        (item): item is Record<string, unknown> =>
-          Boolean(item) &&
-          typeof item === 'object' &&
-          (item as Record<string, unknown>).key === moduleKey,
-      );
-      if (!found) {
-        return {enabled: true, requireAuth: false};
-      }
-      return {
-        enabled: found.enabled !== false && found.visible !== false,
-        requireAuth: Boolean(found.requireAuth ?? found.require_auth),
-      };
-    }
-    if (parsed && typeof parsed === 'object') {
-      const entry = (parsed as Record<string, unknown>)[moduleKey];
-      if (typeof entry === 'boolean') {
-        return {enabled: entry, requireAuth: false};
-      }
-      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-        const obj = entry as Record<string, unknown>;
-        return {
-          enabled: obj.enabled !== false && obj.visible !== false,
-          requireAuth: Boolean(obj.requireAuth ?? obj.require_auth),
-        };
-      }
-    }
-  } catch {
-    // Ignore malformed JSON; default to public enabled
-  }
-  return {enabled: true, requireAuth: false};
-}
-
-async function resolveOptionalActor(
-  req: Request,
-  resolveActor: RequestActorResolver,
-): Promise<AuthenticatedActor | null> {
-  const existing = getRequestContext(req).actor;
-  if (existing) {
-    return existing;
-  }
-  try {
-    const outcome = await resolveActor(req);
-    if (!outcome) return null;
-    if (typeof outcome === 'object' && 'kind' in outcome) {
-      if (outcome.kind === 'authenticated') {
-        updateRequestContext(req, {actor: outcome.actor});
-        return outcome.actor;
-      }
-      return null;
-    }
-    updateRequestContext(req, {actor: outcome});
-    return outcome;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * `HeaderNavModuleAuth(moduleKey)` (`ROADMAP.md:424`):
- * - Decides whether `/api/pricing` and `/api/rankings` are public, login-only (`401`), or disabled (`403`),
- *   EXCEPT a disabled `/api/pricing` still delegates requests carrying an `Authorization` header to `RootAuth`!
- */
-export function createHeaderNavModuleAuthMiddleware(params: {
-  moduleKey: 'pricing' | 'rankings';
-  optionCenter: OptionCenter;
-  resolveActor: RequestActorResolver;
-}): RequestHandler {
-  return async (
-    req: Request,
-    res: Response,
-    next: NextFunction,
-  ): Promise<void> => {
-    try {
-      const policy = parseHeaderNavModulePolicy(
-        params.optionCenter,
-        params.moduleKey,
-      );
-
-      if (!policy.enabled) {
-        if (
-          params.moduleKey === 'pricing' &&
-          extractAuthorizationToken(req.header('Authorization')) !== undefined
-        ) {
-          const actor = await resolveOptionalActor(req, params.resolveActor);
-          if (!actor) {
-            sendConsoleStatusError(res, 401, 'Unauthorized');
-            return;
-          }
-          if (actor.role < USER_ROLE.ROOT) {
-            sendConsoleStatusError(res, 403, 'Root permission required');
-            return;
-          }
-          next();
-          return;
-        }
-        sendConsoleStatusError(
-          res,
-          403,
-          `Module "${params.moduleKey}" is disabled`,
-        );
-        return;
-      }
-
-      if (policy.requireAuth) {
-        const actor = await resolveOptionalActor(req, params.resolveActor);
-        if (!actor) {
-          sendConsoleStatusError(res, 401, 'Authentication required');
-          return;
-        }
-      }
-
-      next();
-    } catch (err) {
-      next(err);
-    }
-  };
-}
-
-/**
- * `HeaderNavModulePublicOrUserAuth(moduleKey)` (`ROADMAP.md:424`):
- * - Gates `/api/perf-metrics` and `/api/perf-metrics/summary`.
- * - Degrades to `UserAuth` login-only (`401`) when `pricing` is disabled OR `requireAuth` is set,
- *   and **NEVER returns `403`**!
- */
-export function createHeaderNavModulePublicOrUserAuthMiddleware(params: {
-  moduleKey: 'pricing';
-  optionCenter: OptionCenter;
-  resolveActor: RequestActorResolver;
-}): RequestHandler {
-  return async (
-    req: Request,
-    res: Response,
-    next: NextFunction,
-  ): Promise<void> => {
-    try {
-      const policy = parseHeaderNavModulePolicy(
-        params.optionCenter,
-        params.moduleKey,
-      );
-      if (!policy.enabled || policy.requireAuth) {
-        const actor = await resolveOptionalActor(req, params.resolveActor);
-        if (!actor) {
-          sendConsoleStatusError(res, 401, 'Authentication required');
-          return;
-        }
-      }
-      next();
-    } catch (err) {
-      next(err);
-    }
-  };
-}
-
-// ============================================================================
-// 2. Uptime Kuma Status Proxy (`GET /api/uptime/status`, `ROADMAP.md:424`)
+// 1. Uptime Kuma Status Proxy (`GET /api/uptime/status`, `ROADMAP.md:424`)
 // ============================================================================
 
 export async function fetchUptimeKumaStatus(params: {
@@ -330,7 +143,7 @@ export async function fetchUptimeKumaStatus(params: {
 }
 
 // ============================================================================
-// 3. Worker Proxy (`WorkerUrl`, `WorkerValidKey`, `WorkerAllowHttpImageRequestEnabled`, `ROADMAP.md:424`)
+// 2. Worker Proxy (`WorkerUrl`, `WorkerValidKey`, `WorkerAllowHttpImageRequestEnabled`, `ROADMAP.md:424`)
 // ============================================================================
 
 export class WorkerProxyService {
@@ -441,7 +254,7 @@ export class WorkerProxyService {
 }
 
 // ============================================================================
-// 4. Version `update-checker` (`ROADMAP.md:424`)
+// 3. Version `update-checker` (`ROADMAP.md:424`)
 // ============================================================================
 
 export async function checkLatestVersionUpdate(params: {

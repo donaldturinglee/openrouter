@@ -49,27 +49,11 @@ export interface RecordConsumeLogInput {
   readonly quota: number;
   readonly useTimeSeconds: number;
   readonly upstreamRequestId?: string;
-  readonly modelRatio?: number;
-  readonly completionRatio?: number;
   readonly cacheTokens?: number;
-  readonly cacheRatio?: number;
   readonly modelPrice?: number;
   readonly quotaSummary?: TextQuotaSummary;
   readonly contentParts?: readonly LogContentPart[];
   readonly fallbackContent?: string;
-}
-
-export interface RecordViolationFeeLogInput {
-  readonly info: RelayInfo;
-  readonly channelId: number;
-  readonly feeQuota: number;
-  readonly baseAmount: number;
-  readonly statusCode: number;
-  readonly upstreamErrorType: string;
-  readonly upstreamErrorCode: string;
-  readonly violationFeeMarker: string;
-  readonly useTimeSeconds: number;
-  readonly upstreamRequestId?: string;
 }
 
 export interface RecordRelayErrorLogInput {
@@ -137,18 +121,8 @@ export class LogService {
     if (billingModel !== '' && billingModel !== info.originModelName) {
       other.setAdmin('billing_model', billingModel);
     }
-    if (info.channelMeta?.channelIsMultiKey) {
-      other.setAdmin('is_multi_key', true);
-      other.setAdmin('multi_key_index', info.channelMeta.channelMultiKeyIndex);
-    }
     if (info.localCountTokens) {
       other.setAdmin('local_count_tokens', true);
-    }
-  }
-
-  private appendBillingInfo(info: RelayInfo, other: LogOther): void {
-    if (info.billing !== null) {
-      other.setPublic('billing_source', 'wallet');
     }
   }
 
@@ -172,26 +146,16 @@ export class LogService {
     other.setPublic('frt', Math.trunc(info.ttftMs()));
     other.setPublic('request_path', info.requestPathname);
     other.setPublic(
-      'model_ratio',
-      quotaSummary?.modelRatio ?? input.modelRatio ?? 1,
-    );
-    other.setPublic(
-      'completion_ratio',
-      quotaSummary?.completionRatio ?? input.completionRatio ?? 1,
-    );
-    other.setPublic(
       'cache_tokens',
       quotaSummary?.cacheTokens ?? input.cacheTokens ?? 0,
-    );
-    other.setPublic(
-      'cache_ratio',
-      quotaSummary?.cacheRatio ?? input.cacheRatio ?? 1,
     );
     other.setPublic(
       'model_price',
       quotaSummary?.modelPrice ?? input.modelPrice ?? -1,
     );
 
+    if (Object.keys(info.priceData.prices).length)
+      other.setPublic('prices_per_million', info.priceData.prices);
     if (quotaSummary) {
       if (quotaSummary.isClaudeUsageSemantic) {
         other.setPublic('claude', true);
@@ -201,19 +165,11 @@ export class LogService {
           'cache_creation_tokens',
           quotaSummary.cacheCreationTokens,
         );
-        other.setPublic(
-          'cache_creation_ratio',
-          quotaSummary.cacheCreationRatio,
-        );
       }
       if (quotaSummary.cacheCreationTokens5m > 0) {
         other.setPublic(
           'cache_creation_tokens_5m',
           quotaSummary.cacheCreationTokens5m,
-        );
-        other.setPublic(
-          'cache_creation_ratio_5m',
-          quotaSummary.cacheCreationRatio5m,
         );
       }
       if (quotaSummary.cacheCreationTokens1h > 0) {
@@ -221,24 +177,15 @@ export class LogService {
           'cache_creation_tokens_1h',
           quotaSummary.cacheCreationTokens1h,
         );
-        other.setPublic(
-          'cache_creation_ratio_1h',
-          quotaSummary.cacheCreationRatio1h,
-        );
       }
       if (quotaSummary.cacheCreationTokens12h > 0) {
         other.setPublic(
           'cache_creation_tokens_12h',
           quotaSummary.cacheCreationTokens12h,
         );
-        other.setPublic(
-          'cache_creation_ratio_12h',
-          quotaSummary.cacheCreationRatio12h,
-        );
       }
       if (quotaSummary.imageTokens > 0) {
         other.setPublic('image', true);
-        other.setPublic('image_ratio', quotaSummary.imageRatio);
         other.setPublic('image_output', quotaSummary.imageTokens);
       }
       if (quotaSummary.audioInputPrice > 0 && quotaSummary.audioTokens > 0) {
@@ -266,9 +213,6 @@ export class LogService {
         if (quotaSummary.fixedPrice !== undefined) {
           other.setPublic('fixed_price', quotaSummary.fixedPrice);
         }
-        if (quotaSummary.requestRules && quotaSummary.requestRules.length > 0) {
-          other.setPublic('request_rules', quotaSummary.requestRules);
-        }
       }
     }
 
@@ -295,8 +239,6 @@ export class LogService {
       );
     }
 
-    this.appendBillingInfo(info, other);
-
     let content = input.fallbackContent ?? '';
     if (input.contentParts && input.contentParts.length > 0) {
       content = other.setContent(input.contentParts);
@@ -316,49 +258,6 @@ export class LogService {
       quota: input.quota,
       promptTokens: input.promptTokens,
       completionTokens: input.completionTokens,
-      useTime: Math.max(0, Math.trunc(input.useTimeSeconds)),
-      isStream: info.isStream,
-      channelId: input.channelId,
-      tokenId: info.tokenId,
-      ip: info.recordIpLog ? info.clientIp : '',
-      requestId: info.requestId || randomUUID().replaceAll('-', ''),
-      upstreamRequestId: input.upstreamRequestId ?? '',
-      other: other.jsonString(),
-    });
-  }
-
-  /** Records a Grok violation-fee consume log (`violation_fee.go:137-161`). */
-  async recordViolationFeeLog(
-    input: RecordViolationFeeLogInput,
-  ): Promise<void> {
-    if (!this.deps.optionCenter.getBool('LogConsumeEnabled', true)) {
-      return;
-    }
-    const {info} = input;
-    const other = new LogOther();
-    other.setPublic('violation_fee', true);
-    other.setPublic('violation_fee_code', 'violation_fee.grok.csam');
-    other.setPublic('fee_quota', input.feeQuota);
-    other.setPublic('base_amount', input.baseAmount);
-    other.setPublic('status_code', input.statusCode);
-    other.setPublic('upstream_error_type', input.upstreamErrorType);
-    other.setPublic('upstream_error_code', input.upstreamErrorCode);
-    other.setPublic('violation_fee_marker', input.violationFeeMarker);
-
-    const content = other.setContent([{key: 'Violation fee charged'}]);
-    this.appendRelayAdminInfo(info, other);
-
-    await insertLogRow(this.deps.logDb, {
-      userId: info.userId,
-      createdAt: this.nowSeconds(),
-      type: LogType.Consume,
-      content,
-      username: info.username,
-      tokenName: info.tokenName,
-      modelName: info.originModelName,
-      quota: input.feeQuota,
-      promptTokens: 0,
-      completionTokens: 0,
       useTime: Math.max(0, Math.trunc(input.useTimeSeconds)),
       isStream: info.isStream,
       channelId: input.channelId,

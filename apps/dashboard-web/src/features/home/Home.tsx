@@ -1,6 +1,5 @@
 import {Markdown, useTheme} from '@gamecrafters/base-ui/react';
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
-import {useInRouterContext} from 'react-router';
 
 import {
   ArrowRightIcon,
@@ -17,38 +16,18 @@ import {IsolatedHtmlContent} from '@/features/home/IsolatedHtmlContent';
 import {classifyHomeContentMode} from '@/features/home/contentFormat';
 import {
   DEFAULT_ANNOUNCEMENTS,
-  DEFAULT_LEADERBOARD,
   FEATURED_MODELS,
   HERO_PROMPT_SUGGESTIONS,
   HOME_FAQS,
   OPENROUTER_PILLARS,
-  type LeaderboardCategory,
 } from '@/features/home/homeEditorialData';
-import {SparklineMiniSvg} from '@/features/pricing/ModelRankingsAndDetailPages';
 import {useAuthStore} from '@/stores/auth';
 import {useTranslation} from '@/stores/locale';
 import {useSystemConfigStore} from '@/stores/system';
-import type {ApiEnvelope} from '@/utilities/error';
-import {formatCompactNumber} from '@/utilities/format';
-import {api, fetchRevalidatedPublicContent} from '@/utilities/http';
+import {fetchRevalidatedPublicContent} from '@/utilities/http';
 
 const HOME_CONTENT_CACHE_KEY = 'home_page_content';
 type CodeLang = 'curl' | 'ts' | 'py';
-
-interface LiveRankingsSummary {
-  total_tokens?: number;
-  items?: Array<{
-    rank: number;
-    model_name: string;
-    token_used: number;
-    share_pct: number;
-  }>;
-}
-
-interface LivePricingSummary {
-  data?: Array<{model_name: string; owner_by?: string}>;
-  vendors?: Array<{id: number; name: string}>;
-}
 
 function readInitialCachedHomeContent(): string {
   if (typeof window === 'undefined') {
@@ -62,18 +41,12 @@ function readInitialCachedHomeContent(): string {
 }
 
 /**
- * Public home page (`/`) combining `openrouter.ai`'s content architecture
- * (Split Hero with Prompt Router & Featured Models, 4-Stat Telemetry Bar,
- * 3-Step Drop-In SDK Quickstart, 4 Core Pillars, Top Models Leaderboard & Announcements)
- * with `anthropic.com`'s warm editorial typography and mineral palette.
- *
  * Preserves all 4 custom home rendering modes (`marketing`, `markdown`, `html`, `iframe`).
  */
 export function Home(props: {overrideContent?: string} = {}) {
   const {language, t} = useTranslation();
   const {colorScheme} = useTheme();
   const resolvedTheme = colorScheme === 'dark' ? 'dark' : 'light';
-  const inRouter = useInRouterContext();
 
   const systemName = useSystemConfigStore((state) => state.systemName);
   const docsLink = useSystemConfigStore((state) => state.docsLink);
@@ -96,19 +69,7 @@ export function Home(props: {overrideContent?: string} = {}) {
   const [codeLang, setCodeLang] = useState<CodeLang>('ts');
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
-  // Section 5: Leaderboard & FAQ state
-  const [leaderboardCategory, setLeaderboardCategory] =
-    useState<LeaderboardCategory>('all');
   const [openFaqId, setOpenFaqId] = useState<string | null>(HOME_FAQS[0]!.id);
-
-  // Optional live telemetry hydration from `/api/pricing` & `/api/rankings`
-  const [liveModelCount, setLiveModelCount] = useState<number | null>(null);
-  const [liveProviderCount, setLiveProviderCount] = useState<number | null>(
-    null,
-  );
-  const [liveRankings, setLiveRankings] = useState<LiveRankingsSummary | null>(
-    null,
-  );
 
   const effectiveContent =
     props.overrideContent !== undefined
@@ -144,50 +105,6 @@ export function Home(props: {overrideContent?: string} = {}) {
       cancelled = true;
     };
   }, [props.overrideContent]);
-
-  // Best-effort non-blocking fetch of live catalog & rankings counts when in marketing mode
-  useEffect(() => {
-    if (mode !== 'marketing' || !inRouter) {
-      return;
-    }
-    let cancelled = false;
-    void api
-      .get<LivePricingSummary>('/api/pricing', {
-        skipAuthRefresh: true,
-        skipErrorHandler: true,
-        disableDuplicate: true,
-      })
-      .then((res) => {
-        if (cancelled) return;
-        const modelTotal = res.data?.data?.length ?? 0;
-        const vendorTotal = res.data?.vendors?.length ?? 0;
-        if (modelTotal > 0) setLiveModelCount(modelTotal);
-        if (vendorTotal > 0) setLiveProviderCount(vendorTotal);
-      })
-      .catch(() => {
-        // Fallback to curated platform scale figures when standalone.
-      });
-
-    void api
-      .get<ApiEnvelope<LiveRankingsSummary>>('/api/rankings?period_hours=168', {
-        skipAuthRefresh: true,
-        skipErrorHandler: true,
-        disableDuplicate: true,
-      })
-      .then((res) => {
-        if (cancelled) return;
-        if (res.data?.data?.items && res.data.data.items.length > 0) {
-          setLiveRankings(res.data.data);
-        }
-      })
-      .catch(() => {
-        // Fallback to curated empirical leaderboard when rankings require sign-in or offline.
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [inRouter, mode]);
 
   const syncIframePreferences = useCallback(() => {
     try {
@@ -292,14 +209,7 @@ export function Home(props: {overrideContent?: string} = {}) {
     }
   };
 
-  const filteredLeaderboard =
-    leaderboardCategory === 'all'
-      ? DEFAULT_LEADERBOARD
-      : DEFAULT_LEADERBOARD.filter(
-          (entry) => entry.category === leaderboardCategory,
-        );
-
-  const docsHref = docsLink || '/pricing';
+  const docsHref = docsLink || '/#quickstart';
   const docsExternal = /^https?:\/\//i.test(docsHref);
 
   // Routing curve Y target matching the selected Featured Model card (0, 1, 2)
@@ -360,7 +270,7 @@ export function Home(props: {overrideContent?: string} = {}) {
                       </strong>
                     </span>
                     <span className="hidden font-mono text-[11px] sm:inline">
-                      {activeFeatured.provider} · {activeFeatured.latency}
+                      {activeFeatured.provider}
                     </span>
                   </div>
 
@@ -413,16 +323,8 @@ export function Home(props: {overrideContent?: string} = {}) {
                     <ArrowRightIcon className="h-4 w-4" />
                   </AppLink>
 
-                  <AppLink to="/pricing" className="gc-btn-secondary">
-                    <span>{t('Explore Models')}</span>
-                  </AppLink>
-
-                  <AppLink
-                    to="/rankings"
-                    className="inline-flex items-center gap-1.5 px-2 py-2 text-[14px] font-medium text-ink-muted no-underline transition-colors hover:text-ink"
-                  >
-                    <span>{t('View Rankings')}</span>
-                    <ArrowRightIcon className="h-4 w-4" />
+                  <AppLink to="/#quickstart" className="gc-btn-secondary">
+                    <span>{t('Quickstart')}</span>
                   </AppLink>
                 </div>
               </div>
@@ -431,15 +333,8 @@ export function Home(props: {overrideContent?: string} = {}) {
               <div className="relative lg:col-span-5">
                 <div className="flex items-center justify-between pb-3">
                   <span className="font-sans text-[13.5px] font-semibold text-ink">
-                    {t('Featured Models')}
+                    {t('SDK examples')}
                   </span>
-                  <AppLink
-                    to="/rankings"
-                    className="inline-flex items-center gap-1 text-[12.5px] font-medium text-ink-muted no-underline transition-colors hover:text-ink"
-                  >
-                    <span>{t('View Trending')}</span>
-                    <ArrowUpRightIcon className="h-3.5 w-3.5" />
-                  </AppLink>
                 </div>
 
                 <div className="relative flex items-center">
@@ -498,11 +393,6 @@ export function Home(props: {overrideContent?: string} = {}) {
                                 <span className="font-sans text-[15.5px] font-bold text-ink">
                                   {model.displayName}
                                 </span>
-                                {model.badge && (
-                                  <span className="rounded-full border border-line bg-surface px-2 py-0.5 font-mono text-[10px] font-medium text-accent">
-                                    {t(model.badge)}
-                                  </span>
-                                )}
                               </div>
                               <p className="mt-0.5 text-[12px] text-ink-muted">
                                 {t('by')}{' '}
@@ -511,114 +401,19 @@ export function Home(props: {overrideContent?: string} = {}) {
                                 </span>
                               </p>
                             </div>
-
-                            <AppLink
-                              to={`/pricing/${encodeURIComponent(model.id)}`}
-                              onClick={(e) => e.stopPropagation()}
-                              aria-label={`${model.displayName} ${t('details')}`}
-                              className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-mono text-[11px] text-ink-muted no-underline hover:bg-hover hover:text-ink"
-                            >
-                              <span>{t('Specs')}</span>
-                              <ArrowUpRightIcon className="h-3 w-3" />
-                            </AppLink>
+                            {selected && (
+                              <CheckIcon className="h-5 w-5 text-accent" />
+                            )}
                           </div>
-
-                          <div className="mt-3 grid grid-cols-3 gap-2 border-t border-line pt-2.5">
-                            <div>
-                              <span className="block font-mono text-[13px] font-semibold text-ink">
-                                {model.tokensPerWeek}
-                              </span>
-                              <span className="text-[11px] text-ink-muted">
-                                {t('Tokens/wk')}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="block font-mono text-[13px] font-semibold text-ink">
-                                {model.latency}
-                              </span>
-                              <span className="text-[11px] text-ink-muted">
-                                {t('Latency')}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between gap-1">
-                              <div>
-                                <span className="block font-mono text-[13px] font-semibold text-success">
-                                  {model.weeklyGrowth}
-                                </span>
-                                <span className="text-[11px] text-ink-muted">
-                                  {t('Weekly growth')}
-                                </span>
-                              </div>
-                              <SparklineMiniSvg
-                                values={model.sparkline}
-                                color="#d97757"
-                                label={`${model.displayName} trend`}
-                              />
-                            </div>
-                          </div>
+                          <p className="mt-2 truncate font-mono text-xs text-ink-muted">
+                            {model.id}
+                          </p>
                         </div>
                       );
                     })}
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Section 2: OpenRouter.ai 4-Stat Platform Telemetry Bar */}
-        <section
-          aria-label={t('Platform telemetry')}
-          className="border-y border-line bg-canvas/55 py-10 sm:py-12"
-        >
-          <div className="gc-container">
-            <div className="grid grid-cols-2 gap-6 md:grid-cols-4 md:gap-8">
-              <AppLink
-                to="/rankings"
-                className="group rounded-2xl p-3 text-center no-underline transition-colors hover:bg-hover"
-              >
-                <div className="font-serif text-[clamp(2rem,3.6vw,3rem)] leading-none font-normal text-ink transition-colors group-hover:text-accent">
-                  {liveRankings?.total_tokens
-                    ? formatCompactNumber(liveRankings.total_tokens, language)
-                    : '8.4T+'}
-                </div>
-                <div className="mt-2 text-[13.5px] font-medium text-ink-muted">
-                  {t('Monthly Tokens')}
-                </div>
-              </AppLink>
-
-              <div className="rounded-2xl p-3 text-center">
-                <div className="font-serif text-[clamp(2rem,3.6vw,3rem)] leading-none font-normal text-ink">
-                  4×4
-                </div>
-                <div className="mt-2 text-[13.5px] font-medium text-ink-muted">
-                  {t('Native AI Protocols')}
-                </div>
-              </div>
-
-              <AppLink
-                to="/pricing"
-                className="group rounded-2xl p-3 text-center no-underline transition-colors hover:bg-hover"
-              >
-                <div className="font-serif text-[clamp(2rem,3.6vw,3rem)] leading-none font-normal text-ink transition-colors group-hover:text-accent">
-                  {liveProviderCount ? `${liveProviderCount}+` : '51+'}
-                </div>
-                <div className="mt-2 text-[13.5px] font-medium text-ink-muted">
-                  {t('Active Providers')}
-                </div>
-              </AppLink>
-
-              <AppLink
-                to="/pricing"
-                className="group rounded-2xl p-3 text-center no-underline transition-colors hover:bg-hover"
-              >
-                <div className="font-serif text-[clamp(2rem,3.6vw,3rem)] leading-none font-normal text-accent">
-                  {liveModelCount ? `${liveModelCount}+` : '300+'}
-                </div>
-                <div className="mt-2 text-[13.5px] font-medium text-ink-muted">
-                  {t('Available Models')}
-                </div>
-              </AppLink>
             </div>
           </div>
         </section>
@@ -676,20 +471,18 @@ export function Home(props: {overrideContent?: string} = {}) {
                       2
                     </span>
                     <h3 className="font-sans text-[18.5px] font-bold text-ink">
-                      {t('Configure credits & quotas')}
+                      {t('Track model usage')}
                     </h3>
                   </div>
                   <p className="mt-3 text-[14.5px] leading-relaxed text-ink-muted">
                     {t(
-                      'Administrators assign user quotas and set billing ratios by model and provider.',
+                      'Track requests and estimated costs by model and provider.',
                     )}
                   </p>
                 </div>
 
                 <div className="mt-6 flex items-center justify-between rounded-xl border border-line bg-surface px-3.5 py-3 text-[12.5px]">
-                  <span className="text-ink-muted">
-                    {t('Atomic Pre-Consume')}
-                  </span>
+                  <span className="text-ink-muted">{t('Usage display')}</span>
                   <span className="font-mono font-semibold text-ink">
                     USD · CNY · {t('Quota')}
                   </span>
@@ -848,177 +641,58 @@ export function Home(props: {overrideContent?: string} = {}) {
           </div>
         </section>
 
-        {/* Section 5: OpenRouter.ai Split Directory — Top Models Leaderboard (7 cols) + Recent Announcements (5 cols) */}
         <section
-          id="rankings-and-news"
-          aria-labelledby="leaderboard-heading"
+          id="announcements"
+          aria-labelledby="announcements-heading"
           className="py-14 sm:py-20"
         >
           <div className="gc-container">
-            <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-              {/* Left 7 Cols: Top Models & Workloads Leaderboard */}
-              <div className="lg:col-span-7">
-                <div className="gc-eyebrow-bar">
-                  <span id="leaderboard-heading">
-                    {t('Top Models & Token Share')}
-                  </span>
-                  <AppLink
-                    to="/rankings"
-                    className="inline-flex items-center gap-1 font-sans text-[12.5px] font-medium text-ink-muted no-underline hover:text-ink"
-                  >
-                    <span>{t('View Rankings')}</span>
-                    <ArrowUpRightIcon className="h-3.5 w-3.5" />
-                  </AppLink>
-                </div>
-
-                <div
-                  role="tablist"
-                  aria-label={t('Filter model rankings')}
-                  className="mt-5 flex flex-wrap items-center gap-2"
+            <div className="gc-eyebrow-bar">
+              <span id="announcements-heading">
+                {t('Recent Announcements')}
+              </span>
+              {docsExternal ? (
+                <a
+                  href={docsHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-sans text-[12.5px] font-medium text-ink-muted no-underline hover:text-ink"
                 >
-                  {(
-                    [
-                      ['all', t('All Categories')],
-                      ['coding', t('Agentic Coding')],
-                      ['reasoning', t('Deep Reasoning')],
-                      ['multimodal', t('Multimodal')],
-                    ] as const
-                  ).map(([catKey, label]) => {
-                    const selected = leaderboardCategory === catKey;
-                    return (
-                      <button
-                        key={catKey}
-                        type="button"
-                        role="tab"
-                        aria-selected={selected}
-                        data-active={selected}
-                        onClick={() => setLeaderboardCategory(catKey)}
-                        className="gc-nav-pill"
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
+                  <span>{t('Explore Docs')}</span>
+                  <ArrowUpRightIcon className="h-3.5 w-3.5" />
+                </a>
+              ) : (
+                <AppLink
+                  to={docsHref}
+                  className="inline-flex items-center gap-1 font-sans text-[12.5px] font-medium text-ink-muted no-underline hover:text-ink"
+                >
+                  <span>{t('Explore Docs')}</span>
+                  <ArrowRightIcon className="h-3.5 w-3.5" />
+                </AppLink>
+              )}
+            </div>
 
-                <div className="gc-editorial-card mt-5 divide-y divide-line overflow-hidden">
-                  {liveRankings?.items &&
-                  liveRankings.items.length > 0 &&
-                  leaderboardCategory === 'all'
-                    ? liveRankings.items.slice(0, 6).map((item) => (
-                        <AppLink
-                          key={item.model_name}
-                          to={`/pricing/${encodeURIComponent(item.model_name)}`}
-                          className="flex items-center justify-between gap-4 px-5 py-3.5 no-underline transition-colors hover:bg-hover"
-                        >
-                          <div className="flex min-w-0 items-center gap-3.5">
-                            <span className="w-6 shrink-0 font-mono text-[12.5px] text-ink-muted">
-                              {String(item.rank).padStart(2, '0')}.
-                            </span>
-                            <div className="min-w-0">
-                              <span className="block truncate font-mono text-[14px] font-semibold text-ink">
-                                {item.model_name}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-4 font-mono text-[12.5px]">
-                            <span className="text-ink">
-                              {formatCompactNumber(item.token_used, language)}{' '}
-                              {t('tokens')}
-                            </span>
-                            <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] text-accent">
-                              {item.share_pct}%
-                            </span>
-                          </div>
-                        </AppLink>
-                      ))
-                    : filteredLeaderboard.map((entry, idx) => (
-                        <AppLink
-                          key={entry.modelId}
-                          to={`/pricing/${encodeURIComponent(entry.modelId)}`}
-                          className="flex items-center justify-between gap-4 px-5 py-3.5 no-underline transition-colors hover:bg-hover"
-                        >
-                          <div className="flex min-w-0 items-center gap-3.5">
-                            <span className="w-6 shrink-0 font-mono text-[12.5px] text-ink-muted">
-                              {String(idx + 1).padStart(2, '0')}.
-                            </span>
-                            <div className="min-w-0">
-                              <span className="block truncate font-sans text-[14.5px] font-semibold text-ink">
-                                {entry.displayName}
-                              </span>
-                              <span className="text-[12px] text-ink-muted">
-                                {entry.provider} · {t(entry.categoryLabel)} ·{' '}
-                                {entry.contextWindow}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-3">
-                            <div className="hidden w-20 overflow-hidden rounded-full bg-surface sm:block">
-                              <div
-                                className="h-1.5 rounded-full bg-gc-clay"
-                                style={{
-                                  width: `${Math.min(100, entry.sharePct * 2.5)}%`,
-                                }}
-                              />
-                            </div>
-                            <span className="w-14 text-right font-mono text-[13px] font-medium text-ink">
-                              {entry.tokensFormatted}
-                            </span>
-                          </div>
-                        </AppLink>
-                      ))}
-                </div>
-              </div>
-
-              {/* Right 5 Cols: OpenRouter.ai "Recent Announcements" Feed */}
-              <div className="lg:col-span-5">
-                <div className="gc-eyebrow-bar">
-                  <span>{t('Recent Announcements')}</span>
-                  {docsExternal ? (
-                    <a
-                      href={docsHref}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-sans text-[12.5px] font-medium text-ink-muted no-underline hover:text-ink"
-                    >
-                      <span>{t('Explore Docs')}</span>
-                      <ArrowUpRightIcon className="h-3.5 w-3.5" />
-                    </a>
-                  ) : (
-                    <AppLink
-                      to="/pricing"
-                      className="inline-flex items-center gap-1 font-sans text-[12.5px] font-medium text-ink-muted no-underline hover:text-ink"
-                    >
-                      <span>{t('View all')}</span>
-                      <ArrowRightIcon className="h-3.5 w-3.5" />
-                    </AppLink>
-                  )}
-                </div>
-
-                <div className="mt-5 flex flex-col gap-4">
-                  {DEFAULT_ANNOUNCEMENTS.map((item) => (
-                    <AppLink
-                      key={item.id}
-                      to={item.to}
-                      className="gc-editorial-card group block p-5 no-underline transition-colors hover:border-line-strong sm:p-6"
-                    >
-                      <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
-                        <span>{item.date}</span>
-                        <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-ink">
-                          {item.tag}
-                        </span>
-                      </div>
-                      <h3 className="mt-2.5 font-sans text-[16.5px] leading-snug font-bold text-ink transition-colors group-hover:text-accent">
-                        {t(item.title)}
-                      </h3>
-                      <p className="mt-2 text-[13.5px] leading-relaxed text-ink-muted">
-                        {t(item.summary)}
-                      </p>
-                    </AppLink>
-                  ))}
-                </div>
-              </div>
+            <div className="mt-5 grid gap-4 md:grid-cols-2">
+              {DEFAULT_ANNOUNCEMENTS.map((item) => (
+                <AppLink
+                  key={item.id}
+                  to={item.to}
+                  className="gc-editorial-card group block p-5 no-underline transition-colors hover:border-line-strong sm:p-6"
+                >
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
+                    <span>{item.date}</span>
+                    <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-ink">
+                      {item.tag}
+                    </span>
+                  </div>
+                  <h3 className="mt-2.5 font-sans text-[16.5px] leading-snug font-bold text-ink transition-colors group-hover:text-accent">
+                    {t(item.title)}
+                  </h3>
+                  <p className="mt-2 text-[13.5px] leading-relaxed text-ink-muted">
+                    {t(item.summary)}
+                  </p>
+                </AppLink>
+              ))}
             </div>
           </div>
         </section>
@@ -1102,8 +776,8 @@ export function Home(props: {overrideContent?: string} = {}) {
                   </span>
                   <ArrowRightIcon className="h-4 w-4" />
                 </AppLink>
-                <AppLink to="/pricing" className="gc-btn-secondary">
-                  <span>{t('Explore Models')}</span>
+                <AppLink to="/#quickstart" className="gc-btn-secondary">
+                  <span>{t('Quickstart')}</span>
                 </AppLink>
               </div>
             </div>

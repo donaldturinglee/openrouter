@@ -113,6 +113,27 @@
       "when": 1797327093951,
       "tag": "0015_retire_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797330080638,
+      "tag": "0016_retire_channel_key_pools",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797331848835,
+      "tag": "0017_retire_wallet",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797344883106,
+      "tag": "0018_accounts_roles",
+      "breakpoints": true
     }
   ]
 }

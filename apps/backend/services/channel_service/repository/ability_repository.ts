@@ -59,27 +59,6 @@ export async function insertChannelAbilities(
   }
 }
 
-/** Inserts abilities for multiple channels in chunks of 50 with `ON CONFLICT DO NOTHING`. */
-export async function insertChannelsAbilitiesBatch(
-  db: QueryExecutor,
-  channelList: readonly Pick<
-    ChannelRow,
-    'id' | 'models' | 'status' | 'priority' | 'weight' | 'tag'
-  >[],
-): Promise<void> {
-  const allRows: NewAbilityRow[] = [];
-  for (const channel of channelList) {
-    allRows.push(...buildAbilitiesForChannel(channel));
-  }
-  if (allRows.length === 0) {
-    return;
-  }
-  for (let i = 0; i < allRows.length; i += ABILITY_INSERT_CHUNK_SIZE) {
-    const chunk = allRows.slice(i, i + ABILITY_INSERT_CHUNK_SIZE);
-    await db.insert(abilities).values(chunk).onConflictDoNothing();
-  }
-}
-
 /** Deletes all ability rows belonging to `channelId`. */
 export async function deleteChannelAbilities(
   db: QueryExecutor,

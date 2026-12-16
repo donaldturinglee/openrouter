@@ -3,9 +3,3 @@ export interface OptionItemVo {
   key: string;
   value: string;
 }
-
-/** Metadata describing a model's effective completion ratio and lock state. */
-export interface CompletionRatioMetaEntry {
-  ratio: number;
-  locked: boolean;
-}

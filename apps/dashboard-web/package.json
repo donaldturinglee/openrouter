@@ -15,6 +15,7 @@
     "test:e2e:ui": "playwright test --ui"
   },
   "dependencies": {
+    "@floating-ui/react-dom": "^2.1.9",
     "@gamecrafters/base-ui": "^0.0.43",
     "@gamecrafters/base-ui-icons": "^0.0.12",
     "@hookform/resolvers": "^7.0.6",

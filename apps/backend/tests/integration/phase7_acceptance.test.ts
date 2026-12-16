@@ -29,8 +29,8 @@ const FAST_ARGON2 = {
   hashLength: 32,
 };
 
-describe('Phase 7 integration: wallet quota and pricing sync', () => {
-  it('verifies check-ins, wallet charges, removed routes, manual adjustments, audit logs and ratio sync', async () => {
+describe('Phase 7 integration: usage tracking', () => {
+  it('verifies usage without balances and retired routes', async () => {
     const pglite = new PGlite();
     const db = drizzlePglite(pglite) as unknown as DatabaseClient;
     await migratePglite(db as unknown as Parameters<typeof migratePglite>[0], {
@@ -38,9 +38,6 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
     });
 
     const clockMs = Date.UTC(2026, 4, 6, 10, 0, 0); // Wed 2026-05-06 10:00:00 UTC
-
-    let transportFailAttempts = 0;
-    let non200CallCount = 0;
 
     const mockFetch: typeof fetch = async (input) => {
       const urlStr = typeof input === 'string' ? input : input.toString();
@@ -70,49 +67,6 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
         );
       }
 
-      // Upstream Price Sync mocks
-      if (urlStr === 'https://models.dev/api.json') {
-        return new Response(
-          JSON.stringify({
-            expensive: {
-              models: {
-                'sync-model': {
-                  id: 'sync-model',
-                  cost: {input: 4.0, output: 12.0},
-                },
-              },
-            },
-            cheapest: {
-              models: {
-                'sync-model': {
-                  id: 'sync-model',
-                  cost: {input: 2.0, output: 6.0},
-                },
-              },
-            },
-          }),
-          {status: 200, headers: {'content-type': 'application/json'}},
-        );
-      }
-      if (urlStr === 'https://flaky.upstream.test/api/ratio_config') {
-        transportFailAttempts += 1;
-        if (transportFailAttempts < 3) {
-          throw new TypeError('simulated ECONNRESET');
-        }
-        return new Response(
-          JSON.stringify({
-            data: {
-              model_ratio: {'fallback-suspect': 37.5, 'gpt-image-2': 99},
-              completion_ratio: {'fallback-suspect': 1.0, 'gpt-image-2': 2},
-            },
-          }),
-          {status: 200, headers: {'content-type': 'application/json'}},
-        );
-      }
-      if (urlStr === 'https://non200.upstream.test/api/pricing') {
-        non200CallCount += 1;
-        return new Response('Forbidden', {status: 403});
-      }
       if (urlStr.startsWith('https://api.waffo.com/pancake/v1/stores')) {
         return new Response(
           JSON.stringify({stores: [{id: 'store_live_1', name: 'Main Store'}]}),
@@ -170,6 +124,10 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
         'TopupGroupRatio',
         'QuotaForInviter',
         'QuotaForInvitee',
+        'checkin_setting.enabled',
+        'quota_setting.trust_quota_usd',
+        'QuotaRemindEnabled',
+        'grok.violation_deduction_enabled',
       ]) {
         const response = await request(app)
           .post('/api/option/')
@@ -178,33 +136,6 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
         expect(response.body.success).toBe(false);
       }
 
-      // Daily check-in only requires the check-in settings.
-      await request(app)
-        .post('/api/option/')
-        .set('Authorization', rootBearer)
-        .send({
-          options: [
-            {key: 'checkin_setting.enabled', value: 'true'},
-            {key: 'checkin_setting.min_quota', value: '2500'},
-            {key: 'checkin_setting.max_quota', value: '2500'},
-          ],
-        });
-
-      const checkinOk = await request(app)
-        .post('/api/user/checkin')
-        .set('Authorization', rootBearer)
-        .send({});
-      expect(checkinOk.status).toBe(200);
-      expect(checkinOk.body.data.quota_awarded).toBe(2500);
-
-      // Second check-in on the same UTC date fails cleanly
-      const duplicateCheckin = await request(app)
-        .post('/api/user/checkin')
-        .set('Authorization', rootBearer)
-        .send({});
-      expect(duplicateCheckin.status).toBe(400);
-
-      // Configure wallet usage pricing
       const cfgRes = await request(app)
         .post('/api/option/')
         .set('Authorization', rootBearer)
@@ -248,7 +179,6 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
       await db
         .update(users)
         .set({
-          quota: 30_000,
           setting: {billing_preference: 'subscription_only'},
         })
         .where(eq(users.username, 'alice'));
@@ -259,13 +189,14 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
       expect(aliceLogin.status).toBe(200);
       const aliceId = aliceLogin.body.data.user.id as number;
       const aliceBearer = `Bearer ${aliceLogin.body.data.access_token as string}`;
-      expect(aliceLogin.body.data.user.quota).toBe(30_000);
+      expect(aliceLogin.body.data.user).not.toHaveProperty('quota');
 
       const self = await request(app)
         .get('/api/user/self')
         .set('Authorization', aliceBearer)
         .expect(200);
       for (const key of [
+        'quota',
         'aff_code',
         'aff_count',
         'aff_quota',
@@ -287,7 +218,8 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
         .set('Authorization', aliceBearer)
         .send({
           name: 'alice-key',
-          unlimited_quota: true,
+          unlimited_quota: false,
+          remain_quota: 1,
           expired_time: -1,
         });
       const aliceTokList = await request(app)
@@ -300,49 +232,48 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
           .set('Authorization', aliceBearer)
       ).body.data.key as string;
 
-      // Each call uses the wallet even if an old session still carries a preference.
+      // Legacy token fields and user preferences never limit requests.
       const chat = () =>
         request(app)
           .post('/v1/chat/completions')
           .set('Authorization', `Bearer ${aliceSk}`)
           .send({
             model: 'call-1000',
-            messages: [{role: 'user', content: 'wallet test'}],
+            messages: [{role: 'user', content: 'usage test'}],
           });
       await chat().expect(200);
-      const wallet = async () =>
+      const getUsage = async () =>
         (
           await db
-            .select({quota: users.quota})
+            .select({used: users.usedQuota})
             .from(users)
             .where(eq(users.id, aliceId))
-        )[0]!.quota;
-      expect(await wallet()).toBe(29_000);
+        )[0]!.used;
+      expect(await getUsage()).toBe(1_000);
       const usage = await db
         .select()
         .from(logs)
         .where(eq(logs.userId, aliceId));
       const charge = usage.find((row) => row.type === LogType.Consume);
       expect(charge?.quota).toBe(1_000);
-      expect(JSON.parse(charge!.other)).toMatchObject({
-        billing_source: 'wallet',
-      });
-      expect(charge?.other).not.toMatch(/billing_preference|subscription/);
-
-      await request(app)
-        .post(`/api/user/${aliceId}/quota`)
-        .set('Authorization', rootBearer)
-        .send({mode: 'override', value: 500, remark: 'insufficient quota test'})
+      expect(charge?.other).not.toMatch(
+        /billing_source|billing_preference|subscription/,
+      );
+      await chat().expect(200);
+      expect(await getUsage()).toBe(2_000);
+      const tokenUsage = await request(app)
+        .get('/api/usage/token/')
+        .set('Authorization', `Bearer ${aliceSk}`)
         .expect(200);
-      await chat().expect(403);
-      expect(await wallet()).toBe(500);
+      expect(tokenUsage.body.data.total_used).toBe(2_000);
+      expect(tokenUsage.body.data).not.toHaveProperty('user_quota');
 
-      // Calls to retired routes must not change balances.
-      const balanceBefore = await db
-        .select({quota: users.quota})
+      const usageBefore = await db
+        .select({used: users.usedQuota})
         .from(users)
         .where(eq(users.id, rootUserId));
       for (const path of [
+        '/api/user/checkin',
         '/api/redemption/',
         '/api/redemption/search',
         '/api/redemption/1',
@@ -365,8 +296,10 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
           .expect(404);
       }
       for (const path of [
+        '/api/user/checkin',
         '/api/redemption/',
         '/api/redemption/1',
+        `/api/user/${rootUserId}/quota`,
         '/api/redemption/batch_delete',
         '/api/user/topup',
         '/api/user/pay',
@@ -412,94 +345,18 @@ describe('Phase 7 integration: wallet quota and pricing sync', () => {
       }
       expect(
         await db
-          .select({quota: users.quota})
+          .select({used: users.usedQuota})
           .from(users)
           .where(eq(users.id, rootUserId)),
-      ).toEqual(balanceBefore);
-      // Manual quota adjustments write both quota and audit log entries.
-      const selfAdjust = await request(app)
-        .post(`/api/user/${rootUserId}/quota`)
+      ).toEqual(usageBefore);
+      await request(app)
+        .get('/api/ratio_sync/channels')
         .set('Authorization', rootBearer)
-        .send({
-          mode: 'add',
-          value: 50_000,
-          remark: 'self quota adjustment test',
-        });
-      expect(selfAdjust.status).toBe(200);
-
-      const rootLogs = await db
-        .select()
-        .from(logs)
-        .where(eq(logs.userId, rootUserId));
-      expect(
-        rootLogs.some(
-          (l) =>
-            l.type === LogType.QuotaAdjustment &&
-            l.quota === 50_000 &&
-            l.other.includes('self quota adjustment test'),
-        ),
-      ).toBe(true);
-      expect(
-        rootLogs.some(
-          (l) =>
-            l.type === LogType.Manage &&
-            l.quota === 50_000 &&
-            l.other.includes('manual_quota_adjustment'),
-        ),
-      ).toBe(true);
-
-      // Concurrent upstream pricing sync (`POST /api/ratio_sync/fetch`):
-      // - preset `-100` (`models.dev` cheapest provider)
-      // - flaky transport retries 3 times (`transportFailAttempts === 3`), `gpt-image-2` (`tiered_expr`) suppresses legacy numeric diffs, and `37.5 / 1.0` is flagged `low_confidence: true`
-      // - non-200 (`403`) is NEVER retried (`non200CallCount === 1`)
-      // - preset `-101` (`OpenRouter` without Bearer key) fails with missing Bearer key message!
-      const syncRes = await request(app)
+        .expect(404);
+      await request(app)
         .post('/api/ratio_sync/fetch')
         .set('Authorization', rootBearer)
-        .send({
-          channel_ids: [-100, -101],
-          upstreams: [
-            {
-              name: 'FlakySource',
-              base_url: 'https://flaky.upstream.test',
-              endpoint: '/api/ratio_config',
-            },
-            {
-              name: 'Non200Source',
-              base_url: 'https://non200.upstream.test',
-              endpoint: '/api/pricing',
-            },
-          ],
-        });
-      expect(syncRes.status).toBe(200);
-      expect(transportFailAttempts).toBe(3);
-      expect(non200CallCount).toBe(1);
-
-      const syncItems = syncRes.body.data.items as Array<{
-        model_name: string;
-        low_confidence: boolean;
-        suppressed_by_tiered_expr: boolean;
-        diffs: unknown[];
-      }>;
-      const lowConfItem = syncItems.find(
-        (i) => i.model_name === 'fallback-suspect',
-      );
-      expect(lowConfItem?.low_confidence).toBe(true);
-
-      const suppressedTieredItem = syncItems.find(
-        (i) => i.model_name === 'gpt-image-2',
-      );
-      expect(suppressedTieredItem?.suppressed_by_tiered_expr).toBe(true);
-      expect(suppressedTieredItem?.diffs).toHaveLength(0);
-
-      const testResults = syncRes.body.data.test_results as Array<{
-        id: number;
-        status: string;
-        error?: string;
-      }>;
-      const orPresetRes = testResults.find((r) => r.id === -101);
-      expect(orPresetRes?.status).toBe('error');
-      expect(orPresetRes?.error).toContain('Bearer');
+        .expect(404);
     } finally {
       created.dispose();
       await pglite.close();
